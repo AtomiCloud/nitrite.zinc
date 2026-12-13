@@ -129,7 +129,7 @@ public static class InvoiceCalculator
     var wastedFee = m.WastedFeeOverride ?? wastedFeeComputed;
 
     // ---- Ancillary revenue -------------------------------------------------
-    // Everything BunnyBooker earns that is NOT the ticket margin. Two of these
+    // Everything SnatcherSeal earns that is NOT the ticket margin. Two of these
     // are additive (priority fee, withdrawal fee); the surcharge/discount pair
     // is already inside Revenue and is reported, not added.
     var priorityGrossTotal = Sum(x => x.Priority.Gross);
@@ -160,7 +160,7 @@ public static class InvoiceCalculator
     var netMarginPct = revenue == 0 ? 0m : R(netProfit / revenue * 100m, 1); // guard
 
     // ---- Partner out-of-system recovery ------------------------------------
-    // Money the partner ALREADY COLLECTED outside BunnyBooker and is holding.
+    // Money the partner ALREADY COLLECTED outside SnatcherSeal and is holding.
     // It never touched our accounts, so it is NOT revenue and does NOT move
     // NetProfit — the profit split is computed on the full NetProfit exactly as
     // before, and this is then deducted from what we PAY OUT, because they have

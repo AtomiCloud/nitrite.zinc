@@ -6,8 +6,8 @@ App:
   GenerateConfig: true
 Swagger:
   Title: Lapras SnatcherSeal Zinc API
-Domain:
-  BaseUrl: http://localhost:5173
+Brand:
+  SiteUrl: http://localhost:5173
 # OTEL
 Logs:
   Exporter:

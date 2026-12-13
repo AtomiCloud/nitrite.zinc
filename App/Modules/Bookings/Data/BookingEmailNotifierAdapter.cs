@@ -12,7 +12,7 @@ namespace App.Modules.Bookings.Data;
 
 public class BookingEmailNotifierAdapter(
   ISmtpClientFactory smtpClientFactory,
-  IOptionsMonitor<DomainOptions> options,
+  IOptionsMonitor<BrandOptions> options,
   IEmailRenderer emailRenderer,
   ILogger<BookingEmailNotifierAdapter> logger
 ) : IBookingEmailNotifier
@@ -30,7 +30,10 @@ public class BookingEmailNotifierAdapter(
     {
       BookingEmailNotificationType.Cancelled => emailRenderer.RenderEmail("booking-cancelled", new
       {
-        baseUrl = o.BaseUrl,
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         whatsappUrl = o.WhatsAppUrl,
         telegramUrl = o.TelegramUrl,
         supportEmail = o.SupportEmail,
@@ -42,8 +45,12 @@ public class BookingEmailNotifierAdapter(
         bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
         cancellationDate = ToSgtDate(request.Booking.Status.CompletedAt),
       }),
-      BookingEmailNotificationType.Completed => emailRenderer.RenderEmail("booking-completed", new { 
-        baseUrl = o.BaseUrl,
+      BookingEmailNotificationType.Completed => emailRenderer.RenderEmail("booking-completed", new
+      {
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         whatsappUrl = o.WhatsAppUrl,
         telegramUrl = o.TelegramUrl,
         supportEmail = o.SupportEmail,
@@ -58,7 +65,10 @@ public class BookingEmailNotifierAdapter(
       }),
       BookingEmailNotificationType.Refunded => emailRenderer.RenderEmail("booking-refunded", new
       {
-        baseUrl = o.BaseUrl,
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         userName = request.User.Record.Username.CapitalizeUsername(),
         userEmail = request.User.Record.Email,
         whatsappUrl = o.WhatsAppUrl,
@@ -72,7 +82,10 @@ public class BookingEmailNotifierAdapter(
       }),
       BookingEmailNotificationType.Terminated => emailRenderer.RenderEmail("booking-terminated", new
       {
-        baseUrl = o.BaseUrl,
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         userName = request.User.Record.Username.CapitalizeUsername(),
         userEmail = request.User.Record.Email,
         whatsappUrl = o.WhatsAppUrl,
@@ -86,7 +99,10 @@ public class BookingEmailNotifierAdapter(
       }),
       BookingEmailNotificationType.Duplicate => emailRenderer.RenderEmail("booking-duplicate", new
       {
-        baseUrl = o.BaseUrl,
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         whatsappUrl = o.WhatsAppUrl,
         telegramUrl = o.TelegramUrl,
         supportEmail = o.SupportEmail,
@@ -100,7 +116,10 @@ public class BookingEmailNotifierAdapter(
       }),
       BookingEmailNotificationType.RequireManualIntervention => emailRenderer.RenderEmail("booking-manual-intervention", new
       {
-        baseUrl = o.BaseUrl,
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
         whatsappUrl = o.WhatsAppUrl,
         telegramUrl = o.TelegramUrl,
         supportEmail = o.SupportEmail,
@@ -114,18 +133,18 @@ public class BookingEmailNotifierAdapter(
       _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
     };
 
-    
-    
+
+
     return await email.Then(x =>
     {
       var subject = (request.Type) switch
       {
-        BookingEmailNotificationType.Cancelled =>  "BunnyBooker - Cancelled Booking",
-        BookingEmailNotificationType.Completed => "BunnyBooker - Confirmation",
-        BookingEmailNotificationType.Refunded => "BunnyBooker - Refund",
-        BookingEmailNotificationType.Terminated => "BunnyBooker - Terminated",
-        BookingEmailNotificationType.Duplicate => "BunnyBooker - Duplicate Booking Refunded",
-        BookingEmailNotificationType.RequireManualIntervention => "BunnyBooker - Booking Under Review",
+        BookingEmailNotificationType.Cancelled => $"{o.Name} - Cancelled Booking",
+        BookingEmailNotificationType.Completed => $"{o.Name} - Confirmation",
+        BookingEmailNotificationType.Refunded => $"{o.Name} - Refund",
+        BookingEmailNotificationType.Terminated => $"{o.Name} - Terminated",
+        BookingEmailNotificationType.Duplicate => $"{o.Name} - Duplicate Booking Refunded",
+        BookingEmailNotificationType.RequireManualIntervention => $"{o.Name} - Booking Under Review",
         _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
       };
       return (subject, x);
@@ -151,6 +170,7 @@ public class BookingEmailNotifierAdapter(
 
     try
     {
+      var o = options.CurrentValue;
       var smtpClient = smtpClientFactory.Get(SmtpProviders.Transactional);
 
       // Generate email content using template service
@@ -160,17 +180,19 @@ public class BookingEmailNotifierAdapter(
           var (subject, html) = r;
           var smtpMessage = new SmtpEmailMessage
           {
-            To = request.User.Record.Email, 
-            Subject = subject, 
-            Body = html, 
-            IsHtml = true
+            To = request.User.Record.Email,
+            Subject = subject,
+            Body = html,
+            IsHtml = true,
+            FromEmail = o.SenderEmail,
+            FromName = o.SenderName
           };
           logger.LogInformation("Sending {NotificationType} email notification to user {UserId} ({Email})",
             request.Type, request.User.Id, request.User.Record.Email);
           return await smtpClient.SendAsync(smtpMessage);
         }, Errors.MapNone)
         .Then(x => new Unit(), Errors.MapNone);
-     
+
     }
     catch (Exception ex)
     {

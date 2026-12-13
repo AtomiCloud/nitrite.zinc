@@ -62,8 +62,8 @@ public static class OptionsExtensions
         "Option App:DefaultCors (Config) must be in CorsPolicies (Class)"
       );
 
-    // Register Domain Options
-    services.RegisterOption<DomainOptions>(DomainOptions.Key);
+    // Register Brand Options (name, domain, contact details, sender, logo, legal entity)
+    services.RegisterOption<BrandOptions>(BrandOptions.Key);
 
     // Register Swagger Options
     services.RegisterOption<OpenApiOption>(OpenApiOption.Key);

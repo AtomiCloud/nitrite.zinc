@@ -103,7 +103,7 @@ public record InvoiceInputDailySum
 
   public required decimal WithdrawalTotal { get; init; }
 
-  // fee BunnyBooker keeps on each completed withdrawal (user receives
+  // fee SnatcherSeal keeps on each completed withdrawal (user receives
   // Amount - Fee). Collected on the way OUT, so it carries no inbound gateway
   // fee — distinct from the wastedFee line.
   public required decimal WithdrawalFeeIncome { get; init; }

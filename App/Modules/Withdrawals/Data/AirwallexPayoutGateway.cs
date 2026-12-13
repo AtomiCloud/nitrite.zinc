@@ -18,7 +18,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       TransferAmount = request.Amount,
       TransferMethod = "LOCAL",
       Reason = "personal_funds_transfer",
-      Reference = "BunnyBooker Withdrawal",
+      Reference = $"{(global::Domain.Brand.Name)} Withdrawal",
       Beneficiary = new AirwallexTransferBeneficiary
       {
         EntityType = "PERSONAL",

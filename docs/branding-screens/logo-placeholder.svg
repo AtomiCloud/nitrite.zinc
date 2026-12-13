@@ -1,0 +1,8 @@
+<!-- TODO(snatcherseal): neutral placeholder logo. Replace with the real SnatcherSeal logo,
+     host it publicly, and set Brand:LogoUrl (App/Config/settings.yaml) to its URL.
+     Email clients render PNG/JPG far more reliably than SVG, so export the real one as PNG. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="SnatcherSeal placeholder logo">
+  <circle cx="64" cy="64" r="60" fill="#ffffff" fill-opacity="0.15" stroke="#ffffff" stroke-width="4"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#ffffff" stroke-width="3" stroke-dasharray="6 5"/>
+  <path d="M40 66l16 16 32-34" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

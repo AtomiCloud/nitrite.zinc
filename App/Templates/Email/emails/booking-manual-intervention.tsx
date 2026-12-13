@@ -4,6 +4,9 @@ import { BookingDetails } from './lib/booking-details';
 
 interface BookingManualInterventionEmailProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   userName: string;
   userEmail: string;
   whatsappUrl: string;
@@ -17,6 +20,9 @@ interface BookingManualInterventionEmailProps {
 
 export const BookingManualInterventionEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   whatsappUrl = '{{ whatsappUrl }}',
   telegramUrl = '{{ telegramUrl }}',
   supportEmail = '{{ supportEmail }}',
@@ -33,6 +39,9 @@ export const BookingManualInterventionEmail = ({
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -100,7 +109,7 @@ export const BookingManualInterventionEmail = ({
           fontWeight: '500',
         }}
       >
-        Thanks for your patience. 🐰
+        Thanks for your patience.
       </Text>
     </EmailLayout>
   );
@@ -108,10 +117,13 @@ export const BookingManualInterventionEmail = ({
 
 // Preview props for development
 BookingManualInterventionEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   bookingId: 'BB123456789',

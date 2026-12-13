@@ -190,7 +190,7 @@ public record BookingQueuePositionRes(
 public record BookingTicketHealthRes(bool HasRef, bool RefValid);
 
 // Sales/revenue analysis. Revenue figures are GROSS; costs are what leaves
-// BunnyBooker's pocket: KtmbCost (admin-configured effective-dated ticket
+// SnatcherSeal's pocket: KtmbCost (admin-configured effective-dated ticket
 // cost; 0 for every row when never configured) and Airwallex's own gateway
 // fees (synced after the fact — see GatewayFeesRes.Coverage). Rows bucket
 // completed bookings by the SGT calendar date of CompletedAt (same
@@ -341,7 +341,7 @@ public record DirectionBreakdownRes(
 
 // One SGT calendar month ("MM-yyyy").
 // NET = Gross − KtmbCost − GatewayPaymentFees − GatewayPayoutFees.
-// InternalFees (deposit + withdrawal + net priority) is BunnyBooker's own
+// InternalFees (deposit + withdrawal + net priority) is SnatcherSeal's own
 // fee revenue that month — context only, never subtracted.
 public record MonthlyAnalysisRes(
   string Month,

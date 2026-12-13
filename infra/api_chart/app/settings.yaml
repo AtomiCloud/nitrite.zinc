@@ -5,11 +5,30 @@ Kestrel:
   Endpoints:
     Http:
       Url: http://+:9002
-Domain:
-  BaseUrl: https://bunnybooker.com
-  WhatsAppUrl: 'https://wa.me/6588178504'
-  TelegramUrl: 'https://t.me/bunnybooker'
-  SupportEmail: 'support@bunnybooker.com'
+# Brand: the ONE place for every user-facing brand detail (emails, invoices,
+# transaction text, payout references). Change these to rename the product or
+# to fill in the real domain later: nothing else in the codebase hard-codes them.
+# TODO(snatcherseal): no domain exists yet. Every `snatcherseal.example` value
+# below is a placeholder; replace Domain, SiteUrl, SupportEmail, SenderEmail,
+# LogoUrl, TelegramUrl and WhatsAppUrl (and the LegalEntity details) once known.
+Brand:
+  Name: SnatcherSeal
+  Tagline: Never miss a KTMB train ticket
+  Domain: snatcherseal.example # TODO(snatcherseal): real domain
+  SiteUrl: https://snatcherseal.example # TODO(snatcherseal): real site URL
+  SupportEmail: 'support@snatcherseal.example' # TODO(snatcherseal)
+  SenderEmail: 'noreply@snatcherseal.example' # TODO(snatcherseal): must be a verified sender
+  SenderName: SnatcherSeal Notifications
+  LogoUrl: https://snatcherseal.example/logo.png # TODO(snatcherseal): host a real logo; placeholder is docs/branding/logo-placeholder.svg
+  TelegramUrl: 'https://t.me/snatcherseal' # TODO(snatcherseal)
+  WhatsAppUrl: 'https://wa.me/0000000000' # TODO(snatcherseal): real WhatsApp number
+  InvoicePrefix: SS
+  LegalEntity: # TODO(snatcherseal): the entity that issues invoices
+    Name: SnatcherSeal Placeholder Pte. Ltd.
+    RegistrationNumber: UEN 000000000X
+    AddressLines:
+      - 1 Placeholder Road
+      - Singapore 000000
 
 Logging:
   LogLevel:
@@ -38,7 +57,7 @@ App:
   GenerateConfig: false
 Swagger:
   Title: Lapras SnatcherSeal Zinc API
-  Description: 'SnatcherSeal-Zinc: API for BunnyBooker'
+  Description: 'SnatcherSeal-Zinc: API for SnatcherSeal'
   OpenApiContact:
     Name: kirinnee
     Email: kirinnee97@gmail.com
@@ -214,8 +233,8 @@ Smtp:
     Port: 587
     Username: transactional-user
     Password: transactional-secret
-    FromEmail: noreply@bunnybooker.com
-    FromName: BunnyBooker Notifications
+    FromEmail: noreply@snatcherseal.example # TODO(snatcherseal); overridden per-message by Brand:SenderEmail
+    FromName: SnatcherSeal Notifications
     EnableSsl: true
     UseDefaultCredentials: false
     Timeout: 30000

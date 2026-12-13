@@ -43,7 +43,7 @@ public enum WithdrawStatus
   RequireManualIntervention = 5,
 }
 
-// How the money leaves BunnyBooker: a PayNow transfer to the user's mobile
+// How the money leaves SnatcherSeal: a PayNow transfer to the user's mobile
 // number, or refunds against the card payments that funded the wallet
 public enum WithdrawalMethod
 {

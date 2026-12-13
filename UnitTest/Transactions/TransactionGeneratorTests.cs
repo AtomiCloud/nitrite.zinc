@@ -105,7 +105,7 @@ public class TransactionGeneratorTests
 
     record.Type.Should().Be(TransactionType.BookingTerminated);
     record.Amount.Should().Be(9.63m, "only the refund moves back to the wallet");
-    record.From.Should().Be(Accounts.BunnyBooker.DisplayName);
+    record.From.Should().Be(Accounts.Platform.DisplayName);
     record.To.Should().Be(Accounts.Usable.DisplayName);
     record.Description.Should().Contain("SGD 9.63", "the description shows the actual refund");
     record.Description.Should().Contain("SGD 6.42", "the description shows the actual fee kept");

@@ -1,15 +1,16 @@
 import { Section, Row, Column, Text, Heading } from '@react-email/components';
 
-export const TrustBanner = () => {
+// TODO(snatcherseal): review marketing claims below (success rate, guarantee) before launch.
+export const TrustBanner = ({ brandName }: { brandName: string }) => {
   return (
     <Section
       style={{
         textAlign: 'center' as const,
         margin: '48px 0',
         padding: '32px',
-        background: 'linear-gradient(to right, #fef7ec, #fef3c7)',
+        background: 'linear-gradient(to right, #ecfdf5, #ccfbf1)',
         borderRadius: '16px',
-        border: '1px solid #fed7aa',
+        border: '1px solid #99f6e4',
       }}
     >
       <Row>
@@ -24,7 +25,7 @@ export const TrustBanner = () => {
               margin: '0 0 24px 0',
             }}
           >
-            Join thousands of travelers who trust BunnyBooker!
+            Why travelers choose {brandName}
           </Heading>
 
           {/* Desktop/Wide view - 2x2 grid */}

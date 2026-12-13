@@ -13,8 +13,8 @@ public class UserWipeAnonymizationTests
     new()
     {
       Id = "user-1234567890",
-      Username = "bunny",
-      Email = "bunny@example.com",
+      Username = "seal",
+      Email = "seal@example.com",
       EmailVerified = true,
       Roles = ["role_a"],
       ExtraRoles = ["partner"],

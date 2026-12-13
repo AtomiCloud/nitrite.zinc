@@ -1,10 +1,13 @@
 import { Html, Head, Preview, Body, Container, Section, Row, Column, Tailwind } from '@react-email/components';
-import { BunnyBookerHeader } from './header';
-import { BunnyBookerFooter } from './footer';
+import { BrandHeader } from './header';
+import { BrandFooter } from './footer';
 import { TrustBanner } from './trust-banner';
 
 export interface EmailLayoutProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   whatsappUrl: string;
   telegramUrl: string;
   supportEmail: string;
@@ -16,6 +19,9 @@ export interface EmailLayoutProps {
 
 export const EmailLayout = ({
   baseUrl,
+  brandName,
+  logoUrl,
+  tagline,
   whatsappUrl,
   telegramUrl,
   supportEmail,
@@ -54,8 +60,8 @@ export const EmailLayout = ({
           theme: {
             extend: {
               colors: {
-                'brand-orange': '#ff6b35',
-                'brand-yellow': '#f7931e',
+                'brand-primary': '#0f766e',
+                'brand-secondary': '#1e3a5f',
               },
               fontFamily: {
                 sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
@@ -80,7 +86,7 @@ export const EmailLayout = ({
               backgroundColor: '#ffffff',
             }}
           >
-            <BunnyBookerHeader baseUrl={baseUrl} />
+            <BrandHeader baseUrl={baseUrl} brandName={brandName} logoUrl={logoUrl} tagline={tagline} />
 
             <Section
               style={{
@@ -98,15 +104,16 @@ export const EmailLayout = ({
                     }}
                   >
                     {children}
-                    <TrustBanner />
+                    <TrustBanner brandName={brandName} />
                   </div>
                 </Column>
               </Row>
             </Section>
 
-            <BunnyBookerFooter
+            <BrandFooter
               userEmail={userEmail}
               baseUrl={baseUrl}
+              brandName={brandName}
               whatsappUrl={whatsappUrl}
               telegramUrl={telegramUrl}
               supportEmail={supportEmail}

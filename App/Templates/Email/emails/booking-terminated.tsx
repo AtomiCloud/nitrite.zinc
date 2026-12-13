@@ -4,6 +4,9 @@ import { BookingDetails, RefundInfo } from './lib/booking-details';
 
 interface BookingTerminatedEmailProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   userName: string;
   userEmail: string;
   whatsappUrl: string;
@@ -18,6 +21,9 @@ interface BookingTerminatedEmailProps {
 
 export const BookingTerminatedEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   whatsappUrl = '{{ whatsappUrl }}',
   telegramUrl = '{{ telegramUrl }}',
   supportEmail = '{{ supportEmail }}',
@@ -35,6 +41,9 @@ export const BookingTerminatedEmail = ({
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -57,7 +66,7 @@ export const BookingTerminatedEmail = ({
 
       <Text style={emailStyles.message}>
         Your booking has been terminated as requested. According to our cancellation policy, a partial refund has been
-        instantly credited to your wallet as BunnyBooker credits.
+        instantly credited to your wallet as {brandName} credits.
       </Text>
 
       <BookingDetails
@@ -72,7 +81,7 @@ export const BookingTerminatedEmail = ({
       <RefundInfo
         refundType="Partial Refund (Per Policy)"
         refundStatus="Instant"
-        refundMethod="BunnyBooker Credits"
+        refundMethod={`${brandName} Credits`}
         withdrawalAvailable={true}
         variant="yellow"
       />
@@ -105,7 +114,7 @@ export const BookingTerminatedEmail = ({
 
       <Text style={emailStyles.message}>
         We understand plans can change, and we're here to help make it as smooth as possible. Thank you for choosing
-        BunnyBooker! 🐰
+        {brandName}!
       </Text>
     </EmailLayout>
   );
@@ -113,10 +122,13 @@ export const BookingTerminatedEmail = ({
 
 // Preview props for development
 BookingTerminatedEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   bookingId: 'BB123456789',

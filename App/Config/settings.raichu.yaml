@@ -30,8 +30,8 @@ Smtp:
     Port: 2587
     Username: transactional-user
     Password: transactional-secret
-    FromEmail: notify@notifications.bunnybooker.com
-    FromName: BunnyBooker Notifications
+    FromEmail: notify@notifications.snatcherseal.example # TODO(snatcherseal): verified SES sender
+    FromName: SnatcherSeal Notifications
     EnableSsl: true
     UseDefaultCredentials: false
     Timeout: 5000

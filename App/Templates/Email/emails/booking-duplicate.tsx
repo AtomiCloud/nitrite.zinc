@@ -4,6 +4,9 @@ import { BookingDetails, RefundInfo } from './lib/booking-details';
 
 interface BookingDuplicateEmailProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   userName: string;
   userEmail: string;
   whatsappUrl: string;
@@ -18,6 +21,9 @@ interface BookingDuplicateEmailProps {
 
 export const BookingDuplicateEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   whatsappUrl = '{{ whatsappUrl }}',
   telegramUrl = '{{ telegramUrl }}',
   supportEmail = '{{ supportEmail }}',
@@ -35,6 +41,9 @@ export const BookingDuplicateEmail = ({
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -67,7 +76,7 @@ export const BookingDuplicateEmail = ({
       >
         While processing this booking we found that you already have a ticket for the same trip — booked through another
         channel or as a duplicate request. To avoid charging you twice, we've cancelled this booking and refunded it in
-        full to your wallet as BunnyBooker credits.
+        full to your wallet as {brandName} credits.
       </Text>
 
       <BookingDetails
@@ -82,7 +91,7 @@ export const BookingDuplicateEmail = ({
       <RefundInfo
         refundType="Full Refund"
         refundStatus="Instant"
-        refundMethod="BunnyBooker Credits"
+        refundMethod={`${brandName} Credits`}
         withdrawalAvailable={true}
         variant="green"
       />
@@ -113,7 +122,7 @@ export const BookingDuplicateEmail = ({
           fontWeight: '500',
         }}
       >
-        Thanks for using BunnyBooker. 🐰
+        Thanks for using {brandName}.
       </Text>
     </EmailLayout>
   );
@@ -121,10 +130,13 @@ export const BookingDuplicateEmail = ({
 
 // Preview props for development
 BookingDuplicateEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   bookingId: 'BB123456789',

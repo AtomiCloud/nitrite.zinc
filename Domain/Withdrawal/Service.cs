@@ -1727,7 +1727,7 @@ public class WithdrawalService(
     return settingsRepo.Create(record);
   }
 
-  // Collects the full reserved amount: net to BunnyBooker (paid out to the
+  // Collects the full reserved amount: net to SnatcherSeal (paid out to the
   // user) and fee to the withdrawal-fee account, as two ledger transactions.
   // A disabled fee (0) books only the payout: a "SGD 0.00 fee charged" row
   // would contradict the fee being hidden everywhere else.
