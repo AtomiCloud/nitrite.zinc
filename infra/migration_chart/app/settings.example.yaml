@@ -17,7 +17,7 @@ Logging:
 
 App:
   Landscape: lapras
-  Platform: nitroso
+  Platform: snatcherseal
   Service: zinc
   Module: api
   Version: 1.0.0
@@ -143,14 +143,14 @@ Database:
     Timeout: 30
 BlockStorage:
   Main:
-    Host: nitroso-dotnet-main-storage
+    Host: snatcherseal-dotnet-main-storage
     Port: 9000
     Scheme: http
     AccessKey: rootuser
     SecretKey: supersecret
     UseSSL: false
     EnsureBucketCreation: true
-    Bucket: nitroso-dotnet-main
+    Bucket: snatcherseal-dotnet-main
     Policy: Public # or Private
 Cache:
   Enabled: true
@@ -162,18 +162,18 @@ Cache:
     Password: supersecret
     SSL: false
     Endpoints:
-      - nitroso-dotnet-main-cache:6379
+      - snatcherseal-dotnet-main-cache:6379
 
 HttpClient:
   Main:
-    BaseAddress: http://nitroso-analytics:9050
+    BaseAddress: http://snatcherseal-analytics:9050
     Timeout: 30
     BearerAuth: supersecret
 
 Auth:
   Enabled: true
   Settings:
-    Domain: nitroso
+    Domain: snatcherseal
     Audience: aud
     Issuer: 'issuer'
     TokenValidation:

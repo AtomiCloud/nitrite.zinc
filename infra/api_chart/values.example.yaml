@@ -1,6 +1,6 @@
 serviceTree:
   landscape: lapras
-  platform: nitroso
+  platform: snatcherseal
   service: dotnet
   module: api
 
@@ -14,7 +14,7 @@ appSettings:
 
 annotations: {}
 
-envFromSecret: nitroso-zinc
+envFromSecret: snatcherseal-zinc
 
 configMountPath: /app/App/Config
 

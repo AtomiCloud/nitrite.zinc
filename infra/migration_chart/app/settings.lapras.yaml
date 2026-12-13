@@ -5,7 +5,7 @@ App:
   EnableSwagger: true
   GenerateConfig: true
 Swagger:
-  Title: Lapras Nitroso Zinc API
+  Title: Lapras SnatcherSeal Zinc API
 Domain:
   BaseUrl: http://localhost:5173
 # OTEL
@@ -45,7 +45,7 @@ Cache:
 BlockStorage:
   MAIN:
     Read:
-      Host: mainstorage.zinc.nitroso.lapras.lvh.me
+      Host: mainstorage.zinc.snatcherseal.lapras.lvh.me
       Port: 20010
       Scheme: http
     Write:

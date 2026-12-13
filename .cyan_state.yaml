@@ -15,7 +15,7 @@ atomi/nix-init:
           value: AtomiCloud Suite
         platform:
           type: String
-          value: nitroso
+          value: snatcherseal
         service:
           type: String
           value: zinc
