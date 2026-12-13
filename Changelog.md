@@ -1,3 +1,10 @@
+## [1.75.3](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.2...v1.75.3) (2026-12-13)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **booking:** never block pre-orders on dates stored as all-excluded ([8e10e32](https://github.com/AtomiCloud/nitroso.zinc/commit/8e10e322cf90a5973b139fc833bba0b55c505c93))
+
 ## [1.75.2](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.1...v1.75.2) (2026-12-13)
 
 
