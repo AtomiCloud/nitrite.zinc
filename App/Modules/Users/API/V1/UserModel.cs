@@ -38,7 +38,7 @@ public record PartnerPnlRowRes(
 );
 
 // ExtraRoles: admin-managed roles for discount/pricing targeting — distinct
-// from Roles (which mirror the Descope JWT and are overwritten by the token
+// from Roles (which mirror the Logto JWT and are overwritten by the token
 // sync); never used for authorization
 public record UserPrincipalRes(
   string Id,

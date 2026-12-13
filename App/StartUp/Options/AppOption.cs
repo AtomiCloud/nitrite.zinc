@@ -27,6 +27,8 @@ public class AppOption
   [Required]
   public bool EnableSwagger { get; set; } = true;
 
+  public bool EnablePaymentWorkers { get; set; } = true;
+
   [Required, MinLength(1)]
   public string DefaultCors { get; set; } = string.Empty;
 

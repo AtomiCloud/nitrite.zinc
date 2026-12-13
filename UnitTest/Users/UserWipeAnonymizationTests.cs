@@ -28,7 +28,7 @@ public class UserWipeAnonymizationTests
     data.Username.Should().Be("deleted-user-123");
     data.Email.Should().Be("");
     data.EmailVerified.Should().Be(false);
-    // Roles mirror the (now dead) Descope JWT; ExtraRoles drive the partner
+    // Roles mirror the (now dead) Logto JWT; ExtraRoles drive the partner
     // listing and pricing — both cleared so nothing targets a ghost
     data.Roles.Should().BeNull();
     data.ExtraRoles.Should().BeEmpty();

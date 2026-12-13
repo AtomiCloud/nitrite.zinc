@@ -29,7 +29,7 @@ public class CostController(
 ) : AtomiControllerBase(h)
 {
   // PRICING roles = JWT roles ∪ admin-granted ExtraRoles. The JWT roles are
-  // synced/overwritten from Descope, so admin-managed roles live in
+  // synced/overwritten from Logto, so admin-managed roles live in
   // ExtraRoles; only pricing (discount/policy targeting) reads the union —
   // authorization stays JWT-only everywhere
   private Task<Result<string[]>> PricingRoles(string sub)

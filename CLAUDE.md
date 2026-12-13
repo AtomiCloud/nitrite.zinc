@@ -207,7 +207,7 @@ return this.ReturnResult(result);
 - **Redis** for caching and streaming
 - **MinIO** for object storage
 - **OpenTelemetry** for observability (metrics, traces, logs)
-- **JWT Authentication** via Descope
+- **JWT Authentication** via Logto
 - **CSharp-Result** for functional error handling
 - **Kubernetes** deployment with Helm charts
 

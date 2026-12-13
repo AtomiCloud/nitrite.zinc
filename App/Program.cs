@@ -14,7 +14,8 @@ builder.Logging.ClearProviders();
 builder
   .Configuration.AddYamlFile("Config/settings.yaml", optional: false, reloadOnChange: true)
   .AddYamlFile($"Config/settings.{landscape}.yaml", optional: true, reloadOnChange: true)
-  .AddEnvironmentVariables(prefix: "Atomi_");
+  .AddEnvironmentVariables(prefix: "Atomi_")
+  .AddEnvironmentVariables(prefix: "SNATCHERSEAL_");
 
 var services = builder.Services;
 

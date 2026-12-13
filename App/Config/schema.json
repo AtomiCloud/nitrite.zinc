@@ -116,6 +116,9 @@
         "Mode": {
           "type": "string",
           "minLength": 1
+        },
+        "EnablePaymentWorkers": {
+          "type": "boolean"
         }
       }
     },
@@ -1208,10 +1211,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "Domain": {
-              "type": "string",
-              "minLength": 1
-            },
             "Audience": {
               "type": "string",
               "minLength": 1
@@ -1219,6 +1218,9 @@
             "Issuer": {
               "type": "string",
               "minLength": 1
+            },
+            "UserAudience": {
+              "type": "string"
             },
             "TokenValidation": {
               "$ref": "#/definitions/Auth/definitions/TokenValidationParametersOption"
@@ -1231,6 +1233,9 @@
               "additionalProperties": {
                 "$ref": "#/definitions/Auth/definitions/AuthPolicyOption"
               }
+            },
+            "RequireHttpsMetadata": {
+              "type": "boolean"
             }
           }
         },
