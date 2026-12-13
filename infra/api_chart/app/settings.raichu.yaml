@@ -5,7 +5,7 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Raichu Nitroso Zinc API
+  Title: Raichu SnatcherSeal Zinc API
 # OTEL
 Logs:
   Exporter:

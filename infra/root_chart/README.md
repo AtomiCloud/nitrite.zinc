@@ -29,15 +29,15 @@ Root Chart to a single Service
 | api.enabled | bool | `true` |  |
 | api.envFromSecret | string | `"zinc"` |  |
 | api.image.pullPolicy | string | `"IfNotPresent"` |  |
-| api.image.repository | string | `"nitroso-zinc-api"` |  |
+| api.image.repository | string | `"snatcherseal-zinc-api"` |  |
 | api.image.tag | string | `""` |  |
 | api.imagePullSecrets | list | `[]` |  |
 | api.ingress.className | string | `"nginx"` |  |
 | api.ingress.enabled | bool | `true` |  |
-| api.ingress.hosts[0].host | string | `"api.zinc.nitroso.lapras.lvh.me"` |  |
+| api.ingress.hosts[0].host | string | `"api.zinc.snatcherseal.lapras.lvh.me"` |  |
 | api.ingress.hosts[0].paths[0].path | string | `"/"` |  |
 | api.ingress.hosts[0].paths[0].pathType | string | `"ImplementationSpecific"` |  |
-| api.ingress.tls[0].hosts[0] | string | `"api.zinc.nitroso.lapras.lvh.me"` |  |
+| api.ingress.tls[0].hosts[0] | string | `"api.zinc.snatcherseal.lapras.lvh.me"` |  |
 | api.ingress.tls[0].issuerRef | string | `"sample"` |  |
 | api.ingress.tls[0].secretName | string | `"sample"` |  |
 | api.livenessProbe.failureThreshold | int | `3` |  |
@@ -72,36 +72,36 @@ Root Chart to a single Service
 | api.serviceAccount.name | string | `""` |  |
 | api.serviceTree.<<.landscape | string | `"lapras"` |  |
 | api.serviceTree.<<.layer | string | `"2"` |  |
-| api.serviceTree.<<.platform | string | `"nitroso"` |  |
+| api.serviceTree.<<.platform | string | `"snatcherseal"` |  |
 | api.serviceTree.<<.service | string | `"zinc"` |  |
 | api.serviceTree.module | string | `"api"` |  |
 | api.tolerations | list | `[]` |  |
 | api.topologySpreadConstraints | object | `{}` |  |
 | bromine.annotations."argocd.argoproj.io/sync-wave" | string | `"1"` |  |
-| bromine.rootSecret | object | `{"name":"zinc","ref":{"clientId":"NITROSO_ZINC_CLIENT_ID","clientSecret":"NITROSO_ZINC_CLIENT_SECRET"}}` | Secret of Secrets reference |
-| bromine.rootSecret.ref | object | `{"clientId":"NITROSO_ZINC_CLIENT_ID","clientSecret":"NITROSO_ZINC_CLIENT_SECRET"}` | Infisical Token Reference |
-| bromine.rootSecret.ref.clientId | string | `"NITROSO_ZINC_CLIENT_ID"` | Client ID |
-| bromine.rootSecret.ref.clientSecret | string | `"NITROSO_ZINC_CLIENT_SECRET"` | Client Secret |
+| bromine.rootSecret | object | `{"name":"zinc","ref":{"clientId":"SNATCHERSEAL_ZINC_CLIENT_ID","clientSecret":"SNATCHERSEAL_ZINC_CLIENT_SECRET"}}` | Secret of Secrets reference |
+| bromine.rootSecret.ref | object | `{"clientId":"SNATCHERSEAL_ZINC_CLIENT_ID","clientSecret":"SNATCHERSEAL_ZINC_CLIENT_SECRET"}` | Infisical Token Reference |
+| bromine.rootSecret.ref.clientId | string | `"SNATCHERSEAL_ZINC_CLIENT_ID"` | Client ID |
+| bromine.rootSecret.ref.clientSecret | string | `"SNATCHERSEAL_ZINC_CLIENT_SECRET"` | Client Secret |
 | bromine.serviceTree.<<.landscape | string | `"lapras"` |  |
 | bromine.serviceTree.<<.layer | string | `"2"` |  |
-| bromine.serviceTree.<<.platform | string | `"nitroso"` |  |
+| bromine.serviceTree.<<.platform | string | `"snatcherseal"` |  |
 | bromine.serviceTree.<<.service | string | `"zinc"` |  |
 | bromine.storeName | string | `"zinc"` | Store name to create |
 | bromine.target | string | `"zinc"` |  |
-| maindb.auth.database | string | `"nitroso-zinc"` |  |
+| maindb.auth.database | string | `"snatcherseal-zinc"` |  |
 | maindb.auth.password | string | `"supersecret"` |  |
 | maindb.auth.username | string | `"admin"` |  |
 | maindb.image.repository | string | `"bitnamilegacy/postgresql"` |  |
 | maindb.nameOverride | string | `"zinc-maindb"` |  |
 | maindb.primary.persistence.enabled | bool | `false` |  |
 | mainstorage.apiIngress.enabled | bool | `true` |  |
-| mainstorage.apiIngress.hostname | string | `"mainstorage.zinc.nitroso.lapras.lvh.me"` |  |
+| mainstorage.apiIngress.hostname | string | `"mainstorage.zinc.snatcherseal.lapras.lvh.me"` |  |
 | mainstorage.apiIngress.ingressClassName | string | `"traefik"` |  |
 | mainstorage.auth.rootPassword | string | `"supersecret"` |  |
 | mainstorage.auth.rootUser | string | `"admin"` |  |
 | mainstorage.image.repository | string | `"bitnamilegacy/minio"` |  |
 | mainstorage.ingress.enabled | bool | `true` |  |
-| mainstorage.ingress.hostname | string | `"console-mainstorage.zinc.nitroso.lapras.lvh.me"` |  |
+| mainstorage.ingress.hostname | string | `"console-mainstorage.zinc.snatcherseal.lapras.lvh.me"` |  |
 | mainstorage.ingress.ingressClassName | string | `"traefik"` |  |
 | mainstorage.nameOverride | string | `"zinc-mainstorage"` |  |
 | mainstorage.persistence.enabled | bool | `false` |  |
@@ -117,7 +117,7 @@ Root Chart to a single Service
 | migration.enabled | bool | `false` |  |
 | migration.envFromSecret | string | `"zinc"` |  |
 | migration.image.pullPolicy | string | `"IfNotPresent"` |  |
-| migration.image.repository | string | `"nitroso-zinc-migration"` |  |
+| migration.image.repository | string | `"snatcherseal-zinc-migration"` |  |
 | migration.image.tag | string | `""` |  |
 | migration.imagePullSecrets | list | `[]` |  |
 | migration.nameOverride | string | `"zinc-migration"` |  |
@@ -134,14 +134,14 @@ Root Chart to a single Service
 | migration.serviceAccount.name | string | `""` |  |
 | migration.serviceTree.<<.landscape | string | `"lapras"` |  |
 | migration.serviceTree.<<.layer | string | `"2"` |  |
-| migration.serviceTree.<<.platform | string | `"nitroso"` |  |
+| migration.serviceTree.<<.platform | string | `"snatcherseal"` |  |
 | migration.serviceTree.<<.service | string | `"zinc"` |  |
 | migration.serviceTree.module | string | `"migration"` |  |
 | migration.tolerations | list | `[]` |  |
 | migration.topologySpreadConstraints | object | `{}` |  |
 | serviceTree.landscape | string | `"lapras"` |  |
 | serviceTree.layer | string | `"2"` |  |
-| serviceTree.platform | string | `"nitroso"` |  |
+| serviceTree.platform | string | `"snatcherseal"` |  |
 | serviceTree.service | string | `"zinc"` |  |
 | streamcache.architecture | string | `"standalone"` |  |
 | streamcache.auth.enabled | bool | `true` |  |
@@ -150,11 +150,11 @@ Root Chart to a single Service
 | streamcache.commonAnnotations."argocd.argoproj.io/sync-wave" | string | `"2"` |  |
 | streamcache.commonAnnotations."atomi.cloud/module" | string | `"streamcache"` |  |
 | streamcache.commonAnnotations.<<."atomi.cloud/layer" | string | `"2"` |  |
-| streamcache.commonAnnotations.<<."atomi.cloud/platform" | string | `"nitroso"` |  |
+| streamcache.commonAnnotations.<<."atomi.cloud/platform" | string | `"snatcherseal"` |  |
 | streamcache.commonAnnotations.<<."atomi.cloud/service" | string | `"zinc"` |  |
 | streamcache.commonLabels."atomi.cloud/module" | string | `"streamcache"` |  |
 | streamcache.commonLabels.<<."atomi.cloud/layer" | string | `"2"` |  |
-| streamcache.commonLabels.<<."atomi.cloud/platform" | string | `"nitroso"` |  |
+| streamcache.commonLabels.<<."atomi.cloud/platform" | string | `"snatcherseal"` |  |
 | streamcache.commonLabels.<<."atomi.cloud/service" | string | `"zinc"` |  |
 | streamcache.image.repository | string | `"bitnamilegacy/redis"` |  |
 | streamcache.master.persistence.enabled | bool | `false` |  |
@@ -162,7 +162,7 @@ Root Chart to a single Service
 | streamcache.podAnnotations."argocd.argoproj.io/sync-wave" | string | `"2"` |  |
 | streamcache.podAnnotations."atomi.cloud/module" | string | `"streamcache"` |  |
 | streamcache.podAnnotations.<<."atomi.cloud/layer" | string | `"2"` |  |
-| streamcache.podAnnotations.<<."atomi.cloud/platform" | string | `"nitroso"` |  |
+| streamcache.podAnnotations.<<."atomi.cloud/platform" | string | `"snatcherseal"` |  |
 | streamcache.podAnnotations.<<."atomi.cloud/service" | string | `"zinc"` |  |
 | streamcache.replica.persistence.enabled | bool | `false` |  |
 | streamcache.resources.limits.cpu | string | `"250m"` |  |
@@ -170,7 +170,7 @@ Root Chart to a single Service
 | streamcache.resources.requests.cpu | string | `"100m"` |  |
 | streamcache.resources.requests.memory | string | `"256Mi"` |  |
 | tags."atomi.cloud/layer" | string | `"2"` |  |
-| tags."atomi.cloud/platform" | string | `"nitroso"` |  |
+| tags."atomi.cloud/platform" | string | `"snatcherseal"` |  |
 | tags."atomi.cloud/service" | string | `"zinc"` |  |
 
 ----------------------------------------------

@@ -1,11 +1,11 @@
 serviceTree: &serviceTree
   landscape: lapras
-  platform: nitroso
+  platform: snatcherseal
   service: &service zinc
   layer: '2'
 
 tags: &tags
-  atomi.cloud/platform: nitroso
+  atomi.cloud/platform: snatcherseal
   atomi.cloud/service: zinc
   atomi.cloud/layer: '2'
 
@@ -22,9 +22,9 @@ bromine:
     # -- Infisical Token Reference
     ref:
       # -- Client ID
-      clientId: NITROSO_ZINC_CLIENT_ID
+      clientId: SNATCHERSEAL_ZINC_CLIENT_ID
       # -- Client Secret
-      clientSecret: NITROSO_ZINC_CLIENT_SECRET
+      clientSecret: SNATCHERSEAL_ZINC_CLIENT_SECRET
 
   target: &target zinc
 
@@ -52,7 +52,7 @@ api:
   configMountPath: /app/Config
 
   image:
-    repository: nitroso-zinc-api
+    repository: snatcherseal-zinc-api
     pullPolicy: IfNotPresent
     # Overrides the image tag whose default is the chart appVersion.
     tag: ''
@@ -77,7 +77,7 @@ api:
     enabled: true
     className: nginx
     hosts:
-      - host: api.zinc.nitroso.lapras.lvh.me
+      - host: api.zinc.snatcherseal.lapras.lvh.me
         paths:
           - path: /
             pathType: ImplementationSpecific
@@ -85,7 +85,7 @@ api:
       - secretName: sample
         issuerRef: sample
         hosts:
-          - api.zinc.nitroso.lapras.lvh.me
+          - api.zinc.snatcherseal.lapras.lvh.me
 
   resources:
     limits:
@@ -152,7 +152,7 @@ migration:
   configMountPath: /app/Config
 
   image:
-    repository: nitroso-zinc-migration
+    repository: snatcherseal-zinc-migration
     pullPolicy: IfNotPresent
     # Overrides the image tag whose default is the chart appVersion.
     tag: ''
@@ -193,7 +193,7 @@ maindb:
     persistence:
       enabled: false
   auth:
-    database: nitroso-zinc
+    database: snatcherseal-zinc
     username: admin
     password: supersecret
 
@@ -244,11 +244,11 @@ mainstorage:
   ingress:
     enabled: true
     ingressClassName: traefik
-    hostname: console-mainstorage.zinc.nitroso.lapras.lvh.me
+    hostname: console-mainstorage.zinc.snatcherseal.lapras.lvh.me
   apiIngress:
     enabled: true
     ingressClassName: traefik
-    hostname: mainstorage.zinc.nitroso.lapras.lvh.me
+    hostname: mainstorage.zinc.snatcherseal.lapras.lvh.me
   auth:
     rootUser: admin
     rootPassword: supersecret

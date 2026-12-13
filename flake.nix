@@ -1,5 +1,5 @@
 {
-  description = "Nitroso Zinc";
+  description = "SnatcherSeal Zinc";
   inputs = {
     # util
     flake-utils.url = "github:numtide/flake-utils";

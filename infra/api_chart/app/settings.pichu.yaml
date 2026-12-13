@@ -5,9 +5,9 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Pichu Nitroso Zinc API
+  Title: Pichu SnatcherSeal Zinc API
 Domain:
-  BaseUrl: https://pichu.nitroso-argon.pages.dev
+  BaseUrl: https://pichu.nitroso-argon.pages.dev # TODO(snatcherseal): new Cloudflare Pages project (was nitroso-argon)
 # OTEL
 Logs:
   Exporter:

@@ -2,7 +2,7 @@ version: '3'
 
 vars:
   CHART_PATH: infra/root_chart
-  RELEASE_NAME: nitroso-zinc
+  RELEASE_NAME: snatcherseal-zinc
 
 includes:
   helm: Taskfile.helm.yml
@@ -12,6 +12,7 @@ includes:
 
 env:
   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '0'
+  # TODO(snatcherseal): new Infisical project
   SOS_PROJECT_ID: '1cffa31e-7653-4c0d-9a18-9914a2dbc30b'
 tasks:
   email:dev:

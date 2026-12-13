@@ -28,7 +28,7 @@ CountSyncer:
 # Domain
 App:
   Landscape: lapras
-  Platform: nitroso
+  Platform: snatcherseal
   Service: zinc
   Module: api
   Mode: Server
@@ -37,8 +37,8 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Lapras Nitroso Zinc API
-  Description: 'Nitroso-Zinc: API for BunnyBooker'
+  Title: Lapras SnatcherSeal Zinc API
+  Description: 'SnatcherSeal-Zinc: API for BunnyBooker'
   OpenApiContact:
     Name: kirinnee
     Email: kirinnee97@gmail.com
@@ -133,7 +133,7 @@ Database:
     User: admin
     Password: supersecret
     AutoMigrate: false
-    Database: nitroso-zinc
+    Database: snatcherseal-zinc
     Port: 5432
     Timeout: 60
 Cache:
@@ -162,9 +162,9 @@ BlockStorage:
   MAIN:
     AccessKey: 'admin'
     SecretKey: 'supersecret'
-    Bucket: 'nitroso-zinc-main-storage'
+    Bucket: 'snatcherseal-zinc-main-storage'
     Read:
-      Host: mainstorage.zinc.nitroso.lapras.lvh.me
+      Host: mainstorage.zinc.snatcherseal.lapras.lvh.me
       Port: 443
       Scheme: https
     Write:
