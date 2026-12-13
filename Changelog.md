@@ -1,3 +1,10 @@
+## [1.75.2](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.1...v1.75.2) (2026-12-13)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **booking:** reject purchases for trains that do not run ([#80](https://github.com/AtomiCloud/nitroso.zinc/issues/80)) ([7082ac5](https://github.com/AtomiCloud/nitroso.zinc/commit/7082ac571e600acf105f9771c141ae141465f6b5))
+
 ## [1.75.1](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.0...v1.75.1) (2026-12-13)
 
 
