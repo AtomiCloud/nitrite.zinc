@@ -16,10 +16,16 @@ interface BookingCompletedEmailProps {
   ticketNumber?: string;
   bookingNumber?: string;
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
 }
 
 export const BookingCompletedEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   whatsappUrl = '{{ whatsappUrl }}',
   telegramUrl = '{{ telegramUrl }}',
   supportEmail = '{{ supportEmail }}',
@@ -38,6 +44,9 @@ export const BookingCompletedEmail = ({
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -68,7 +77,7 @@ export const BookingCompletedEmail = ({
           fontWeight: '500',
         }}
       >
-        Everyone deserves a comfortable KTMB train ride to JB. We've successfully secured your tickets - no more queue
+        We've successfully secured your tickets - no more queue
         and crowd stress!
       </Text>
 
@@ -130,10 +139,13 @@ export const BookingCompletedEmail = ({
 
 // Preview props for development
 BookingCompletedEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   bookingId: 'BB123456789',

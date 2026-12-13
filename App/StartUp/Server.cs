@@ -32,7 +32,8 @@ public class Server(
   IOptionsMonitor<Dictionary<string, HttpClientOption>> http,
   IOptionsMonitor<AuthOption> auth,
   IOptionsMonitor<Dictionary<string, CacheOption>> cache,
-  IOptionsMonitor<Dictionary<string, SmtpOption>> smtp
+  IOptionsMonitor<Dictionary<string, SmtpOption>> smtp,
+  IOptionsMonitor<BrandOptions> brand
 )
 {
   private void ConfigureResourceBuilder(ResourceBuilder r)
@@ -55,6 +56,9 @@ public class Server(
 
   public void Start(string landscape, string[] args)
   {
+    // domain-layer text (transactions, ledger accounts) reads the brand name from here
+    global::Domain.Brand.Name = brand.CurrentValue.Name;
+
     var meter = $"{app.CurrentValue.Platform}.{app.CurrentValue.Service}.{app.CurrentValue.Module}";
 
     var builder = WebApplication.CreateBuilder(args);
@@ -143,9 +147,9 @@ public class Server(
     if (auth.CurrentValue.Enabled)
       services.AddAuthService(auth.CurrentValue);
 
-    
+
     services.AddScoped<ITokenDataExtractor, TokenDataExtractor>().AutoTrace<ITokenDataExtractor>();
-    
+
     services.AddDomainServices();
     /*----------------------------------------*/
     // Pipeline

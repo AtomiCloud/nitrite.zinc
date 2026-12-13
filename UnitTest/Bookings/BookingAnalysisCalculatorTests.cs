@@ -106,7 +106,7 @@ public class BookingAnalysisCalculatorTests
   public void Priority_fee_is_net_of_refunds()
   {
     // both charge and refund rows share TransactionType.PriorityFee; the
-    // net is what BunnyBooker actually kept
+    // net is what SnatcherSeal actually kept
     var sums = ZeroSums with { PriorityFeesCharged = 50m, PriorityFeesRefunded = 20m };
 
     var s = BookingAnalysisCalculator.Summarize([], NoDeposits, sums, NoGatewayFees, NoKtmbCoverage);

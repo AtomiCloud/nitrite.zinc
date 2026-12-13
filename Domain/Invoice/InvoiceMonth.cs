@@ -105,7 +105,7 @@ public record InvoiceSurchargeInput
   public required IReadOnlyDictionary<string, InvoicePriceLine[]> PerRoute { get; init; }
 }
 
-// Fee BunnyBooker keeps on each completed withdrawal (the user receives
+// Fee SnatcherSeal keeps on each completed withdrawal (the user receives
 // Amount - Fee). Collected on the way OUT, so it carries no inbound gateway
 // fee — distinct from WastedFee, which is the inbound cost on money that left
 // without buying a ticket.
@@ -119,7 +119,7 @@ public record InvoiceWithdrawalFeeInput
 }
 
 // Money the partner collected OUTSIDE the system, which we assume and charge
-// for. Not revenue — none of it ever reached a BunnyBooker account, so it
+// for. Not revenue — none of it ever reached a SnatcherSeal account, so it
 // cannot sit in Revenue or move NetProfit. See the calculator for why it is
 // an advance against their share rather than a business cost.
 public record InvoiceRecoveryInput
@@ -202,8 +202,8 @@ public record InvoiceMonthInput
 
   public required InvoicePromotionalInput Promotional { get; init; }
 
-  // Net of manual BunnyBooker <-> wallet corrections. Signed: positive means
-  // BunnyBooker paid out, so it is a cost.
+  // Net of manual SnatcherSeal <-> wallet corrections. Signed: positive means
+  // SnatcherSeal paid out, so it is a cost.
   public required decimal NetTransfers { get; init; }
 
   public required InvoiceDuplicatesInput Duplicates { get; init; }

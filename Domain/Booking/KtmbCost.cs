@@ -3,7 +3,7 @@ using Domain.Timings;
 
 namespace Domain.Booking;
 
-// What BunnyBooker pays KTMB per ticket, per direction — an insert-only,
+// What SnatcherSeal pays KTMB per ticket, per direction — an insert-only,
 // effective-dated queue exactly like the withdrawal Fee queue: the newest
 // row whose EffectiveAt has passed (per direction) is the live cost, future
 // rows are the queue, and with no effective row the cost is ZERO (analysis

@@ -17,7 +17,7 @@ public interface ITransactionGenerator
   public TransactionRecord DuplicateBooking(TransactionRecord create, BookingRecord booking);
 
   // renders the ACTUAL settlement numbers: refund goes back to the wallet,
-  // fee (amount - refund) is kept by BunnyBooker
+  // fee (amount - refund) is kept by SnatcherSeal
   public TransactionRecord TerminateBooking(BookingRecord booking, decimal refund, decimal fee);
 
   // Admin Flow
@@ -80,7 +80,7 @@ public class TransactionGenerator : ITransactionGenerator
       Type = TransactionType.BookingComplete,
       Amount = create.Amount,
       From = Accounts.BookingReserve.DisplayName,
-      To = Accounts.BunnyBooker.DisplayName,
+      To = Accounts.Platform.DisplayName,
     };
   }
 
@@ -140,12 +140,12 @@ public class TransactionGenerator : ITransactionGenerator
       Name = "Ticket Booking Terminated",
       Description =
         $"KTMB ticket in the direction '{booking.Direction.ToHuman()}' on {booking.Date.ToHuman()} "
-        + $"at {booking.Time.ToHuman()} been has been terminated by you after BunnyBooker has "
+        + $"at {booking.Time.ToHuman()} been has been terminated by you after {Brand.Name} has "
         + $"secured your KTMB ticket on KITS. SGD {refund:0.00} has been refunded to your wallet from"
-        + $" BunnyBooker while the remaining SGD {fee:0.00} will be kept by BunnyBooker.",
+        + $" {Brand.Name} while the remaining SGD {fee:0.00} will be kept by {Brand.Name}.",
       Type = TransactionType.BookingTerminated,
       Amount = refund,
-      From = Accounts.BunnyBooker.DisplayName,
+      From = Accounts.Platform.DisplayName,
       To = Accounts.Usable.DisplayName,
     };
   }
@@ -154,13 +154,13 @@ public class TransactionGenerator : ITransactionGenerator
   {
     return new TransactionRecord
     {
-      Name = "BunnyBooker Admin Inflow",
+      Name = $"{Brand.Name} Admin Inflow",
       Description =
-        $"The BunnyBooker Admin has transferred SGD {amount:0.00} credits to your Usable account. "
+        $"The {Brand.Name} Admin has transferred SGD {amount:0.00} credits to your Usable account. "
         + description,
       Type = TransactionType.Transfer,
       Amount = amount,
-      From = Accounts.BunnyBooker.DisplayName,
+      From = Accounts.Platform.DisplayName,
       To = Accounts.Usable.DisplayName,
     };
   }
@@ -169,14 +169,14 @@ public class TransactionGenerator : ITransactionGenerator
   {
     return new TransactionRecord
     {
-      Name = "BunnyBooker Admin Outflow",
+      Name = $"{Brand.Name} Admin Outflow",
       Description =
-        $"The BunnyBooker Admin has transferred SGD ${amount:0.00} credits out of your Usable account. "
+        $"The {Brand.Name} Admin has transferred SGD ${amount:0.00} credits out of your Usable account. "
         + description,
       Type = TransactionType.Transfer,
       Amount = amount,
       From = Accounts.Usable.DisplayName,
-      To = Accounts.BunnyBooker.DisplayName,
+      To = Accounts.Platform.DisplayName,
     };
   }
 
@@ -188,7 +188,7 @@ public class TransactionGenerator : ITransactionGenerator
       Description = description,
       Amount = amount,
       Type = TransactionType.Promotional,
-      From = Accounts.BunnyBooker.DisplayName,
+      From = Accounts.Platform.DisplayName,
       To = Accounts.Usable.DisplayName,
     };
   }
@@ -225,14 +225,14 @@ public class TransactionGenerator : ITransactionGenerator
     {
       Name = "Withdrawal Completed",
       Description =
-        $"BunnyBooker has completed your withdrawal request of SGD {amount:0.00} to the "
+        $"{Brand.Name} has completed your withdrawal request of SGD {amount:0.00} to the "
         + $"{Destination(record)}. SGD {net:0.00} has been paid out to you and, together "
         + $"with the SGD {fee:0.00} withdrawal fee, SGD {amount:0.00} has been collected from your "
         + $"Withdrawal Reserve Account.",
       Amount = net,
       Type = TransactionType.WithdrawComplete,
       From = Accounts.WithdrawReserve.DisplayName,
-      To = Accounts.BunnyBooker.DisplayName,
+      To = Accounts.Platform.DisplayName,
     };
   }
 
@@ -297,7 +297,7 @@ public class TransactionGenerator : ITransactionGenerator
       Description = $"The deposit of SGD {amount:0.00} to your Usable Account",
       Amount = amount,
       Type = TransactionType.Deposit,
-      From = Accounts.BunnyBooker.DisplayName,
+      From = Accounts.Platform.DisplayName,
       To = Accounts.Usable.DisplayName,
     };
   }

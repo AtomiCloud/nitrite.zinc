@@ -4,8 +4,8 @@
     "App": {
       "$ref": "#/definitions/App"
     },
-    "Domain": {
-      "$ref": "#/definitions/Domain"
+    "Brand": {
+      "$ref": "#/definitions/Brand"
     },
     "Swagger": {
       "$ref": "#/definitions/Swagger"
@@ -58,11 +58,11 @@
     "Recovery": {
       "$ref": "#/definitions/Recovery"
     },
-    "Smtp": {
-      "$ref": "#/definitions/Smtp"
-    },
     "Withdrawal": {
       "$ref": "#/definitions/Withdrawal"
+    },
+    "Smtp": {
+      "$ref": "#/definitions/Smtp"
     }
   },
   "definitions": {
@@ -119,23 +119,57 @@
         }
       }
     },
-    "Domain": {
-      "title": "DomainOptions",
+    "Brand": {
+      "title": "BrandOptions",
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "BaseUrl",
-        "WhatsAppUrl",
+        "Name",
+        "Tagline",
+        "Domain",
+        "SiteUrl",
+        "SupportEmail",
+        "SenderEmail",
+        "SenderName",
+        "LogoUrl",
         "TelegramUrl",
-        "SupportEmail"
+        "WhatsAppUrl",
+        "InvoicePrefix",
+        "LegalEntity"
       ],
       "properties": {
-        "BaseUrl": {
+        "Name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Tagline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "SiteUrl": {
           "type": "string",
           "format": "uri",
           "minLength": 1
         },
-        "WhatsAppUrl": {
+        "SupportEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 1
+        },
+        "SenderEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 1
+        },
+        "SenderName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "LogoUrl": {
           "type": "string",
           "format": "uri",
           "minLength": 1
@@ -145,10 +179,44 @@
           "format": "uri",
           "minLength": 1
         },
-        "SupportEmail": {
+        "WhatsAppUrl": {
           "type": "string",
-          "format": "email",
+          "format": "uri",
           "minLength": 1
+        },
+        "InvoicePrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "LegalEntity": {
+          "$ref": "#/definitions/Brand/definitions/LegalEntityOption"
+        }
+      },
+      "definitions": {
+        "LegalEntityOption": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "Name",
+            "RegistrationNumber",
+            "AddressLines"
+          ],
+          "properties": {
+            "Name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "RegistrationNumber": {
+              "type": "string",
+              "minLength": 1
+            },
+            "AddressLines": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },
@@ -1343,6 +1411,22 @@
         }
       }
     },
+    "Withdrawal": {
+      "title": "WithdrawalOption",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "RefundWindowDays"
+      ],
+      "properties": {
+        "RefundWindowDays": {
+          "type": "integer",
+          "format": "int32",
+          "maximum": 3650.0,
+          "minimum": 1.0
+        }
+      }
+    },
     "Smtp": {
       "title": "DictionaryOfStringAndSmtpOption",
       "type": "object",
@@ -1400,22 +1484,6 @@
               "format": "int32"
             }
           }
-        }
-      }
-    },
-    "Withdrawal": {
-      "title": "WithdrawalOption",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "RefundWindowDays"
-      ],
-      "properties": {
-        "RefundWindowDays": {
-          "type": "integer",
-          "format": "int32",
-          "maximum": 3650.0,
-          "minimum": 1.0
         }
       }
     }

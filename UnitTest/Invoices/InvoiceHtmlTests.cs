@@ -59,7 +59,7 @@ public class InvoiceHtmlTests
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input(month));
     var share = computed.Result.Shares.Single(s => s.Name == partner);
 
-    var actual = InvoiceHtml.Render(computed, share);
+    var actual = InvoiceHtml.Render(computed, share, InvoiceFixture.Brand);
     var expected = File.ReadAllText(Path($"render-{month}-{slug}.html"));
 
     Normalize(actual).Should().Be(Normalize(expected));
@@ -74,12 +74,12 @@ public class InvoiceHtmlTests
   public void June_omits_the_ancillary_section_entirely()
   {
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input("2026-06"));
-    var html = InvoiceHtml.Render(computed, computed.Result.Shares[0]);
+    var html = InvoiceHtml.Render(computed, computed.Result.Shares[0], InvoiceFixture.Brand);
 
     using var _ = new AssertionScope();
     html.Should().NotContain("Boost (priority) fees");
     html.Should().NotContain("Withdrawal fees &middot;");
-    html.Should().NotContain("Already collected outside BunnyBooker");
+    html.Should().NotContain("Already collected outside SnatcherSeal");
   }
 
   // July and August do carry a recovery, and it is the one thing standing
@@ -95,28 +95,28 @@ public class InvoiceHtmlTests
   {
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input(month));
     var cleon = computed.Result.Shares.Single(s => s.Name == "CLEON");
-    var html = InvoiceHtml.Render(computed, cleon);
+    var html = InvoiceHtml.Render(computed, cleon, InvoiceFixture.Brand);
 
     using var _ = new AssertionScope();
-    html.Should().Contain("Already collected outside BunnyBooker");
+    html.Should().Contain("Already collected outside SnatcherSeal");
     html.Should().Contain($"Total due</td><td class=\"r\">SGD {payable}");
   }
 
   // The invoice number is the partner's reference for the payment. render.ts
-  // hardcodes "BB-2026-", which is right for every month issued so far and
+  // hardcodes "SS-2026-", which is right for every month issued so far and
   // silently wrong from January onward — and this endpoint exists so invoices
   // can be generated in later years. The year is derived from the period
   // instead; these pin that it still reads 2026 for the issued months.
   [Theory]
-  [InlineData("2026-06", "BB-2026-0601-C")]
-  [InlineData("2026-07", "BB-2026-0701-C")]
-  [InlineData("2026-08", "BB-2026-0801-C")]
+  [InlineData("2026-06", "SS-2026-0601-C")]
+  [InlineData("2026-07", "SS-2026-0701-C")]
+  [InlineData("2026-08", "SS-2026-0801-C")]
   public void The_reference_carries_the_year_the_period_belongs_to(string month, string reference)
   {
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input(month));
     var cleon = computed.Result.Shares.Single(s => s.Name == "CLEON");
 
-    InvoiceHtml.Render(computed, cleon).Should().Contain(reference);
+    InvoiceHtml.Render(computed, cleon, InvoiceFixture.Brand).Should().Contain(reference);
   }
 
   [Fact]
@@ -133,9 +133,13 @@ public class InvoiceHtmlTests
     };
 
     InvoiceHtml
-      .Render(InvoiceCalculator.Compute(input), InvoiceCalculator.Compute(input).Result.Shares[0])
+      .Render(
+        InvoiceCalculator.Compute(input),
+        InvoiceCalculator.Compute(input).Result.Shares[0],
+        InvoiceFixture.Brand
+      )
       .Should()
-      .Contain("BB-2027-01-");
+      .Contain("SS-2027-01-");
   }
 
   // Every figure on the page is escaped through the same helper, but the
@@ -157,7 +161,7 @@ public class InvoiceHtmlTests
     };
 
     var computed = InvoiceCalculator.Compute(input2);
-    var html = InvoiceHtml.Render(computed, computed.Result.Shares[0]);
+    var html = InvoiceHtml.Render(computed, computed.Result.Shares[0], InvoiceFixture.Brand);
 
     using var _ = new AssertionScope();
     html.Should().NotContain("<script>");
@@ -211,7 +215,7 @@ public class InvoiceHtmlTests
     };
 
     var computed = InvoiceCalculator.Compute(empty);
-    var render = () => InvoiceHtml.Render(computed, computed.Result.Shares[0]);
+    var render = () => InvoiceHtml.Render(computed, computed.Result.Shares[0], InvoiceFixture.Brand);
 
     render.Should().NotThrow();
   }
@@ -220,7 +224,7 @@ public class InvoiceHtmlTests
   public void Every_partner_gets_their_own_document()
   {
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input("2026-08"));
-    var all = InvoiceHtml.RenderAll(computed);
+    var all = InvoiceHtml.RenderAll(computed, InvoiceFixture.Brand);
 
     using var _ = new AssertionScope();
     all.Keys.Should().BeEquivalentTo(["C", "Z"]);
@@ -234,6 +238,6 @@ public class InvoiceHtmlTests
     var computed = InvoiceCalculator.Compute(InvoiceFixture.Input("2026-08"));
     var cleon = computed.Result.Shares.Single(s => s.Name == "CLEON");
 
-    InvoiceHtml.FileName(computed, cleon).Should().Be("BB-2026-0801-C-cleon.html");
+    InvoiceHtml.FileName(computed, cleon, InvoiceFixture.Brand).Should().Be("SS-2026-0801-C-cleon.html");
   }
 }

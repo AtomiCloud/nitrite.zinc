@@ -1,9 +1,10 @@
 using System.Net;
-using System.Text;
 using System.Net.Mime;
+using System.Text;
 using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Invoices.Data;
+using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
@@ -12,6 +13,7 @@ using CSharp_Result;
 using Domain.Invoice;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace App.Modules.Invoices.API.V1;
 
@@ -30,7 +32,8 @@ public class InvoiceController(
   VoidInvoiceReqValidator voidValidator,
   TranscribeInvoiceReqValidator transcribeValidator,
   IInvoiceDocumentRepository docRepo,
-  IAuthHelper helper
+  IAuthHelper helper,
+  IOptionsMonitor<BrandOptions> brand
 ) : AtomiControllerBase(helper)
 {
   // Every figure the partner invoice needs for one SGT month, gathered from
@@ -394,7 +397,7 @@ public class InvoiceController(
   private ContentResult Document(InvoiceComputed computed, InvoiceShare partner)
   {
     this.Response.Headers.ContentDisposition =
-      $"inline; filename=\"{InvoiceHtml.FileName(computed, partner)}\"";
+      $"inline; filename=\"{InvoiceHtml.FileName(computed, partner, InvoiceBrand.From(brand.CurrentValue))}\"";
     this.Response.Headers["Access-Control-Expose-Headers"] = "Content-Disposition";
 
     // An invoice is a statement about a moment. A cached copy shown after a
@@ -402,6 +405,6 @@ public class InvoiceController(
     // to tell.
     this.Response.Headers.CacheControl = "no-store";
 
-    return this.Content(InvoiceHtml.Render(computed, partner), "text/html", Encoding.UTF8);
+    return this.Content(InvoiceHtml.Render(computed, partner, InvoiceBrand.From(brand.CurrentValue)), "text/html", Encoding.UTF8);
   }
 }

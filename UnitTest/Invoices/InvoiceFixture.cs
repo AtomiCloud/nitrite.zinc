@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using App.Modules.Invoices.API.V1;
 using Domain.Invoice;
 
 namespace UnitTest.Invoices;
@@ -20,6 +21,17 @@ public static class InvoiceFixture
     PropertyNameCaseInsensitive = true,
     NumberHandling = JsonNumberHandling.AllowReadingFromString,
   };
+
+  // A fixed brand so the rendered documents are deterministic and independent of
+  // whatever the settings files currently say.
+  public static readonly InvoiceBrand Brand = new(
+    "SnatcherSeal",
+    "snatcherseal.example",
+    "SS",
+    "SnatcherSeal Placeholder Pte. Ltd.",
+    "UEN 000000000X",
+    ["1 Placeholder Road", "Singapore 000000"]
+  );
 
   private static string Path(string name) =>
     System.IO.Path.Combine(AppContext.BaseDirectory, "Invoices", "Fixtures", name);

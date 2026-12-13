@@ -15,7 +15,7 @@ public class AirwallexRefundGateway(AirWallexClient client) : IRefundGateway
       RequestId = request.RequestId,
       PaymentIntentId = request.PaymentIntentId,
       Amount = request.Amount,
-      Reason = "BunnyBooker Withdrawal",
+      Reason = $"{(global::Domain.Brand.Name)} Withdrawal",
     };
     return client
       .CreateRefund(req)

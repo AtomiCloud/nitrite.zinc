@@ -101,8 +101,8 @@ public static class InvoiceHtml
     return DateTime.UtcNow.Year.ToString(CultureInfo.InvariantCulture);
   }
 
-  private static string Reference(InvoiceComputed c, InvoiceShare p) =>
-    $"BB-{Year(c)}-{Esc(c.Input.Period.Seq)}-{Esc(p.Suffix)}";
+  private static string Reference(InvoiceComputed c, InvoiceShare p, InvoiceBrand brand) =>
+    $"{Esc(brand.InvoicePrefix)}-{Year(c)}-{Esc(c.Input.Period.Seq)}-{Esc(p.Suffix)}";
 
   // True when the month has any ancillary activity at all. June 2026 predates
   // every one of these streams, and its invoices are already issued and paid —
@@ -198,29 +198,40 @@ ol.basis li { margin-bottom: 4.5px; }
         display: flex; justify-content: space-between; color: #999; font-size: 7pt; }
 """;
 
-  private const string Header = """
+  // Letterhead. Everything brand-specific (name, legal entity, registration
+  // number, address, domain) comes from the `Brand` settings block.
+  private static string Header(InvoiceBrand brand)
+  {
+    var lines = new List<string>
+    {
+      $"{Esc(brand.LegalEntityName.ToUpperInvariant())} &middot; {Esc(brand.RegistrationNumber)}",
+    };
+    lines.AddRange(brand.AddressLines.Select(Esc));
+    lines.Add(Esc(brand.Domain));
+    return $"""
 <div class="brand">
-  <div><div class="mark">&#9638; BunnyBooker</div><div class="tag">KTMB Rail Booking</div></div>
-  <div class="org">BUNNYBOOKER &middot; UEN 53478626W<br>60 Paya Lebar Road, #06-28<br>Paya Lebar Square, Singapore 409051<br>bunnybooker.com</div>
+  <div><div class="mark">&#9638; {Esc(brand.Name)}</div><div class="tag">KTMB Rail Booking</div></div>
+  <div class="org">{string.Join("<br>", lines)}</div>
 </div>
 """;
+  }
 
   // ---- entry point --------------------------------------------------------
 
-  public static string Render(InvoiceComputed c, InvoiceShare partner)
+  public static string Render(InvoiceComputed c, InvoiceShare partner, InvoiceBrand brand)
   {
     var sb = new StringBuilder(64 * 1024);
     sb.Append("<!doctype html><html><head><meta charset=\"utf-8\">\n<title>")
-      .Append(Reference(c, partner))
+      .Append(Reference(c, partner, brand))
       .Append(" &mdash; ")
       .Append(Esc(partner.Name))
       .Append("</title>\n<style>")
       .Append(Css)
       .Append("</style></head><body>\n");
-    PageCover(sb, c, partner);
-    PageAppendix(sb, c);
-    PageTable(sb, c, partner);
-    PageBasis(sb, c, partner);
+    PageCover(sb, c, partner, brand);
+    PageAppendix(sb, c, brand);
+    PageTable(sb, c, partner, brand);
+    PageBasis(sb, c, partner, brand);
     sb.Append("\n</body></html>");
     return sb.ToString();
   }
@@ -228,17 +239,17 @@ ol.basis li { margin-bottom: 4.5px; }
   // Every partner's document for the month, in the order the calculator
   // allocated the shares. Keyed by suffix because that is what the invoice
   // number carries and what the drift check compares on.
-  public static IReadOnlyDictionary<string, string> RenderAll(InvoiceComputed c) =>
-    c.Result.Shares.ToDictionary(p => p.Suffix, p => Render(c, p), StringComparer.Ordinal);
+  public static IReadOnlyDictionary<string, string> RenderAll(InvoiceComputed c, InvoiceBrand brand) =>
+    c.Result.Shares.ToDictionary(p => p.Suffix, p => Render(c, p, brand), StringComparer.Ordinal);
 
   // A stable, human-legible filename. The reference is already unique per
   // partner per month, so nothing else is needed to disambiguate.
-  public static string FileName(InvoiceComputed c, InvoiceShare partner) =>
-    $"{Reference(c, partner)}-{partner.Name.ToLowerInvariant().Replace(' ', '-')}.html";
+  public static string FileName(InvoiceComputed c, InvoiceShare partner, InvoiceBrand brand) =>
+    $"{Reference(c, partner, brand)}-{partner.Name.ToLowerInvariant().Replace(' ', '-')}.html";
 
   // ---- page 1: cover ------------------------------------------------------
 
-  private static void PageCover(StringBuilder sb, InvoiceComputed c, InvoiceShare partner)
+  private static void PageCover(StringBuilder sb, InvoiceComputed c, InvoiceShare partner, InvoiceBrand brand)
   {
     var t = c.Totals;
     var res = c.Result;
@@ -248,7 +259,7 @@ ol.basis li { margin-bottom: 4.5px; }
     // partner already holds. Omitted entirely when there is none, so June
     // reads exactly as it was issued.
     var advanceNote = c.Recovery.Applies
-      ? $" Your {pct}% share is SGD {N2(partner.Earned)}; SGD {N2(partner.Advance)} of it was already collected directly from riders\n      outside BunnyBooker and is in your hands, so only the remainder is transferred."
+      ? $" Your {pct}% share is SGD {N2(partner.Earned)}; SGD {N2(partner.Advance)} of it was already collected directly from riders\n      outside {Esc(brand.Name)} and is in your hands, so only the remainder is transferred."
       : "";
 
     var streams = HasAncillary(c)
@@ -257,11 +268,11 @@ ol.basis li { margin-bottom: 4.5px; }
 
     sb.Append($"""
 <div class="page">
-{Header}
+{Header(brand)}
 <div class="meta">
   <div><h1>Invoice</h1></div>
   <table>
-    <tr><td>Invoice no.</td><td>{Reference(c, partner)}</td></tr>
+    <tr><td>Invoice no.</td><td>{Reference(c, partner, brand)}</td></tr>
     <tr><td>Issue date</td><td>{Esc(c.Input.IssueDate)}</td></tr>
     <tr><td>Due date</td><td>{Esc(c.Input.DueDate)}</td></tr>
     <tr><td>Period</td><td>{Esc(c.Input.Period.Label)}</td></tr>
@@ -306,7 +317,7 @@ ol.basis li { margin-bottom: 4.5px; }
   // total — a partner asking "where does 0.30263 come from" is answered here
   // rather than by us re-deriving it in a message six weeks later.
 
-  private static void PageAppendix(StringBuilder sb, InvoiceComputed c)
+  private static void PageAppendix(StringBuilder sb, InvoiceComputed c, InvoiceBrand brand)
   {
     var fx = c.Fx;
     var fee = c.Fee;
@@ -327,7 +338,7 @@ ol.basis li { margin-bottom: 4.5px; }
 
     sb.Append($"""
 <div class="page">
-{Header}
+{Header(brand)}
 <h2>Appendix &mdash; where the blended rates come from</h2>
 <div class="intro">The next page is a single total: everything that came in, minus everything that went out.
 Four of its lines use a blended rate rather than a raw figure &mdash; this page shows how each of those four
@@ -378,7 +389,7 @@ total; it is working. All figures SGD unless marked RM.</div>
 
   // ---- page 3: the single total -------------------------------------------
 
-  private static void PageTable(StringBuilder sb, InvoiceComputed c, InvoiceShare partner)
+  private static void PageTable(StringBuilder sb, InvoiceComputed c, InvoiceShare partner, InvoiceBrand brand)
   {
     var routes = c.Routes;
     var t = c.Totals;
@@ -401,11 +412,11 @@ total; it is working. All figures SGD unless marked RM.</div>
     {
       var seen = new List<string>();
       foreach (var rt in routes)
-      foreach (var l in rt.PriceLines)
-      {
-        if (l.Kind == kind && !seen.Contains(l.Name, StringComparer.Ordinal))
-          seen.Add(l.Name);
-      }
+        foreach (var l in rt.PriceLines)
+        {
+          if (l.Kind == kind && !seen.Contains(l.Name, StringComparer.Ordinal))
+            seen.Add(l.Name);
+        }
       return seen;
     }
 
@@ -471,7 +482,7 @@ total; it is working. All figures SGD unless marked RM.</div>
     <tr><td>Infrastructure &middot; flat monthly</td>{dash}<td>{N2(a.Infrastructure)}</td></tr>
 """;
 
-    // Money the partner collected OUTSIDE BunnyBooker. It never reached our
+    // Money the partner collected OUTSIDE SnatcherSeal. It never reached our
     // accounts, so it is deliberately NOT in Money in and does NOT touch net
     // profit — it is taken off the profit before the split, so the partner's
     // own half absorbs it. Sits between net profit and the share for exactly
@@ -480,7 +491,7 @@ total; it is working. All figures SGD unless marked RM.</div>
       ? ""
       : $"""
 
-    <tr class="sec"><td colspan="{span}">Already collected outside BunnyBooker &mdash; paid in advance, so not paid again</td></tr>
+    <tr class="sec"><td colspan="{span}">Already collected outside {Esc(brand.Name)} &mdash; paid in advance, so not paid again</td></tr>
     {(rec.FreeBoosts > 0 ? $"""<tr><td>&nbsp;&nbsp;Free boosts granted &middot; {N0(rec.FreeBoosts)} &times; {N2(rec.PerBoost)} collected from riders</td>{dash}<td>{N2(rec.Boosts)}</td></tr>""" : "")}
     {(rec.Tickets > 0 ? $"""<tr><td>&nbsp;&nbsp;Tickets bought on the partner account &middot; {N0(rec.Tickets)} &times; {N2(rec.PerTicket)} assumed resale margin</td>{dash}<td>{N2(rec.TicketsAmount)}</td></tr>""" : "")}
     <tr class="strong"><td>Total already in the partners' hands &mdash; {N2(partner.Advance)} of it this partner's</td>{dash}<td>{N2(rec.Total)}</td></tr>
@@ -509,13 +520,13 @@ total; it is working. All figures SGD unless marked RM.</div>
       ? ""
       : $"""
 
-    <tr><td>Less: already collected outside BunnyBooker &mdash; this partner's half</td>{dash}<td>&minus;{N2(partner.Advance)}</td></tr>
+    <tr><td>Less: already collected outside {Esc(brand.Name)} &mdash; this partner's half</td>{dash}<td>&minus;{N2(partner.Advance)}</td></tr>
     <tr class="final"><td>Payable to {Esc(partner.Name)} &mdash; share minus what is already held</td>{dash}<td>{N2(partner.Amount)}</td></tr>
 """;
 
     sb.Append($"""
 <div class="page">
-{Header}
+{Header(brand)}
 <table class="grid">
   <thead><tr><th>Line</th>{string.Concat(routes.Select(rt => $"<th>{Esc(rt.Label)}</th>"))}<th>Total</th></tr></thead>
   <tbody>
@@ -541,7 +552,7 @@ total; it is working. All figures SGD unless marked RM.</div>
   // This page is why the invoice is arguable. Every assumed figure names
   // itself as assumed and says where the real one lives.
 
-  private static void PageBasis(StringBuilder sb, InvoiceComputed c, InvoiceShare partner)
+  private static void PageBasis(StringBuilder sb, InvoiceComputed c, InvoiceShare partner, InvoiceBrand brand)
   {
     var mn = MonthWord(c);
     var res = c.Result;
@@ -563,7 +574,7 @@ total; it is working. All figures SGD unless marked RM.</div>
   {(an.Promotional > 0 || an.NetTransfers != 0 ? $"""
 <li><b>Giveaways and manual corrections.</b>
     {(an.Promotional > 0 ? $"SGD {N2(an.Promotional)} of promotional credits handed to riders as goodwill &mdash; a real giveaway, so it is money out. " : "")}
-    {(an.NetTransfers != 0 ? $"Net SGD {N2(Math.Abs(an.NetTransfers))} {(an.NetTransfers > 0 ? "paid out by BunnyBooker" : "received by BunnyBooker")} from hand-made corrections between the operating account and rider wallets." : "")}</li>
+    {(an.NetTransfers != 0 ? $"Net SGD {N2(Math.Abs(an.NetTransfers))} {(an.NetTransfers > 0 ? $"paid out by {Esc(brand.Name)}" : $"received by {Esc(brand.Name)}")} from hand-made corrections between the operating account and rider wallets." : "")}</li>
 """ : "")}
   <li><b>Surcharges and discounts are already inside ticket sales.</b> A late-booking surcharge raises the fare the rider pays and a discount lowers it,
     so neither is separate income or a separate cost &mdash; they are shown indented under ticket sales as working, never as their own line in the total.
@@ -576,7 +587,7 @@ total; it is working. All figures SGD unless marked RM.</div>
 
     var recoveryLi = !c.Recovery.Applies
       ? ""
-      : $"<li>Already collected outside BunnyBooker &mdash; an advance, not a cost. {Esc(mn)} had {N0(c.Recovery.FreeBoosts)} boosts granted at no charge on the partner account and {N0(c.Recovery.Tickets)} tickets bought on it. That money was collected from riders directly and never entered a BunnyBooker account, so it changes none of the figures above: the net profit is SGD {N2(res.NetProfit)} either way and the {evenPct}% share is still SGD {N2(partner.Earned)}. What it changes is the <em>transfer</em>. SGD {N2(c.Recovery.Total)} ({N0(c.Recovery.FreeBoosts)} &times; {N2(c.Recovery.PerBoost)} plus {N0(c.Recovery.Tickets)} &times; {N2(c.Recovery.PerTicket)}) is already in the partners' hands, SGD {N2(partner.Advance)} of it this partner's, so that much is treated as paid and only SGD {N2(partner.Amount)} is transferred.</li>";
+      : $"<li>Already collected outside {Esc(brand.Name)} &mdash; an advance, not a cost. {Esc(mn)} had {N0(c.Recovery.FreeBoosts)} boosts granted at no charge on the partner account and {N0(c.Recovery.Tickets)} tickets bought on it. That money was collected from riders directly and never entered a {Esc(brand.Name)} account, so it changes none of the figures above: the net profit is SGD {N2(res.NetProfit)} either way and the {evenPct}% share is still SGD {N2(partner.Earned)}. What it changes is the <em>transfer</em>. SGD {N2(c.Recovery.Total)} ({N0(c.Recovery.FreeBoosts)} &times; {N2(c.Recovery.PerBoost)} plus {N0(c.Recovery.Tickets)} &times; {N2(c.Recovery.PerTicket)}) is already in the partners' hands, SGD {N2(partner.Advance)} of it this partner's, so that much is treated as paid and only SGD {N2(partner.Amount)} is transferred.</li>";
 
     var blendedPerTicket =
       c.Totals.Tickets == 0
@@ -609,7 +620,7 @@ total; it is working. All figures SGD unless marked RM.</div>
 
     sb.Append($"""
 <div class="page">
-{Header}
+{Header(brand)}
 <h2>Basis &amp; assumptions</h2>
 <ol class="basis">
   <li><b>One total, two halves.</b> The invoice adds up everything that came in and everything that went out; net profit is the difference, and the partner
@@ -657,9 +668,9 @@ total; it is working. All figures SGD unless marked RM.</div>
 </div>
 <div class="pay">
   <div><div class="lbl">Payment</div>Due within 14 days of issue.<br>Payment details provided separately.</div>
-  <div class="r">Reference: {Reference(c, partner)}<br>Thank you.</div>
+  <div class="r">Reference: {Reference(c, partner, brand)}<br>Thank you.</div>
 </div>
-<div class="foot"><span>BunnyBooker &middot; Profit-share invoice</span><span>Sources: zinc bookings &middot; Airwallex settlement &amp; card statement, {Esc(c.Input.Period.MonthName)}</span></div>
+<div class="foot"><span>{Esc(brand.Name)} &middot; Profit-share invoice</span><span>Sources: zinc bookings &middot; Airwallex settlement &amp; card statement, {Esc(c.Input.Period.MonthName)}</span></div>
 </div>
 """);
   }

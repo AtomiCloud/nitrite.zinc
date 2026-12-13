@@ -18,7 +18,7 @@ public class AnnouncementService(
   MainDbContext db,
   ISmtpClientFactory smtpClientFactory,
   IEmailRenderer emailRenderer,
-  IOptionsMonitor<DomainOptions> options,
+  IOptionsMonitor<BrandOptions> options,
   IFeeCalculator feeCalculator,
   IFeeRepository feeRepository,
   ILogger<AnnouncementService> logger
@@ -118,9 +118,9 @@ public class AnnouncementService(
     {
       FeeKind = kind,
       Subject = removal
-        ? $"BunnyBooker - Removing the {kindTitle} Fee"
+        ? $"{options.CurrentValue.Name} - Removing the {kindTitle} Fee"
           + (effectiveDate == null ? "" : $" on {effectiveDate}")
-        : $"BunnyBooker - {kindTitle} Fee Update: {feeText}"
+        : $"{options.CurrentValue.Name} - {kindTitle} Fee Update: {feeText}"
           + (effectiveDate == null ? "" : $" from {effectiveDate}"),
       Reasoning = string.IsNullOrWhiteSpace(spec.Reasoning)
         ? DefaultReasoning
@@ -256,7 +256,10 @@ public class AnnouncementService(
         "fee-announcement",
         new
         {
-          baseUrl = o.BaseUrl,
+          baseUrl = o.SiteUrl,
+          brandName = o.Name,
+          logoUrl = o.LogoUrl,
+          tagline = o.Tagline,
           whatsappUrl = o.WhatsAppUrl,
           telegramUrl = o.TelegramUrl,
           supportEmail = o.SupportEmail,
@@ -278,6 +281,8 @@ public class AnnouncementService(
             Subject = content.Subject,
             Body = html,
             IsHtml = true,
+            FromEmail = o.SenderEmail,
+            FromName = o.SenderName,
           };
           // user id only: email addresses are PII and do not belong in logs
           logger.LogInformation("Sending fee announcement email to user {UserId}", user.Id);

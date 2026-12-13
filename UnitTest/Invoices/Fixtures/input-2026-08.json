@@ -179,7 +179,7 @@
     "count": 18,
     "refunded": 181
   },
-  "//netTransfers": "BB->Wallet 120.00 minus Wallet->BB 30.00 = BunnyBooker net paid out 90.00. Positive = BunnyBooker paid out, i.e. a cost.",
+  "//netTransfers": "BB->Wallet 120.00 minus Wallet->BB 30.00 = SnatcherSeal net paid out 90.00. Positive = SnatcherSeal paid out, i.e. a cost.",
   "partnerRecovery": {
     "freeBoosts": 0,
     "tickets": 139,

@@ -33,7 +33,7 @@ public class UserWipeServiceTests
       Principal = new UserPrincipal
       {
         Id = UserId,
-        Record = new UserRecord { Username = "bunny", Email = "bunny@example.com" },
+        Record = new UserRecord { Username = "seal", Email = "seal@example.com" },
         WipedAt = wipedAt,
       },
       Wallet = new WalletPrincipal

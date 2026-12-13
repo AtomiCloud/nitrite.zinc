@@ -132,7 +132,7 @@ public class InvoicePreviewContractTests
   {
     // The end-to-end statement: a request built from July's real figures,
     // through the endpoint's own mappers and calculator, pays exactly what
-    // BunnyBooker actually transferred.
+    // SnatcherSeal actually transferred.
     var input = InvoiceFixture.Input("2026-07").ToReq().ToDomain();
     var res = InvoiceCalculator.Compute(input).ToRes();
 

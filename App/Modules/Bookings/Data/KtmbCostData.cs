@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace App.Modules.Bookings.Data;
 
-// Insert-only, effective-dated queue of what BunnyBooker pays KTMB per
+// Insert-only, effective-dated queue of what SnatcherSeal pays KTMB per
 // ticket, per direction (same convention as the withdrawal fee queue): the
 // newest row with EffectiveAt <= the booking's CompletedAt and a matching
 // Direction is the cost of that booking; no effective row = cost 0.

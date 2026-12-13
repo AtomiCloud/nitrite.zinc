@@ -136,7 +136,7 @@ public record BookingComplete
 
   public required string? TicketNumber { get; init; } = null;
 
-  // what BunnyBooker ACTUALLY paid KTMB for this ticket, captured by tin at
+  // what SnatcherSeal ACTUALLY paid KTMB for this ticket, captured by tin at
   // completion (or backfilled after the fact). Both set together or both
   // null; null = not recorded (the analysis then costs the booking at the
   // admin-entered per-direction estimate). Never overwritten once recorded —
@@ -146,7 +146,7 @@ public record BookingComplete
   // ISO currency of KtmbAmount ("MYR" or "SGD")
   public string? KtmbCurrency { get; init; }
 
-  // what KTMB ACTUALLY refunded BunnyBooker when the booking was terminated,
+  // what KTMB ACTUALLY refunded SnatcherSeal when the booking was terminated,
   // captured by tin's terminator (or backfilled after the fact). Both set
   // together or both null; null = not recorded. Unlike KtmbAmount this is an
   // upsert — a repeated capture overwrites the stored values.

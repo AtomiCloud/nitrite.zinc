@@ -11,7 +11,7 @@ export const CallToAction = ({ href, text, emoji, variant = 'primary' }: CallToA
   const getButtonStyle = () => {
     return variant === 'primary'
       ? {
-          background: 'linear-gradient(135deg, #f7931e 0%, #ff6b35 100%)',
+          background: 'linear-gradient(135deg, #1e3a5f 0%, #0f766e 100%)',
           color: '#ffffff',
           boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
         }
@@ -62,7 +62,7 @@ export const TextCallToAction = ({ href, text, emoji }: TextCallToActionProps) =
             href={href}
             style={{
               display: 'inline-block',
-              background: 'linear-gradient(135deg, #f7931e 0%, #ff6b35 100%)',
+              background: 'linear-gradient(135deg, #1e3a5f 0%, #0f766e 100%)',
               color: '#ffffff',
               padding: '16px 32px',
               borderRadius: '12px',

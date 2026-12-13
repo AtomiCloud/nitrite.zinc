@@ -4,6 +4,9 @@ import { BookingDetails, RefundInfo } from './lib/booking-details';
 
 interface BookingRefundedEmailProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   userName: string;
   userEmail: string;
   whatsappUrl: string;
@@ -18,6 +21,9 @@ interface BookingRefundedEmailProps {
 
 export const BookingRefundedEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   userName = '{{ userName }}',
   userEmail = '{{ userEmail }}',
   whatsappUrl = '{{ whatsappUrl }}',
@@ -35,6 +41,9 @@ export const BookingRefundedEmail = ({
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -57,7 +66,7 @@ export const BookingRefundedEmail = ({
 
       <Text style={emailStyles.message}>
         We've processed a full refund for your booking due to system processing issues. Your refund has been instantly
-        credited to your wallet as BunnyBooker credits. We apologize for any inconvenience this may have caused.
+        credited to your wallet as {brandName} credits. We apologize for any inconvenience this may have caused.
       </Text>
 
       <BookingDetails
@@ -72,7 +81,7 @@ export const BookingRefundedEmail = ({
       <RefundInfo
         refundType="Full Refund"
         refundStatus="Instant"
-        refundMethod="BunnyBooker Credits"
+        refundMethod={`${brandName} Credits`}
         withdrawalAvailable={true}
         variant="blue"
       />
@@ -94,7 +103,7 @@ export const BookingRefundedEmail = ({
       </Text>
 
       <Text style={emailStyles.message}>
-        Thank you for giving us the opportunity to make this right. We look forward to serving you better! 🐰💙
+        Thank you for giving us the opportunity to make this right. We look forward to serving you better!
       </Text>
     </EmailLayout>
   );
@@ -102,10 +111,13 @@ export const BookingRefundedEmail = ({
 
 // Preview props for development
 BookingRefundedEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   bookingId: 'BB123456789',

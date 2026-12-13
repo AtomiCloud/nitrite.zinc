@@ -7,6 +7,9 @@ import { EmailLayout } from './lib/layout';
 // effectiveLine/reasoning) so this template needs no conditionals.
 interface FeeAnnouncementEmailProps {
   baseUrl: string;
+  brandName: string;
+  logoUrl: string;
+  tagline: string;
   userName: string;
   userEmail: string;
   whatsappUrl: string;
@@ -26,6 +29,9 @@ interface FeeAnnouncementEmailProps {
 
 export const FeeAnnouncementEmail = ({
   baseUrl = '{{ baseUrl }}',
+  brandName = '{{ brandName }}',
+  logoUrl = '{{ logoUrl }}',
+  tagline = '{{ tagline }}',
   whatsappUrl = '{{ whatsappUrl }}',
   telegramUrl = '{{ telegramUrl }}',
   supportEmail = '{{ supportEmail }}',
@@ -38,11 +44,14 @@ export const FeeAnnouncementEmail = ({
   effectiveLine = '{{ effectiveLine }}',
 }: FeeAnnouncementEmailProps) => {
   const subject = `An Important Update on ${feeKind} fees`;
-  const previewText = `Hi ${userName}, an important update about your BunnyBooker wallet.`;
+  const previewText = `Hi ${userName}, an important update about your ${brandName} wallet.`;
 
   return (
     <EmailLayout
       baseUrl={baseUrl}
+      brandName={brandName}
+      logoUrl={logoUrl}
+      tagline={tagline}
       supportEmail={supportEmail}
       whatsappUrl={whatsappUrl}
       telegramUrl={telegramUrl}
@@ -73,7 +82,7 @@ export const FeeAnnouncementEmail = ({
           fontWeight: '500',
         }}
       >
-        We're writing to let you know about a change to the {feeKind} fees on your BunnyBooker wallet. We don't make
+        We're writing to let you know about a change to the {feeKind} fees on your {brandName} wallet. We don't make
         changes like this lightly, and we want to be upfront about why.
       </Text>
 
@@ -92,9 +101,9 @@ export const FeeAnnouncementEmail = ({
 
       <Section
         style={{
-          background: 'linear-gradient(to right, #fef7ec, #fef3c7)',
+          background: 'linear-gradient(to right, #ecfdf5, #ccfbf1)',
           borderRadius: '16px',
-          border: '1px solid #fed7aa',
+          border: '1px solid #99f6e4',
           padding: '24px 28px',
           margin: '0 0 32px 0',
         }}
@@ -149,7 +158,7 @@ export const FeeAnnouncementEmail = ({
           fontWeight: '500',
         }}
       >
-        We're sorry for any inconvenience this causes. This step is necessary to keep BunnyBooker sustainable and fair
+        We're sorry for any inconvenience this causes. This step is necessary to keep {brandName} sustainable and fair
         for everyone.
       </Text>
 
@@ -164,7 +173,7 @@ export const FeeAnnouncementEmail = ({
         }}
       >
         If you have any questions, our support team is happy to help. Thank you for your understanding and for being
-        part of BunnyBooker. 🐰
+        part of {brandName}.
       </Text>
     </EmailLayout>
   );
@@ -172,10 +181,13 @@ export const FeeAnnouncementEmail = ({
 
 // Preview props for development
 FeeAnnouncementEmail.PreviewProps = {
-  baseUrl: 'https://bunnybooker.com',
-  telegramUrl: 'https://t.me/bunnybooker',
+  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  brandName: 'SnatcherSeal',
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  tagline: 'Never miss a KTMB train ticket',
+  telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',
-  supportEmail: 'support@bunnybooker.com',
+  supportEmail: 'support@snatcherseal.example',
   userName: 'John Doe',
   userEmail: 'john@example.com',
   feeKind: 'withdrawal',

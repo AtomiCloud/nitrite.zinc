@@ -17,13 +17,13 @@ public class PartnerEconomicsWireContractTests
     var user = new PartnerUser
     {
       Id = "user-1",
-      Username = "bunny",
-      Email = "bunny@example.com",
+      Username = "seal",
+      Email = "seal@example.com",
     };
 
     var json = JsonSerializer.Serialize(user.ToRes(), Web);
 
-    json.Should().Be("{\"id\":\"user-1\",\"username\":\"bunny\",\"email\":\"bunny@example.com\"}");
+    json.Should().Be("{\"id\":\"user-1\",\"username\":\"seal\",\"email\":\"seal@example.com\"}");
   }
 
   [Fact]

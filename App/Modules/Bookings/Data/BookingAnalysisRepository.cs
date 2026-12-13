@@ -36,7 +36,7 @@ namespace App.Modules.Bookings.Data;
 // rows are money-in fees; Transfer + Refund rows are payout fees.
 //
 // NET (monthly): Net = Gross − KtmbCost − GatewayPaymentFees −
-// GatewayPayoutFees. Internal fees are revenue TO BunnyBooker and are
+// GatewayPayoutFees. Internal fees are revenue TO SnatcherSeal and are
 // reported alongside but never subtracted.
 //
 // DATE CONVENTION: rows bucket completed bookings on the SGT (UTC+8)

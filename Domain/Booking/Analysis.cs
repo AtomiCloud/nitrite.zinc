@@ -5,10 +5,10 @@ using Domain.Timings;
 namespace Domain.Booking;
 
 // Sales/revenue analysis for the admin "Analysis" page. Revenue figures are
-// GROSS; cost figures are what leaves BunnyBooker's pocket: the KTMB ticket
+// GROSS; cost figures are what leaves SnatcherSeal's pocket: the KTMB ticket
 // cost (admin-configured, effective-dated per direction) and Airwallex's own
 // gateway fees (captured after the fact by the gateway-fee sync). Internal
-// fees (deposit/withdrawal/priority/termination) are revenue TO BunnyBooker
+// fees (deposit/withdrawal/priority/termination) are revenue TO SnatcherSeal
 // and are deliberately excluded from the cost side of net.
 public record BookingAnalysisQuery
 {
@@ -30,7 +30,7 @@ public record BookingAnalysisQuery
 
 // One completed-revenue row: bookings completed on this SGT date, for this
 // departure slot. GrossRevenue = the booking cost collected at completion
-// (BookingReserve -> BunnyBooker); KtmbCost = the sum of each booking's KTMB
+// (BookingReserve -> SnatcherSeal); KtmbCost = the sum of each booking's KTMB
 // cost — the ACTUAL amount paid when recorded (SGD as-is, MYR × the FX rate
 // effective at its CompletedAt; see KtmbActualCost), else the effective
 // per-direction estimate at its CompletedAt (0 when none configured).
@@ -59,7 +59,7 @@ public record DepositSummary
   public required decimal Captured { get; init; }
 }
 
-// BunnyBooker's own fee revenue in the range, per fee kind
+// SnatcherSeal's own fee revenue in the range, per fee kind
 public record InternalFees
 {
   public required decimal Deposit { get; init; }
@@ -125,7 +125,7 @@ public record DirectionBreakdown
 // One SGT calendar month of the range.
 //
 // NET FORMULA: Net = Gross − KtmbCost − GatewayPaymentFees −
-// GatewayPayoutFees. InternalFees is BunnyBooker's own fee REVENUE in the
+// GatewayPayoutFees. InternalFees is SnatcherSeal's own fee REVENUE in the
 // month (deposit + withdrawal + net priority + net termination) — it is
 // reported for context but deliberately NOT part of the cost side.
 public record MonthlyAnalysisRow
@@ -730,7 +730,7 @@ public record PnlTerminalDailySum
   // gross wallet debit (the user receives Amount - Fee)
   public required decimal WithdrawalGross { get; init; }
 
-  // the withdrawal fee BunnyBooker keeps
+  // the withdrawal fee SnatcherSeal keeps
   public required decimal WithdrawalFeeIncome { get; init; }
 }
 
@@ -761,7 +761,7 @@ public record PnlTerminalTerminated
 {
   public required int Count { get; init; }
 
-  // the amount BunnyBooker retained: everything collected for the bookings
+  // the amount SnatcherSeal retained: everything collected for the bookings
   // minus what their BookingTerminated ledger rows refunded to wallets —
   // straight from the ledger, never re-derived from policy math
   public required decimal Kept { get; init; }

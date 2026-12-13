@@ -1,20 +1,22 @@
 import { Section, Row, Column, Text, Link, Heading, Container, Button, Hr } from '@react-email/components';
 
-interface BunnyBookerFooterProps {
+interface BrandFooterProps {
   supportEmail?: string;
   whatsappUrl?: string;
   telegramUrl?: string;
   baseUrl?: string;
+  brandName?: string;
   userEmail?: string;
 }
 
-export const BunnyBookerFooter = ({
+export const BrandFooter = ({
   supportEmail,
   whatsappUrl,
   telegramUrl,
   baseUrl,
+  brandName,
   userEmail,
-}: BunnyBookerFooterProps = {}) => {
+}: BrandFooterProps = {}) => {
   return (
     <>
       <Section
@@ -233,7 +235,7 @@ export const BunnyBookerFooter = ({
                       margin: '0',
                     }}
                   >
-                    <span style={{ fontWeight: '600', color: '#6b7280' }}>BUNNYBOOKER</span>
+                    <span style={{ fontWeight: '600', color: '#6b7280', textTransform: 'uppercase' as const }}>{brandName}</span>
                     <br />
                     60 Paya Lebar Road, #07-54
                     <br />
@@ -268,7 +270,7 @@ export const BunnyBookerFooter = ({
                   color: '#4b5563',
                 }}
               >
-                © 2025 BunnyBooker. All rights reserved.
+                © {new Date().getFullYear()} {brandName}. All rights reserved.
                 <br />
                 This email was sent to <span style={{ color: '#6b7280' }}>{userEmail}</span>
               </Text>

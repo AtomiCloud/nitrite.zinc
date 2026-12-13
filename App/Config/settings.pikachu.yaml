@@ -6,8 +6,8 @@ App:
   GenerateConfig: false
 Swagger:
   Title: Pikachu SnatcherSeal Zinc API
-Domain:
-  BaseUrl: https://pikachu.nitroso-argon.pages.dev # TODO(snatcherseal): new Cloudflare Pages project (was nitroso-argon)
+Brand:
+  SiteUrl: https://pikachu.snatcherseal.example # TODO(snatcherseal): real site URL for this landscape
 # OTEL
 Logs:
   Exporter:

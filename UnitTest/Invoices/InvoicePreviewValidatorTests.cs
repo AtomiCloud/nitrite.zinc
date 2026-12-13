@@ -176,7 +176,7 @@ public class InvoicePreviewValidatorTests
   [Fact]
   public void A_negative_net_transfer_is_allowed()
   {
-    // Signed on purpose: negative means money came back to BunnyBooker.
+    // Signed on purpose: negative means money came back to SnatcherSeal.
     // June's was -55.00.
     Validator.Validate(Valid() with { NetTransfers = -55m }).IsValid.Should().BeTrue();
   }
