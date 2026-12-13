@@ -1,0 +1,55 @@
+$schema: ./schema.json
+# Host process + infra/local/logto compose --profile zinc. Secrets are supplied by
+# scripts/local/logto-run.ts from the ignored infra/local/logto/.env file.
+App:
+  Landscape: local
+  GenerateConfig: false
+  EnablePaymentWorkers: false
+Brand:
+  SiteUrl: http://localhost:3000
+Database:
+  MAIN:
+    Host: 127.0.0.1
+    Port: 15432
+    User: zinc
+    Database: zinc
+    AutoMigrate: true
+Cache:
+  MAIN:
+    Endpoints:
+      - 127.0.0.1:16379
+  STREAM:
+    Endpoints:
+      - 127.0.0.1:16379
+BlockStorage:
+  MAIN:
+    Read:
+      Host: localhost
+      Port: 19000
+      Scheme: http
+    Write:
+      Host: localhost
+      Port: 19000
+      Scheme: http
+    UseSSL: false
+    EnsureBucketCreation: true
+Auth:
+  Settings:
+    Issuer: http://localhost:3001/oidc
+    RequireHttpsMetadata: false
+# Local verification never contacts a real payment gateway or SMTP service.
+HttpClient:
+  Airwallex:
+    BaseAddress: http://127.0.0.1:9
+    Timeout: 1
+Payment:
+  Airwallex:
+    BaseAddress: http://127.0.0.1:9
+    ClientId: local-only
+    ApiKey: local-only
+    WebhookKey: x
+Smtp:
+  TRANSACTIONAL:
+    Host: 127.0.0.1
+    Port: 9
+    EnableSsl: false

@@ -875,7 +875,7 @@ public class WithdrawalExporterTests
       // admin (see AuthRoles.Owner — "admins without it are clamped"), which is
       // why the owner-gated endpoints stack the OnlyAdmin policy and the owner
       // guard. The deliberately mixed-case "OwNeR" pins that the owner check is
-      // case-insensitive, since Descope role casing is not guaranteed.
+      // case-insensitive, since Logto role casing is not guaranteed.
       var principal = new ClaimsPrincipal(
         new ClaimsIdentity(
           [new Claim(AuthRoles.Field, AuthRoles.Admin), new Claim(AuthRoles.Field, "OwNeR")],

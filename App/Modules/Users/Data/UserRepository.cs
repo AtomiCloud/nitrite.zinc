@@ -153,7 +153,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
 
       // a wiped row is anonymized-in-place; this Update is the frontend
       // token-sync path, and letting it through would repopulate Username/
-      // Email/Roles from a still-live Descope session — resurrecting the
+      // Email/Roles from a still-live Logto session — resurrecting the
       // very identity the PDPA wipe erased. Treat as not-found instead.
       if (v1.WipedAt != null)
         return (UserPrincipal?)null;

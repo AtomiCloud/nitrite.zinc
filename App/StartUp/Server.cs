@@ -66,7 +66,8 @@ public class Server(
     builder
       .Configuration.AddYamlFile("Config/settings.yaml", optional: false, reloadOnChange: true)
       .AddYamlFile($"Config/settings.{landscape}.yaml", optional: true, reloadOnChange: true)
-      .AddEnvironmentVariables(prefix: "Atomi_");
+      .AddEnvironmentVariables(prefix: "Atomi_")
+      .AddEnvironmentVariables(prefix: "SNATCHERSEAL_");
 
     // builder.Logging.ClearProviders();
     builder.Logging.AddOpenTelemetry(o =>
@@ -149,8 +150,7 @@ public class Server(
 
 
     services.AddScoped<ITokenDataExtractor, TokenDataExtractor>().AutoTrace<ITokenDataExtractor>();
-
-    services.AddDomainServices();
+    services.AddDomainServices(app.CurrentValue.EnablePaymentWorkers);
     /*----------------------------------------*/
     // Pipeline
     var webapp = builder.Build();

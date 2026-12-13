@@ -762,7 +762,7 @@ public class BookingController(
       // extra-role-targeted discount must not vanish at purchase, and an
       // admin purchasing for X must not price with the admin's own roles).
       // Self-purchase uses the caller's JWT roles exactly like Cost/summary;
-      // admin-assisted falls back to X's persisted Descope-synced Roles.
+      // admin-assisted falls back to X's persisted Logto-synced Roles.
       .ThenAwait(rec =>
         userService
           .GetById(userId)

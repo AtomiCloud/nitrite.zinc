@@ -49,6 +49,5 @@ Cache:
 HttpClient: {}
 Auth:
   Settings:
-    Issuer: https://api.descope.com/P2Z1Hu1nQxO8Ak5gdWFCtYXdHzZp
-    Audience: P2Z1Hu1nQxO8Ak5gdWFCtYXdHzZp
-    Domain: api.descope.com/P2Z1Hu1nQxO8Ak5gdWFCtYXdHzZp
+    Issuer: https://auth.snatcherseal.local/oidc
+    Audience: https://api.snatcherseal.local

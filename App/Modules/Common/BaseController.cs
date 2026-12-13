@@ -229,7 +229,7 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
 
   protected string? Sub() => this.HttpContext.User?.Identity?.Name;
 
-  // case-insensitive JWT role probe (legacy/manual Descope role casing is
+  // case-insensitive JWT role probe (legacy/manual Logto role casing is
   // not guaranteed) — used for data scoping and explicit secondary role
   // gates layered on top of endpoint authorization policies
   protected bool HasRoleIgnoreCase(string role) =>

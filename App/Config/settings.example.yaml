@@ -173,11 +173,12 @@ HttpClient:
 Auth:
   Enabled: true
   Settings:
-    Domain: snatcherseal
-    Audience: aud
-    Issuer: 'issuer'
+    Audience: https://api.snatcherseal.local
+    Issuer: https://auth.snatcherseal.local/oidc
+    UserAudience: replace-with-logto-site-app-id
+    RequireHttpsMetadata: true
     TokenValidation:
-      ValidateIssuer: false
+      ValidateIssuer: true
       ValidateAudience: true
       ValidateLifetime: true
       ValidateIssuerSigningKey: true

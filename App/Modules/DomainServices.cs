@@ -39,7 +39,7 @@ namespace App.Modules;
 
 public static class DomainServices
 {
-  public static IServiceCollection AddDomainServices(this IServiceCollection s)
+  public static IServiceCollection AddDomainServices(this IServiceCollection s, bool enablePaymentWorkers = true)
   {
     // USER
     s.AddScoped<IUserService, UserService>().AutoTrace<IUserService>();
@@ -172,7 +172,8 @@ public static class DomainServices
     // ARN backfill for card refunds settled before ARN capture existed
     s.AddScoped<RefundArnBackfillRunner>();
 
-    s.AddHostedService<RefundArnBackfillWorker>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<RefundArnBackfillWorker>();
 
     // Admin-triggered historic-refund reconciliation. Deliberately NOT a
     // hosted service: the matching is inferential, so a human reads the
@@ -237,7 +238,8 @@ public static class DomainServices
     s.AddScoped<KtmbTopupSweep>();
 
     // recurring sync so fee data accrues without the manual endpoint
-    s.AddHostedService<GatewayFeeSyncWorker>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<GatewayFeeSyncWorker>();
 
     s.AddScoped<AirWallexClient>();
     s.AddScoped<AirwallexEventAdapter>();

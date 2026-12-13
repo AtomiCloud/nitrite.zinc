@@ -254,11 +254,11 @@ Auth:
           - admin
         Type: 'Any'
         Field: 'roles'
-    Issuer: https://api.descope.com/P2Ya46UVwFV8nTwNGZWpxRtyL7Jj
-    Audience: P2Ya46UVwFV8nTwNGZWpxRtyL7Jj
-    Domain: api.descope.com/P2Ya46UVwFV8nTwNGZWpxRtyL7Jj
+    Issuer: https://auth.snatcherseal.local/oidc
+    UserAudience: replace-with-logto-site-app-id
+    Audience: https://api.snatcherseal.local
     TokenValidation:
-      ValidateAudience: false
+      ValidateAudience: true
       ValidateIssuer: true
       ClockSkew: 0
       ValidateLifetime: true

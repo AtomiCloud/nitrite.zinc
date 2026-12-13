@@ -8,7 +8,7 @@ namespace Domain.User;
 // admin's own roles). When the caller IS the target their JWT is
 // authoritative, exactly like Cost/summary; when an admin purchases for
 // someone else that user's JWT is absent, so fall back to the persisted
-// Roles mirror (UserRecord.Roles, synced from the Descope token). Pricing
+// Roles mirror (UserRecord.Roles, synced from the Logto token). Pricing
 // only — never used for authorization.
 public static class PurchasePricingRoles
 {

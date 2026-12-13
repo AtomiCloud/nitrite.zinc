@@ -1284,7 +1284,7 @@ public class BookingService(
   // caller IS the target their JWT roles are authoritative
   // (callerTokenRoles != null); when checked on behalf of someone else (the
   // prioritize guard on an admin-assisted call) that user's JWT is absent, so
-  // fall back to the persisted Descope-synced Roles mirror.
+  // fall back to the persisted Logto-synced Roles mirror.
   public Task<Result<PriorityEligibility>> PriorityEligibility(
     string userId,
     string[]? callerTokenRoles = null,

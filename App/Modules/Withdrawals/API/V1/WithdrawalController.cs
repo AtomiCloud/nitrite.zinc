@@ -73,7 +73,7 @@ public class WithdrawalController(
   // the single thing between any authenticated caller and the full ledger, so a
   // refactor that dropped or reordered one line would fail open.
   //
-  // The owner role is matched case-insensitively (Descope role casing is not
+  // The owner role is matched case-insensitively (Logto role casing is not
   // guaranteed); a missing role surfaces as the normal 403 domain problem.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("export")]
   [ProducesResponseType<string>(StatusCodes.Status200OK, "text/csv")]

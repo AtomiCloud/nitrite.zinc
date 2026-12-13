@@ -6,7 +6,7 @@ namespace UnitTest.Bookings;
 // The invariant: purchase-time pricing roles must equal the roles the Cost
 // summary endpoint would price the TARGET user with — self-purchase uses the
 // caller's JWT roles ∪ ExtraRoles (identical to Cost/summary for that
-// caller), and an admin purchasing for X uses X's persisted Descope-synced
+// caller), and an admin purchasing for X uses X's persisted Logto-synced
 // Roles ∪ X's ExtraRoles, never the admin's own roles. No spurious 409, no
 // admin-priced charge.
 public class PurchasePricingRolesTests
