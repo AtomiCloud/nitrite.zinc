@@ -30,6 +30,16 @@ public class FileRepository(IBlockStorageFactory factory, ContentInspector inspe
 {
   private IBlockStorage Store(string key) => factory.Get(key);
 
+  // The exact byte count for PutObject. An unknown size (-1) makes the Minio
+  // client size its multipart buffer for the 5 TiB maximum object (~525 MiB
+  // per part) and allocate it up front, so every ticket upload asked for a
+  // half-gigabyte array — long-running pods near the 1 GiB limit then threw
+  // OutOfMemoryException on Complete and bookings parked for manual
+  // intervention. Every caller passes a seekable MemoryStream, so the size is
+  // always known; -1 stays only as the fallback for a non-seekable stream.
+  public static long UploadSize(Stream content) =>
+    content.CanSeek ? content.Length - content.Position : -1;
+
   public Task<Result<string>> Save(
     string store,
     string dir,
@@ -84,7 +94,7 @@ public class FileRepository(IBlockStorageFactory factory, ContentInspector inspe
       .WithObject(n)
       .WithStreamData(content)
       .WithContentType(mime)
-      .WithObjectSize(-1);
+      .WithObjectSize(UploadSize(content));
 
     var a = await s.WriteClient.PutObjectAsync(put).ConfigureAwait(false);
 
