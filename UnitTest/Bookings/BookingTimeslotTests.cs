@@ -83,4 +83,32 @@ public class BookingTimeslotTests
   {
     BookingTimeslot.Runs(Rec(TrainDirection.JToW, 20, 0), null, Schedule()).Should().BeTrue();
   }
+
+  [Fact]
+  public void Unreleased_date_stored_as_all_excluded_still_allows_preorders()
+  {
+    // helium stores a date KTMB has not released as "every time excluded"
+    var unreleased = Schedule(jToW: [.. JToWTimetable.Timings]);
+    BookingTimeslot.Runs(Rec(TrainDirection.JToW, 19, 0), JToWTimetable, unreleased).Should().BeTrue();
+    BookingTimeslot
+      .Validate(Rec(TrainDirection.JToW, 21, 30), JToWTimetable, unreleased)
+      .IsSuccess()
+      .Should()
+      .BeTrue();
+  }
+
+  [Fact]
+  public void Unreleased_date_still_rejects_times_not_in_the_timetable()
+  {
+    var unreleased = Schedule(jToW: [.. JToWTimetable.Timings]);
+    BookingTimeslot.Runs(Rec(TrainDirection.JToW, 20, 0), JToWTimetable, unreleased).Should().BeFalse();
+  }
+
+  [Fact]
+  public void Unreleased_other_direction_does_not_lift_this_directions_exclusion()
+  {
+    // WToJ unreleased, JToW released with 19:00 cancelled: 19:00 JToW stays blocked
+    var s = Schedule(jToW: [new TimeOnly(19, 0)], wToJ: [.. JToWTimetable.Timings]);
+    BookingTimeslot.Runs(Rec(TrainDirection.JToW, 19, 0), JToWTimetable, s).Should().BeFalse();
+  }
 }
