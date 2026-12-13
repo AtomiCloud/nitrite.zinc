@@ -1,3 +1,10 @@
+## [1.75.1](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.0...v1.75.1) (2026-12-13)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **storage:** upload ticket files with their known size ([#79](https://github.com/AtomiCloud/nitroso.zinc/issues/79)) ([7dc65aa](https://github.com/AtomiCloud/nitroso.zinc/commit/7dc65aa5c642f4abdc1fa6bd00e828d904cc7669))
+
 ## [1.75.0](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.74.1...v1.75.0) (2026-12-01)
 
 
