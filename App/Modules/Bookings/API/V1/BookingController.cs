@@ -11,6 +11,8 @@ using CSharp_Result;
 using Domain;
 using Domain.Booking;
 using Domain.Cost;
+using Domain.Schedule;
+using Domain.Timings;
 using Domain.User;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -44,6 +46,8 @@ public class BookingController(
   BookingKtmbCheckResultReqValidator ktmbCheckResultValidator,
   ILogger<BookingController> logger,
   IBookingImageEnricher enrich,
+  ITimingRepository timingRepo,
+  IScheduleRepository scheduleRepo,
   IAuthHelper helper
 ) : AtomiControllerBase(helper)
 {
@@ -737,7 +741,21 @@ public class BookingController(
       .Then(r => r.ToRecord(), Errors.MapNone)
       // Reject an expired/cutoff slot before user lookup or pricing. The
       // domain Create boundary repeats this immediately before wallet work.
-      .Then(r => BookingPurchaseTiming.Validate(r!, DateTimeOffset.UtcNow), Errors.MapNone)
+      .Then(r => BookingPurchaseTiming.Validate(r!, DateTimeOffset.UtcNow))
+      // Reject a train that does not run: the time must be in the direction's
+      // timetable and not excluded by that day's schedule.
+      .ThenAwait(r =>
+        timingRepo
+          .Get(r.Direction)
+          .ThenAwait(t =>
+            scheduleRepo
+              .Get(r.Date)
+              .Then(
+                s => BookingTimeslot.Validate(r, t?.Principal.Record, s?.Principal.Record),
+                Errors.MapNone
+              )
+          )
+      )
       // PRICING roles = the TARGET user's roles ∪ their admin-granted
       // ExtraRoles — the SAME union the Cost summary endpoints compute for
       // that user, so the price previewed is the price charged (an
