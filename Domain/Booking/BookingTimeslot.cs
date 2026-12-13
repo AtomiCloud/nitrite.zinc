@@ -11,10 +11,11 @@ namespace Domain.Booking;
 // time sent with direction JToW) was accepted and queued for a train that does
 // not exist.
 //
-// Fails open only where we have nothing to check against: no timetable
-// configured for the direction (fresh environment), or no schedule row for the
-// date (KTMB has not released it yet — pre-orders stay allowed against the
-// regular timetable).
+// Pre-orders must never be blocked. A date KTMB has not released yet has
+// either no schedule row, or (helium's walker) a row that excludes EVERY
+// timetable time for the direction — KTMB shows unreleased dates as "no
+// trains". Both mean "not released", so only the regular timetable applies.
+// A missing timetable (fresh environment) fails open.
 public static class BookingTimeslot
 {
   public static bool Runs(BookingRecord record, TimingRecord? timing, ScheduleRecord? schedule)
@@ -27,8 +28,16 @@ public static class BookingTimeslot
 
     var excluded =
       record.Direction == TrainDirection.JToW ? schedule.JToWExcluded : schedule.WToJExcluded;
+
+    if (Unreleased(timing, excluded))
+      return true;
+
     return !excluded.Contains(record.Time);
   }
+
+  // Every timetable time excluded = KTMB has not released this date/direction.
+  private static bool Unreleased(TimingRecord? timing, IEnumerable<TimeOnly> excluded) =>
+    timing != null && timing.Timings.Any() && timing.Timings.All(excluded.Contains);
 
   public static Result<BookingRecord> Validate(
     BookingRecord record,
