@@ -133,6 +133,16 @@ public class BookingService(
     return repo.Reserve(direction, date, time);
   }
 
+  public Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  )
+  {
+    return repo.Reserve(direction, date, time, exclude);
+  }
+
   // This marks the ticket in the buying status. Guarded and wrapped in a
   // transaction like the recovery transitions: the buyer only ever drives a
   // 'Pending' booking into 'Buying', so a blind write here (from a stale
@@ -226,6 +236,9 @@ public class BookingService(
 
   public Task<Result<BookingPrincipal?>> Revert(Guid id, bool force)
   {
+    // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
+    // then cancelled at the gateway after the commit
+    Domain.Card.CardCharge? toVoid = null;
     return transaction.Start(
       () =>
         repo.Get(null, id)
@@ -255,6 +268,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ =>
             repo.Update(
               null,
@@ -266,7 +280,7 @@ public class BookingService(
           )
     )
       // the attempt ended without a ticket: cancel the open card authorisation (after the commit)
-      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id));
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
   // RecoverRevert recycles a 'Recovering' booking back to 'Pending' so it
@@ -285,6 +299,9 @@ public class BookingService(
   // learns about it on some unrelated booking event).
   public Task<Result<BookingPrincipal?>> RecoverRevert(Guid id, RecoveryPolicy policy)
   {
+    // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
+    // then cancelled at the gateway after the commit
+    Domain.Card.CardCharge? toVoid = null;
     return transaction
       .Start(
       () =>
@@ -322,6 +339,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)0);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ => repo.IncrementRecoveryRetries(id))
           .NullToError(id.ToString())
           .ThenAwait(_ =>
@@ -335,7 +353,7 @@ public class BookingService(
           )
       )
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
-      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id));
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
   // ExpireRecovery ends every RECYCLED booking (parked in Recovering at least
@@ -950,6 +968,9 @@ public class BookingService(
   // When user cancels the tickets before booking succeeded
   public Task<Result<BookingPrincipal?>> Cancel(string? userId, Guid id)
   {
+    // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
+    // then cancelled at the gateway after the commit
+    Domain.Card.CardCharge? toVoid = null;
     return transaction
       .Start(
         () =>
@@ -979,6 +1000,7 @@ public class BookingService(
                 return Task.FromResult((Result<int>)r);
               }
             )
+            .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
             // move the money
             .DoAwait(
               DoType.MapErrors,
@@ -1020,7 +1042,7 @@ public class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCancelled(x)
         .Match(s =>
@@ -1057,6 +1079,9 @@ public class BookingService(
     string refusal
   )
   {
+    // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
+    // then cancelled at the gateway after the commit
+    Domain.Card.CardCharge? toVoid = null;
     return transaction
       .Start(
         () =>
@@ -1082,6 +1107,7 @@ public class BookingService(
                 return Task.FromResult((Result<int>)r);
               }
             )
+            .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
             // move the money
             .DoAwait(
               DoType.MapErrors,
@@ -1125,7 +1151,7 @@ public class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
-      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingDuplicate(x)
         .Match(s =>
           {
@@ -1248,6 +1274,9 @@ public class BookingService(
   // When the system cancels the tickets after failed
   public Task<Result<BookingPrincipal>> Refund(Guid id)
   {
+    // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
+    // then cancelled at the gateway after the commit
+    Domain.Card.CardCharge? toVoid = null;
     return transaction
       .Start(
         () =>
@@ -1271,6 +1300,7 @@ public class BookingService(
                 return Task.FromResult((Result<int>)r);
               }
             )
+            .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
             // move the money back to user
             .DoAwait(
               DoType.MapErrors,
@@ -1312,7 +1342,7 @@ public class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("refund"))
-      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, notificationService.NotifyBookingRefunded)
       .Then(x => x.Principal, Errors.MapNone);
   }
@@ -1368,11 +1398,24 @@ public class BookingService(
     return 0;
   }
 
-  // after the commit of a transition that ends the attempt WITHOUT a ticket: cancel the authorisation
-  private async Task<Result<Unit>> ReleaseCardHold(Guid id)
+  // inside the exit transaction (under the per-user lock): claim THIS booking's authorised charge for voiding,
+  // so a capture can never take the same authorisation and a replacement attempt is never voided by mistake
+  private async Task<Result<int>> BeginCardVoid(Booking b, Action<Domain.Card.CardCharge?> keep)
   {
-    if (settlement != null)
-      await settlement.ReleaseHold(id);
+    if (!IsCard(b) || settlement == null)
+      return 0;
+    var claimed = await settlement.BeginVoid(b.Principal.Id);
+    if (claimed.IsFailure())
+      return claimed.FailureOrDefault()!;
+    keep(claimed.SuccessOrDefault());
+    return 0;
+  }
+
+  // after the commit: cancel the claimed authorisation (the worker retries a void the gateway did not confirm)
+  private async Task<Result<Unit>> VoidAfterCommit(Domain.Card.CardCharge? claimed)
+  {
+    if (claimed != null && settlement != null)
+      await settlement.Void(claimed);
     return new Unit();
   }
 

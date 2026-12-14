@@ -5,7 +5,6 @@ using App.Utility;
 using CSharp_Result;
 using Domain;
 using Domain.Booking;
-using Domain.Card;
 using Domain.Payment;
 using Domain.Transaction;
 using Microsoft.EntityFrameworkCore;
@@ -215,7 +214,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             b."Direction" AS "Direction",
             b."Time" AS "Time",
             CAST(COUNT(*) AS int) AS "TicketsCompleted",
-            SUM(t."Amount") AS "GrossRevenue",
+            SUM(br."Revenue") AS "GrossRevenue",
             SUM(
               CASE
                 WHEN b."KtmbAmount" IS NOT NULL AND b."KtmbCurrency" = 'SGD'
@@ -229,6 +228,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             ) AS "KtmbCost"
           FROM "Bookings" b
           JOIN "Transactions" t ON t."Id" = b."TransactionId"
+          JOIN "BookingRevenue" br ON br."BookingId" = b."Id"
           LEFT JOIN LATERAL (
             SELECT k."Cost"
             FROM "KtmbCosts" k
@@ -244,7 +244,6 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             LIMIT 1
           ) fx ON TRUE
           WHERE b."Status" = {completed}
-            AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
             AND b."CompletedAt" IS NOT NULL
             AND b."CompletedAt" >= {afterUtc}
             AND b."CompletedAt" < {beforeUtc}
@@ -288,7 +287,6 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       // range already carry one (mirrors the gateway-fee coverage)
       var completedInRange = db.Bookings.Where(b =>
         b.Status == completed
-        && b.CompletedAt != null
         && b.CompletedAt != null
         && b.CompletedAt >= afterUtc
         && b.CompletedAt < beforeUtc
@@ -547,7 +545,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             b."Direction" AS "Direction",
             b."Time" AS "Time",
             CAST(COUNT(*) AS int) AS "Tickets",
-            SUM(t."Amount") AS "Revenue",
+            SUM(br."Revenue") AS "Revenue",
             SUM(
               CASE
                 WHEN b."KtmbAmount" IS NOT NULL AND b."KtmbCurrency" = 'SGD'
@@ -561,6 +559,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             CAST(COUNT(*) FILTER (WHERE b."KtmbAmount" IS NOT NULL) AS int) AS "WithActualCost"
           FROM "Bookings" b
           JOIN "Transactions" t ON t."Id" = b."TransactionId"
+          JOIN "BookingRevenue" br ON br."BookingId" = b."Id"
           LEFT JOIN LATERAL (
             SELECT f."Rate"
             FROM "KtmbFxRates" f
@@ -569,7 +568,6 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             LIMIT 1
           ) fx ON TRUE
           WHERE b."Status" = {completed}
-            AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
             AND b."Date" >= {after}
             AND b."Date" <= {before}
           GROUP BY b."Date", b."Direction", b."Time"
@@ -676,7 +674,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             CAST(0 AS numeric) AS "WithdrawalTotal",
             CAST(0 AS numeric) AS "WithdrawalFeeIncome",
             CAST(0 AS numeric) AS "GatewayFees",
-            SUM(t."Amount") AS "TicketRevenue",
+            SUM(br."Revenue") AS "TicketRevenue",
             SUM(
               CASE
                 WHEN b."KtmbAmount" IS NOT NULL AND b."KtmbCurrency" = 'SGD'
@@ -689,6 +687,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             ) AS "KtmbCost"
           FROM "Bookings" b
           JOIN "Transactions" t ON t."Id" = b."TransactionId"
+          JOIN "BookingRevenue" br ON br."BookingId" = b."Id"
           LEFT JOIN LATERAL (
             SELECT f."Rate"
             FROM "KtmbFxRates" f
@@ -835,13 +834,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             CAST(0 AS numeric) AS "PaymentFees",
             CAST(0 AS numeric) AS "PayoutFees",
             CAST(COUNT(*) AS int) AS "CompletedCount",
-            SUM(
-              t."Amount"
-              + CASE
-                WHEN b."Priority" AND COALESCE(b."PriorityFee", 0) > 0 THEN b."PriorityFee"
-                ELSE 0
-              END
-            ) AS "CompletedCollected",
+            SUM(br."Collected") AS "CompletedCollected",
             SUM(
               CASE
                 WHEN b."KtmbAmount" IS NOT NULL AND b."KtmbCurrency" = 'SGD'
@@ -878,6 +871,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             CAST(0 AS numeric) AS "WithdrawalFeeIncome"
           FROM "Bookings" b
           JOIN "Transactions" t ON t."Id" = b."TransactionId"
+          JOIN "BookingRevenue" br ON br."BookingId" = b."Id"
           LEFT JOIN LATERAL (
             SELECT f."Rate"
             FROM "KtmbFxRates" f
@@ -1090,7 +1084,6 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         FROM "Bookings" b
         CROSS JOIN LATERAL jsonb_array_elements(b."PriceBreakdown" -> 'Lines') AS l
         WHERE b."Status" = {completed}
-          AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
           AND b."CompletedAt" IS NOT NULL
           AND b."CompletedAt" >= {afterUtc}
           AND b."CompletedAt" < {beforeUtc}

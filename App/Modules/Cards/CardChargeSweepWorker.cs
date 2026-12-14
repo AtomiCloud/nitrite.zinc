@@ -39,6 +39,14 @@ public class CardChargeSweepWorker(
         var captured = await settlement.RetryCaptures(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1));
         if (captured > 0)
           logger.LogInformation("{Count} pending card capture(s) finished", captured);
+        // authorisations claimed for voiding that the gateway has not confirmed cancelled yet
+        var voided = await settlement.RetryVoids(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1));
+        if (voided > 0)
+          logger.LogInformation("{Count} claimed card void(s) finished", voided);
+        // holds still open behind a capture the card refused
+        var released = await settlement.RetryReleases(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1));
+        if (released > 0)
+          logger.LogInformation("{Count} hold(s) behind a refused capture released", released);
       }
       catch (Exception e) when (e is not OperationCanceledException)
       {

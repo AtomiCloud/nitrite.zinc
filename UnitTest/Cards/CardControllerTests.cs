@@ -41,7 +41,7 @@ public class CardControllerTests
       Options.Create(new PaymentOption { Card = new CardOption { Enabled = enabled } }),
       new NoAuth(),
       new FakeChargeRepo(TimeProvider.System),
-      new CardSettlement(new FakeChargeRepo(TimeProvider.System), null!, new FakePayGateway(), Microsoft.Extensions.Logging.Abstractions.NullLogger<CardSettlement>.Instance)
+      new CardSettlement(new FakeChargeRepo(TimeProvider.System), new FakePayGateway(), null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<CardSettlement>.Instance)
     );
     var http = new DefaultHttpContext();
     if (sub != null)

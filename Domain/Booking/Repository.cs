@@ -40,6 +40,15 @@ public interface IBookingRepository
 
   Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly Time);
 
+  // Reserve, skipping bookings already offered for this seat (a card booking whose purchase was declined or
+  // never sent must not be handed out again for the same seat while another pending booking exists).
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  ) => this.Reserve(direction, date, time);
+
   // priority bookings currently queued (Pending/Buying/Recovering) in the
   // timeslot — the numerator SlotCap is checked against
   Task<Result<int>> CountSlotPriority(TrainDirection direction, DateOnly date, TimeOnly time);

@@ -194,11 +194,11 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
     return Task.FromResult((c != null).ToResult());
   }
 
-  public Task<Result<bool>> MarkCaptureFailed(Guid id, string? code)
+  public Task<Result<bool>> MarkCaptureFailed(Guid id, string? code, bool releasePending)
   {
     var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
     if (c != null)
-      this.Put(c with { State = CardChargeState.CaptureFailed, DeclineCode = code });
+      this.Put(c with { State = CardChargeState.CaptureFailed, DeclineCode = code, ReleasePending = releasePending });
     return Task.FromResult((c != null).ToResult());
   }
 
@@ -212,6 +212,72 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   {
     IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == state).Take(limit).ToList();
     return Task.FromResult(l.ToResult());
+  }
+
+  // the booking status the (fake) database holds for ClaimVoid's idle check
+  public BookStatus? ClaimBookingStatus;
+
+  public Task<Result<CardCharge?>> StartVoid(Guid bookingId)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null);
+    if (c == null)
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var moved = c with { State = CardChargeState.Voiding };
+    this.Put(moved);
+    return Task.FromResult(((CardCharge?)moved).ToResult());
+  }
+
+  public Task<Result<bool>> ClaimVoid(Guid chargeId, CardChargeState from, string? intentId, bool bookingMustBeIdle)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == chargeId && x.State == from);
+    var status = this.ClaimBookingStatus ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending;
+    if (c == null || (bookingMustBeIdle && status is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering))
+      return Task.FromResult(false.ToResult());
+    this.Put(c with { State = CardChargeState.Voiding, IntentId = intentId ?? c.IntentId });
+    return Task.FromResult(true.ToResult());
+  }
+
+  public Task<Result<bool>> MarkVoided(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Voiding);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.Voided });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListVoiding(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.Voiding && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListReleasePending(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.CaptureFailed && c.ReleasePending && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<bool>> MarkReleased(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.CaptureFailed && x.ReleasePending);
+    if (c != null)
+      this.Put(c with { ReleasePending = false });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<bool>> Resolve(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.CaptureFailed && !x.ReleasePending);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.Voided });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<UnresolvedCharge?>> GetWithBookingStatus(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id);
+    UnresolvedCharge? u = c == null ? null : new UnresolvedCharge { Charge = c, BookingStatus = this.BookingStatusForUnresolved ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending };
+    return Task.FromResult(u.ToResult());
   }
 
   public Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
