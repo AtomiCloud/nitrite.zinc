@@ -1,0 +1,23 @@
+---
+title: 'User token sync'
+description: 'Create or update a zinc user from the site, optionally carrying Logto ID and access tokens'
+date: 2026-12-14
+status: stable
+type: api
+method: POST
+path: /api/v1/User
+tags: [auth, users]
+related:
+  - ./bearer-authentication.mdx
+  - ../features/jwt-validation.mdx
+---
+
+`POST /api/v1/User` creates and `PUT /api/v1/User/{id}` updates the zinc user. The site sends the resource access token as the bearer and may include `idToken` and `accessToken` in the body. Code: `App/Modules/Users/API/V1/UserController.cs` and `App/Modules/Common/TokenDataExtractor.cs`.
+
+## Rules
+
+- Submitted tokens are verified against Logto's signing keys, exact issuer, expected audience and expiry. Their subject must equal the authenticated bearer's subject.
+- `Auth.Settings.UserAudience` is the site app ID, different from the API audience.
+- A validated ID token supplies email and email verification.
+- The current authenticated bearer's roles supply the persisted mirror, so an older body token cannot restore stale privileges.
+- Body tokens are optional. An invalid supplied token returns 401.

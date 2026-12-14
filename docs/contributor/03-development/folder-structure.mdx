@@ -1,0 +1,16 @@
+---
+title: 'Folder Structure'
+description: 'What lives in each top-level folder of the zinc repository'
+---
+
+| Path                      | Contents                                                                                     |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| `Domain/`                 | Domain types, services, repository interfaces, grouped by bounded context                    |
+| `App/`                    | ASP.NET host: `Modules/`, `StartUp/`, `Config/`, `Migrations/`, `Templates/`                 |
+| `UnitTest/`               | xUnit tests                                                                                  |
+| `infra/`                  | Dockerfiles, Helm charts (`root_chart`, `api_chart`, `migration_chart`), local Logto compose |
+| `scripts/ci/`             | CI scripts, runnable locally through `nix develop .#ci -c`                                   |
+| `scripts/local/`          | Local development entry points (k3d, Logto, config sync)                                     |
+| `tasks/`, `Taskfile*.yml` | Task runner definitions; complex logic lives in `scripts/`                                   |
+| `docs/contributor/`       | These docs (MDX)                                                                             |
+| `docs/developer/`         | Generated commit conventions and the ubiquitous language                                     |

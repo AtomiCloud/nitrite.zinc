@@ -6,6 +6,11 @@ serviceTree:
 
 replicaCount: 1
 
+# -- Seconds the kubelet waits after SIGTERM before SIGKILL (diene-corpus cache-and-drain §2)
+terminationGracePeriodSeconds: 18
+# -- preStop sleep so endpoints are removed before SIGTERM (diene-corpus cache-and-drain §2)
+preStopSleepSeconds: 3
+
 # -- Rolling update strategy. Defaults to surge-not-shrink so a sync never
 # drops below the desired replica count.
 rollingUpdate:
@@ -65,9 +70,25 @@ resources: {}
 
 autoscaling: {}
 
-readinessProbe: {}
+readinessProbe:
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 5
+  successThreshold: 1
+  failureThreshold: 3
+  httpGet:
+    path: /health/ready
+    port: http
 
-livenessProbe: {}
+livenessProbe:
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 5
+  successThreshold: 1
+  failureThreshold: 3
+  httpGet:
+    path: /health/live
+    port: http
 
 nodeSelector: {}
 

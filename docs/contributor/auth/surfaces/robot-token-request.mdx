@@ -1,0 +1,24 @@
+---
+title: 'Robot token request'
+description: 'The client-credentials request tin and helium send to Logto to obtain a zinc access token'
+date: 2026-12-14
+status: stable
+type: api
+method: POST
+path: /oidc/token
+tags: [auth, m2m]
+related:
+  - ../concepts/machine-clients.mdx
+  - ./bearer-authentication.mdx
+---
+
+This is a Logto endpoint, documented here because zinc's robot access depends on it.
+
+| Part        | Value                                                                       |
+| ----------- | --------------------------------------------------------------------------- |
+| Auth        | HTTP Basic with the robot's own client ID and secret                        |
+| Form fields | `grant_type=client_credentials`, `resource=<zinc resource>`, `scope=tin`    |
+| Success     | Access token whose `roles` contains `tin`, valid 3600 seconds               |
+| Failure     | Logto returns an OAuth error; a missing `resource` yields an unusable token |
+
+See [Machine clients](../concepts/machine-clients.mdx) for the configuration variables.

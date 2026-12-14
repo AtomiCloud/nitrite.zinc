@@ -1,0 +1,57 @@
+---
+title: 'JWT validation and roles'
+description: 'Zinc validates Logto access tokens against an exact issuer and audience and maps roles to policies'
+date: 2026-12-14
+status: stable
+tags: [auth, logto, jwt, roles]
+concepts:
+  - ../concepts/logto-token-claims.mdx
+  - ../concepts/machine-clients.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/bearer-authentication.mdx
+  - ../surfaces/user-token-sync.mdx
+---
+
+Every authenticated endpoint accepts only access tokens from the configured Logto issuer whose audience is zinc's API resource. Roles from the token drive the `OnlyAdmin` and `AdminOrTin` policies. Code: `App/StartUp/Services/AuthService.cs`.
+
+## Shared contract
+
+| Setting                                    | Local value                              |
+| ------------------------------------------ | ---------------------------------------- |
+| Logto public endpoint                      | `http://localhost:3001`                  |
+| OIDC issuer / zinc authority               | `http://localhost:3001/oidc`             |
+| Discovery                                  | `/oidc/.well-known/openid-configuration` |
+| Token endpoint                             | `http://localhost:3001/oidc/token`       |
+| Zinc API resource indicator / JWT audience | `https://api.nitrite.local`              |
+| Local zinc URL                             | `http://127.0.0.1:9002`                  |
+| Site URL                                   | `http://localhost:3000`                  |
+
+- Issuer comparison is exact: scheme, port and `/oidc`, no trailing slash.
+- Discovery provides rotating signing keys. Zinc checks signature, issuer, audience and expiry.
+- HTTPS metadata is required by default; `RequireHttpsMetadata: false` is the explicit local opt-out.
+- ID tokens are not zinc API bearer tokens.
+
+## Roles
+
+Zinc's authorization claim is `roles`, a JSON array of role names in the **access token**. ASP.NET maps it to `ClaimTypes.Role`; `sub` becomes `Identity.Name`. OAuth scopes never imply roles.
+
+| Principal              | Roles                | Behavior                                               |
+| ---------------------- | -------------------- | ------------------------------------------------------ |
+| Regular user           | `[]`                 | Own account and bookings, authenticated user endpoints |
+| Admin user             | `["admin"]`          | `OnlyAdmin` and `AdminOrTin` endpoints                 |
+| Owner admin (seeded)   | `["admin", "owner"]` | Admin endpoints plus full history and owner gates      |
+| tin M2M application    | `["tin"]`            | `AdminOrTin` and explicit robot guards                 |
+| helium M2M application | `["tin"]`            | Same robot access; no administrator access             |
+
+`OnlyAdmin` requires `admin`; `AdminOrTin` accepts `admin` or `tin`. Owner checks are case-insensitive, and `owner` alone does not imply `admin`. A user's `Roles` mirrors the access token for pricing; admin-managed `ExtraRoles` (including `partner`) stay in zinc.
+
+## Settings
+
+| Variable (prefix `NITRITE_`, legacy `ATOMI_` also read) | Purpose                                      |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `AUTH__SETTINGS__ISSUER`                                | Full public `/oidc` issuer                   |
+| `AUTH__SETTINGS__AUDIENCE`                              | Zinc resource indicator                      |
+| `AUTH__SETTINGS__USERAUDIENCE`                          | Site app ID; required when syncing ID tokens |
+| `AUTH__SETTINGS__REQUIREHTTPSMETADATA`                  | Default true; false for local HTTP           |
+| `APP__ENABLEPAYMENTWORKERS`                             | False in isolated local tests                |

@@ -25,12 +25,25 @@ A Chart to deploy .NET Microservice
 | ingress.hosts[0].paths[0].path | string | `"/"` |  |
 | ingress.hosts[0].paths[0].pathType | string | `"ImplementationSpecific"` |  |
 | ingress.tls | list | `[]` |  |
-| livenessProbe | object | `{}` |  |
+| livenessProbe.failureThreshold | int | `3` |  |
+| livenessProbe.httpGet.path | string | `"/health/live"` |  |
+| livenessProbe.httpGet.port | string | `"http"` |  |
+| livenessProbe.initialDelaySeconds | int | `5` |  |
+| livenessProbe.periodSeconds | int | `5` |  |
+| livenessProbe.successThreshold | int | `1` |  |
+| livenessProbe.timeoutSeconds | int | `5` |  |
 | nameOverride | string | `""` |  |
 | nodeSelector | object | `{}` |  |
 | podAnnotations | object | `{}` |  |
 | podSecurityContext | object | `{}` |  |
-| readinessProbe | object | `{}` |  |
+| preStopSleepSeconds | int | `3` | preStop sleep so endpoints are removed before SIGTERM (diene-corpus cache-and-drain §2) |
+| readinessProbe.failureThreshold | int | `3` |  |
+| readinessProbe.httpGet.path | string | `"/health/ready"` |  |
+| readinessProbe.httpGet.port | string | `"http"` |  |
+| readinessProbe.initialDelaySeconds | int | `5` |  |
+| readinessProbe.periodSeconds | int | `5` |  |
+| readinessProbe.successThreshold | int | `1` |  |
+| readinessProbe.timeoutSeconds | int | `5` |  |
 | replicaCount | int | `1` |  |
 | resources | object | `{}` |  |
 | rollingUpdate | object | `{"maxSurge":1,"maxUnavailable":0}` | Rolling update strategy. Defaults to surge-not-shrink so a sync never drops below the desired replica count. |
@@ -47,6 +60,7 @@ A Chart to deploy .NET Microservice
 | serviceTree.module | string | `"api"` |  |
 | serviceTree.platform | string | `"nitrite"` |  |
 | serviceTree.service | string | `"dotnet"` |  |
+| terminationGracePeriodSeconds | int | `18` | Seconds the kubelet waits after SIGTERM before SIGKILL (diene-corpus cache-and-drain §2) |
 | tolerations | list | `[]` |  |
 | topologySpreadConstraints | object | `{}` |  |
 

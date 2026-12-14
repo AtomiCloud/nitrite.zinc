@@ -4,7 +4,7 @@ import { cfg, rand, saveEnv } from '../../infra/local/logto/lib';
 
 const { env, endpoint, apiResource } = cfg();
 for (const key of ['ZINC_DB_PASSWORD', 'ZINC_CACHE_PASSWORD', 'ZINC_STORAGE_USER', 'ZINC_STORAGE_PASSWORD']) {
-  if (!env[key]) throw new Error(`Missing ${key}; run infra/local/logto/up.sh --zinc first`);
+  if (!env[key]) throw new Error(`Missing ${key}; run scripts/local/logto-up.sh --zinc first`);
 }
 if (!env.ZINC_ENCRYPTION_SECRET) {
   env.ZINC_ENCRYPTION_SECRET = rand(16);

@@ -1,0 +1,22 @@
+---
+title: 'Auth'
+description: 'How zinc authenticates users and robots with self-hosted Logto and authorizes by role'
+---
+
+Zinc validates Logto access JWTs. The site signs users in with OIDC; tin and helium each exchange their own OAuth client credentials for a zinc token. Logto stores identities, clients, signing keys and role assignments. Zinc keeps its own user records, wallets and pricing roles.
+
+Zinc does not issue tokens and does not manage Logto. It owns exactly two things: validating a bearer token (issuer, audience, expiry, signature) and mapping the `roles` claim to authorization policies.
+
+## What this module does not own
+
+- Logto itself (self-hosted; deployment belongs to the lithium chart, see [EKS deployment notes](./concepts/eks-deployment.mdx)).
+- The site's login flow (argon) and the robots' token clients (tin, helium).
+- Pricing roles such as `partner`: they live in zinc as `ExtraRoles` and never grant authorization.
+
+## Map
+
+| Section                          | Start here                                                      |
+| -------------------------------- | --------------------------------------------------------------- |
+| [Features](./features/index.mdx) | JWT validation and roles, the local Logto stack                 |
+| [Concepts](./concepts/index.mdx) | Token claims, machine clients, EKS notes                        |
+| [Surfaces](./surfaces/index.mdx) | Bearer authentication, user token sync, the robot token request |

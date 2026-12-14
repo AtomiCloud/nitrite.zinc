@@ -1,0 +1,29 @@
+---
+title: 'Zinc Contributor Overview'
+description: 'Entry point for contributors: what zinc is, its stack and where every doc lives'
+---
+
+Zinc is the .NET 8 API of the SnatcherSeal platform (LPSM platform code `nitrite`). It owns bookings, payments (Airwallex), wallets, withdrawals, invoices and emails. The Go robot (tin), the schedule scraper (helium) and the Next.js site (argon) call it over HTTP.
+
+## Stack
+
+| Concern        | Choice                                                  |
+| -------------- | ------------------------------------------------------- |
+| Runtime        | .NET 8, ASP.NET Core, EF Core, PostgreSQL               |
+| Cache / queue  | Redis (stream cache), Dragonfly (main cache)            |
+| Object storage | S3-compatible (MinIO locally)                           |
+| Auth           | Self-hosted Logto (OIDC), JWT bearer validation         |
+| Deploy         | Helm charts under `infra/`, Docker images from `infra/` |
+
+## Map
+
+| Doc                                                     | Read it for                                      |
+| ------------------------------------------------------- | ------------------------------------------------ |
+| [Architecture](./01-architecture/index.mdx)             | Layers, runtime topology, boundaries             |
+| [Modules](./02-modules.mdx)                             | Every module, what it owns, who documents it     |
+| [Development](./03-development/index.mdx)               | Setup, repo layout, commands                     |
+| [Auth module](./auth/overview.mdx)                      | Logto token validation, roles, robot clients     |
+| [Domain vocabulary](../developer/ul/README.md)          | The ubiquitous language per bounded context      |
+| [Commit conventions](../developer/CommitConventions.md) | Commit types and scopes (generated, do not edit) |
+
+New contributors: read this page, then [Development](./03-development/index.mdx), then the module you will touch.

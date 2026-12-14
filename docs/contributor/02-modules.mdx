@@ -1,0 +1,33 @@
+---
+title: 'Module Map'
+description: 'All zinc modules, what each owns and where it is documented'
+---
+
+Modules are folders under `App/Modules/` backed by a bounded context in `Domain/`. Only modules with a folder in this tree have contributor docs; the others are described in the vocabulary docs.
+
+## Modules
+
+| Module                                                                                                                        | Owns                                                      | Docs                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------- |
+| auth                                                                                                                          | JWT validation, roles, policies, token sync from the site | [Overview](./auth/overview.mdx)             |
+| bookings                                                                                                                      | Booking lifecycle and purchase queue                      | [Vocabulary](../developer/ul/booking.md)    |
+| schedules                                                                                                                     | Per-day schedule and excluded departures                  | [Vocabulary](../developer/ul/schedule.md)   |
+| payments                                                                                                                      | Gateway payments, fees, webhooks                          | [Vocabulary](../developer/ul/payment.md)    |
+| withdrawals                                                                                                                   | PayNow and card-refund withdrawals                        | [Vocabulary](../developer/ul/withdrawal.md) |
+| wallets, transactions, users, costs, discounts, invoices, milestones, announcements, fees, timings, passengers, admin, system | Supporting modules                                        | Source under `Domain/<Context>`             |
+
+## Dependencies
+
+```mermaid
+flowchart TD
+  bookings --> wallets
+  bookings --> transactions
+  payments --> wallets
+  withdrawals --> wallets
+  withdrawals --> payments
+  wallets --> transactions
+  auth -.guards.-> bookings
+  auth -.guards.-> withdrawals
+```
+
+Auth is a cross-cutting module: it guards controllers in every other module through policies (`OnlyAdmin`, `AdminOrTin`).

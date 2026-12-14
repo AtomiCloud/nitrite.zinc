@@ -1,0 +1,45 @@
+---
+title: 'Machine clients'
+description: 'tin and helium exchange their own client credentials for a zinc access token'
+date: 2026-12-14
+status: stable
+type: flow
+tags: [auth, m2m, tin, helium]
+related:
+  - ../surfaces/robot-token-request.mdx
+  - ./logto-token-claims.mdx
+---
+
+Each robot is its own Logto machine-to-machine application with its own secret. Credentials are never shared between tin and helium.
+
+```mermaid
+sequenceDiagram
+  participant R as tin / helium
+  participant L as Logto /oidc/token
+  participant Z as zinc
+  R->>L: client_credentials + resource + scope=tin (HTTP Basic)
+  L-->>R: access token (roles: ["tin"])
+  R->>Z: Authorization: Bearer
+  Z-->>R: 200, or 403 outside robot guards
+```
+
+Clients cache the token until near expiry and request a fresh one afterwards. These tokens have no refresh token.
+
+## Robot configuration
+
+Both robots accept the same variable names, overriding their `auth.logto` file settings:
+
+| Variable                        | Purpose                                            |
+| ------------------------------- | -------------------------------------------------- |
+| `NITRITE_AUTH__TOKEN_ENDPOINT`  | Full `/oidc/token` URL                             |
+| `NITRITE_AUTH__CLIENT_ID`       | This service's own M2M app ID                      |
+| `NITRITE_AUTH__CLIENT_SECRET`   | This service's own M2M app secret                  |
+| `NITRITE_AUTH__RESOURCE`        | Zinc resource indicator                            |
+| `NITRITE_AUTH__SCOPES`          | Space-separated permissions; `tin` for both robots |
+| `NITRITE_AUTH__TIMEOUT_SECONDS` | Token request timeout                              |
+
+Map the seed's `LOGTO_TIN_CLIENT_*` values to tin and `LOGTO_HELIUM_CLIENT_*` to helium.
+
+## Known gap
+
+The tin withdrawer lists withdrawals without a user filter, but zinc's withdrawal search guard requires `admin`. A `tin`-only token therefore gets 403, as before. The worker is not deployed in the reference setup. Enabling it needs a separate authorization decision; this module does not widen robot privileges.

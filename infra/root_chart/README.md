@@ -41,7 +41,7 @@ Root Chart to a single Service
 | api.ingress.tls[0].issuerRef | string | `"sample"` |  |
 | api.ingress.tls[0].secretName | string | `"sample"` |  |
 | api.livenessProbe.failureThreshold | int | `3` |  |
-| api.livenessProbe.httpGet.path | string | `"/"` |  |
+| api.livenessProbe.httpGet.path | string | `"/health/live"` |  |
 | api.livenessProbe.httpGet.port | string | `"http"` |  |
 | api.livenessProbe.initialDelaySeconds | int | `5` |  |
 | api.livenessProbe.periodSeconds | int | `5` |  |
@@ -52,7 +52,7 @@ Root Chart to a single Service
 | api.podAnnotations | object | `{}` |  |
 | api.podSecurityContext | object | `{}` |  |
 | api.readinessProbe.failureThreshold | int | `3` |  |
-| api.readinessProbe.httpGet.path | string | `"/"` |  |
+| api.readinessProbe.httpGet.path | string | `"/health/ready"` |  |
 | api.readinessProbe.httpGet.port | string | `"http"` |  |
 | api.readinessProbe.initialDelaySeconds | int | `5` |  |
 | api.readinessProbe.periodSeconds | int | `5` |  |

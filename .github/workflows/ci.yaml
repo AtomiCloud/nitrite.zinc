@@ -1,14 +1,26 @@
+# DORMANT: GitHub Actions is disabled for this repository by owner decision.
+# Do not enable it. Run the same gates locally:
+#   nix develop .#ci -c ./scripts/ci/pre-commit.sh
+#   nix develop .#ci -c ./scripts/ci/test-unit.sh
+#   CI_DOCKER_DRY_RUN=true ./scripts/ci/ci-docker.sh   (prints the tag plan; no login, build or push)
+#
+# Flow: lint + test verify every push. Semantic release runs on main after they pass.
+# Docker images build after verification (latest only on main). The Helm chart is published only for a version tag (v*.*.*).
 name: CI-CD
 
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 env:
   # Docker
   DOCKER_DOMAIN: ghcr.io
   DOCKER_USER: ${{ github.actor }}
   DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-  DOCKER_LATEST_BRANCH: develop
+  DOCKER_LATEST_BRANCH: main
 
   DOCKER_CACHE_KEY_ID: ${{ secrets.R2_KEY_ID }}
   DOCKER_CACHE_KEY_SECRET: ${{ secrets.R2_KEY_SECRET }}
@@ -22,23 +34,69 @@ env:
   HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  #  precommit:
-  #    name: Pre-commit Check
-  #    runs-on:
-  #      - nscloud-ubuntu-22.04-amd64-4x8-with-cache
-  #      - nscloud-cache-size-50gb
-  #      - nscloud-cache-tag-nitrite-zinc-nix-store-cache
-  #      - nscloud-git-mirror-1gb
-  #    steps:
-  #      # Setup
-  #      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-  #      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
-  #
-  #      # Action
-  #      - name: Run pre-commit
-  #        run: nix develop .#ci -c ./scripts/ci/pre-commit.sh
+  # ---- Verify: runs on every push, never publishes ----
+  precommit:
+    name: Pre-commit Check
+    runs-on: ubuntu-22.04
+    steps:
+      # Setup
+      - uses: AtomiCloud/actions.setup-nix@v2.6.0
+        with:
+          namespacelabs: 'false'
+      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
+        with:
+          namespacelabs: 'false'
+
+      # Action
+      - name: Run pre-commit
+        run: nix develop .#ci -c ./scripts/ci/pre-commit.sh
+
+  test:
+    name: Unit Test
+    runs-on: ubuntu-22.04
+    steps:
+      # Setup
+      - uses: AtomiCloud/actions.setup-nix@v2.6.0
+        with:
+          namespacelabs: 'false'
+      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
+        with:
+          namespacelabs: 'false'
+
+      # Action
+      - name: Run unit tests
+        run: nix develop .#ci -c ./scripts/ci/test-unit.sh
+
+  # ---- Release: main only, after verification ----
+  release:
+    name: Semantic Release
+    needs:
+      - precommit
+      - test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    steps:
+      # Setup
+      - uses: AtomiCloud/actions.setup-nix@v2.6.0
+        with:
+          namespacelabs: 'false'
+      - uses: AtomiCloud/actions.cache-npm@v1.0.1
+        with:
+          namespacelabs: 'false'
+
+      # Action
+      - uses: rlespinasse/github-slug-action@v3.x
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nix develop .#releaser -c scripts/ci/release.sh
+
+  # ---- Docker images: every push after verification; `latest` only for main (DOCKER_LATEST_BRANCH) ----
   build:
     name: Build Docker
+    needs:
+      - precommit
+      - test
     permissions:
       contents: read
       id-token: write
@@ -94,9 +152,11 @@ jobs:
 
           LATEST_BRANCH: ${{ env.DOCKER_LATEST_BRANCH}}
 
+  # ---- Helm chart: version tag only, after verification and images ----
   publish:
     name: Publish Helm
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
       # Setup
@@ -117,36 +177,7 @@ jobs:
           DOCKER_PASSWORD: ${{ env.HELM_PASSWORD }}
           DOCKER_USER: ${{ env.HELM_USER }}
 
-        run: nix develop .#ci -c scripts/ci/publish.sh
+          # tag v1.2.3 -> chart version 1.2.3
+          RELEASE_TAG: ${{ github.ref_name }}
 
-  release:
-    name: Semantic Release
-    needs:
-      - build
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-      - uses: AtomiCloud/actions.cache-npm@v1.0.1
-        with:
-          namespacelabs: 'false'
-
-      # Action
-      - uses: rlespinasse/github-slug-action@v3.x
-      - name: Release
-        env:
-          GITHUB_REPO_REF: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_BRANCH: ${{ env.GITHUB_REF_SLUG_URL }}
-
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-          DOMAIN: ${{ env.HELM_DOMAIN }}
-
-          DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          DOCKER_USER: ${{ env.HELM_USER }}
-
-        run: nix develop .#releaser -c scripts/ci/release.sh
+        run: nix develop .#ci -c scripts/ci/publish.sh "${RELEASE_TAG#v}"

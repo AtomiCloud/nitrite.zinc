@@ -61,13 +61,13 @@ api:
     annotations:
       cert-manager.io/cluster-issuer: 'entei-zinc-letsencrypt-issuer'
     hosts:
-      - host: api.zinc.nitrite.pichu.cluster.atomi.cloud
+      - host: api.zinc.nitrite.pichu.cluster.durian.cloud
         paths:
           - path: /
             pathType: ImplementationSpecific
     tls:
       - hosts:
-          - api.zinc.nitrite.pichu.cluster.atomi.cloud
+          - api.zinc.nitrite.pichu.cluster.durian.cloud
         secretName: api-zinc-nitrite-pichu-tls
 
 migration:

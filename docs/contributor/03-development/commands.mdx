@@ -1,0 +1,18 @@
+---
+title: 'Commands'
+description: 'Build, test, lint and chart commands used when developing zinc'
+---
+
+Run commands from the repo root inside the dev shell (`direnv exec . <cmd>`).
+
+| Goal              | Command                                                                      |
+| ----------------- | ---------------------------------------------------------------------------- |
+| Build             | `dotnet build`                                                               |
+| Unit tests        | `dotnet test UnitTest` (or `scripts/ci/test-unit.sh`)                        |
+| Lint              | `scripts/ci/pre-commit.sh`, or `treefmt` and `shellcheck` directly           |
+| Render a chart    | `helm template t infra/api_chart -f <values>`                                |
+| Lint charts       | `helm lint infra/api_chart infra/migration_chart`                            |
+| Chart READMEs     | `helm-docs`                                                                  |
+| Docker tag plan   | `CI_DOCKER_DRY_RUN=true scripts/ci/ci-docker.sh`                             |
+| Latest chart deps | `scripts/helm-latest.sh`                                                     |
+| Local Logto       | `scripts/local/logto-up.sh [--zinc]`, `scripts/local/logto-down.sh [--wipe]` |
