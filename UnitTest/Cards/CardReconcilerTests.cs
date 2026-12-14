@@ -51,7 +51,7 @@ public class CardReconcilerTests
   }
 
   [Fact]
-  public async Task AFailedCancelLeavesTheChargeUnknownAndLive()
+  public async Task AFailedCancelLeavesTheChargeClaimedAndLive()
   {
     var (h, r, _) = WithCharge(CardChargeState.Unknown);
     h.Gateway.Intents["int_1"] = Intent(GatewayIntentState.RequiresCapture);
@@ -60,7 +60,9 @@ public class CardReconcilerTests
     var rep = await r.Run(Later);
 
     rep.Voided.Should().Be(0);
-    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+    // the cancel was claimed (Voiding, still live: the booking waits) and the worker finishes it
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Voiding);
+    CardChargeStates.Live.Should().Contain(CardChargeState.Voiding);
   }
 
   [Fact]

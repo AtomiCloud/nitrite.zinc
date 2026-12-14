@@ -31,6 +31,13 @@ public interface IBookingService
 
   Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly time);
 
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  ) => this.Reserve(direction, date, time);
+
   Task<Result<BookingPrincipal?>> Buying(Guid id);
 
   Task<Result<BookingPrincipal?>> Recovering(Guid id);

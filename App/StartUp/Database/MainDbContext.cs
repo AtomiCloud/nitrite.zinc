@@ -324,11 +324,11 @@ public class MainDbContext(
     var cardCharge = modelBuilder.Entity<CardChargeData>();
     cardCharge.HasIndex(x => x.IntentId).IsUnique();
     cardCharge.HasIndex(x => new { x.UserId, x.DeclineEmailSentAt });
-    // at most ONE live charge per booking (Authorizing, Unknown, Authorized, Capturing, Captured)
+    // at most ONE live charge per booking (Authorizing, Unknown, Authorized, Capturing, Captured, Voiding)
     cardCharge
       .HasIndex(x => x.BookingId)
       .IsUnique()
-      .HasFilter("\"State\" IN (0, 1, 3, 5, 6)")
+      .HasFilter("\"State\" IN (0, 1, 3, 5, 6, 9)")
       .HasDatabaseName("IX_CardCharges_BookingId_Live");
     cardCharge
       .HasOne(x => x.Booking)

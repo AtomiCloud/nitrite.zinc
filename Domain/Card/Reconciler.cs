@@ -74,6 +74,9 @@ public class CardChargeReconciler(
     return new Report(voided, left);
   }
 
+  // webhook / admin entry: settle one charge against the gateway through the same guarded path
+  public Task<bool> ReconcileOne(UnresolvedCharge u) => this.One(u);
+
   // true = the charge reached a final state
   private async Task<bool> One(UnresolvedCharge u)
   {
@@ -134,10 +137,16 @@ public class CardChargeReconciler(
   {
     if (intentId == null)
       return false;
-    // Void only returns true when the gateway CONFIRMS the intent is cancelled
+    // claim THIS charge for voiding first (atomic, under the user lock): a capture that took the
+    // authorisation first wins, and a booking that is buying / bought / recovering keeps its hold
+    var claimed = await charges.ClaimVoid(c.Id, from, intentId, bookingMustBeIdle: from == CardChargeState.Authorized);
+    if (claimed.IsFailure() || !claimed.SuccessOrDefault())
+      return false;
+    // MarkVoided only after the gateway CONFIRMS the intent is cancelled; otherwise it stays Voiding for the worker
     if (!await gateway.Void(c.Id, intentId))
       return false;
-    return await Close(c, from, intentId);
+    var t = await charges.MarkVoided(c.Id);
+    return t.IsSuccess() && t.SuccessOrDefault();
   }
 
   private async Task<bool> Close(CardCharge c, CardChargeState from, string? intentId)

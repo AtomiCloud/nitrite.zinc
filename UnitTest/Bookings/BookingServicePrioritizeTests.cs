@@ -214,11 +214,34 @@ public class BookingServicePrioritizeTests
       return Task.CompletedTask;
     }
 
-    public Task ReleaseHold(Guid bookingId)
+    public bool HasVoidable = true;
+
+    public Task<Result<Domain.Card.CardCharge?>> BeginVoid(Guid bookingId)
     {
-      this.Calls.Add("release");
+      this.Calls.Add("beginvoid");
+      Domain.Card.CardCharge? c = this.HasVoidable
+        ? new Domain.Card.CardCharge
+        {
+          Id = Guid.NewGuid(), BookingId = bookingId, SavedCardId = Guid.NewGuid(), UserId = "user-1", Amount = 1m,
+          State = Domain.Card.CardChargeState.Voiding, IntentId = "int_1", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+        }
+        : null;
+      return Task.FromResult(c.ToResult());
+    }
+
+    public Task Void(Domain.Card.CardCharge claimed)
+    {
+      this.Calls.Add("void");
       return Task.CompletedTask;
     }
+
+    public Task<int> RetryVoids(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+
+    public Task<int> RetryReleases(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+
+    public Task<Result<bool>> AdminResolve(Guid chargeId) => Task.FromResult(true.ToResult());
+
+    public Task OnChargeEvent(string requestId) => Task.CompletedTask;
 
     public Task<int> RetryCaptures(DateTime olderThan, int limit = 50) => Task.FromResult(0);
 
@@ -296,7 +319,7 @@ public class BookingServicePrioritizeTests
     };
 
     failure.Should().BeNull();
-    st.Calls.Should().Equal("release");
+    st.Calls.Should().Equal("beginvoid", "void");
     wallet.BookEndCalls.Should().Be(0);
     wallet.DepositCalls.Should().Be(0);
     txn.Records.Should().BeEmpty();

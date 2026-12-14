@@ -454,13 +454,15 @@ public class BookingController(
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpGet("reserve/{Direction}/{Date}/{Time}")]
   public async Task<ActionResult<BookingPrincipalRes>> Reserve(
-    [FromRoute] ReserveBookingQuery query
+    [FromRoute] ReserveBookingQuery query,
+    // bookings already offered for this seat (declined / not sent): repeat ?exclude=<id> up to 20 times
+    [FromQuery] Guid[]? exclude = null
   )
   {
     var book = await reserveBookingQueryValidator
       .ValidateAsyncResult(query, "Invalid ReserveBookingQuery")
       .ThenAwait(q =>
-        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime())
+        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime(), (exclude ?? []).Take(20).ToArray())
       )
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));

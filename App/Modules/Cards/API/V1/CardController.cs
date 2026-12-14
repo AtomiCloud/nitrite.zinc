@@ -65,6 +65,14 @@ public class CardController(
     return this.ReturnResult(r);
   }
 
+  // admin: write off a CaptureFailed charge once its gateway hold is released (lets the account be erased)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("charges/{id:guid}/resolve")]
+  public async Task<ActionResult<bool>> ResolveCharge(Guid id)
+  {
+    var r = await this.Enabled().ThenAwait(_ => settlement.AdminResolve(id));
+    return this.ReturnResult(r);
+  }
+
   // the current card, or 404
   [Authorize, HttpGet]
   public async Task<ActionResult<CardRes>> Get()

@@ -191,6 +191,24 @@ public class CardBuyingEndToEndTests
   }
 
   [Fact]
+  public async Task ReserveSkipsBookingsAlreadyOfferedForThisSeat()
+  {
+    if (Off)
+      return;
+    var a = await NewWorld();
+    await SaveCard(a, "4242");
+    var date = Slot();
+    var first = await NewBooking(a, date, DateTime.UtcNow.AddMinutes(-10));
+    var second = await NewBooking(a, date, DateTime.UtcNow.AddMinutes(-9));
+    await using var db = NewDb();
+    var repo = new BookingRepository(db, NullLogger<BookingRepository>.Instance, new NoCdc());
+
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first])).SuccessOrDefault()!.Id.Should().Be(second);
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first, second])).SuccessOrDefault().Should().BeNull();
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [])).SuccessOrDefault()!.Id.Should().Be(first);
+  }
+
+  [Fact]
   public async Task ApprovedCardAuthorisesAndTheBookingBecomesBuying()
   {
     if (Off)

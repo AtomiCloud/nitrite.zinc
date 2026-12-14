@@ -17,7 +17,8 @@ public class AirwallexWebhookService(
   ICardService cardService,
   AirwallexEventAdapter adapter,
   AirwallexHmacCalculator airwallexHmacCalculator,
-  ILogger<AirwallexWebhookService> logger
+  ILogger<AirwallexWebhookService> logger,
+  Domain.Card.ICardSettlement? cardSettlement = null
 )
 {
   // Entry point for the HTTP endpoint: the signature is checked against the
@@ -102,9 +103,10 @@ public class AirwallexWebhookService(
       // same code as POST Card/setup/{id}/complete (first to arrive wins)
       case WebhookRoute.CardConsent:
         return cardService.HandleConsentEvent(evt.Data?.Object?.Id ?? string.Empty);
-      // card charge / refund handlers land with the card booking work packages;
-      // until then acknowledge so Airwallex never retries what we cannot yet act on
+      // payment_intent.* for an "ssa_" request id: read the provider's truth and settle through the same
+      // guarded transitions as the worker (Capturing / Voiding / Authorized / Unknown)
       case WebhookRoute.CardCharge:
+        return this.ProcessCardCharge(evt);
       case WebhookRoute.CardRefund:
       default:
         logger.LogInformation(
@@ -116,6 +118,13 @@ public class AirwallexWebhookService(
         );
         return Task.FromResult(new Unit().ToResult());
     }
+  }
+
+  private async Task<Result<Unit>> ProcessCardCharge(AirwallexEvent evt)
+  {
+    if (cardSettlement != null)
+      await cardSettlement.OnChargeEvent(evt.Data?.Object?.RequestId ?? string.Empty);
+    return new Unit();
   }
 
   // Constant-time compare of the hex digests; empty never matches.

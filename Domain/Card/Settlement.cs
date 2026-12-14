@@ -4,18 +4,22 @@ using Microsoft.Extensions.Logging;
 namespace Domain.Card;
 
 // CARD-V1 section 2.5: what happens to the money once a seat is secured (capture) or the
-// attempt ends without a ticket (void). The BOOKING transaction only flips the charge state
-// (so "ticket delivered" and "capture owed" commit together); the gateway calls happen AFTER
-// the commit, and the worker finishes whatever a crash or an outage left open.
+// attempt ends without a ticket (void).
+//
+// Capture and void are MUTUALLY EXCLUSIVE durable claims on one exact charge id: Authorized ->
+// Capturing (Complete) or Authorized -> Voiding (every exit without a ticket). The claim is a guarded
+// write under the per-user lock, made in the booking transaction (so it commits or rolls back with
+// the booking change) BEFORE any gateway call. Whatever a crash or an outage leaves claimed is
+// finished by the worker with the same idempotent request ids (ssk_ / ssv_).
 public enum CaptureKind
 {
   // the gateway says the money is captured
   Captured,
 
-  // timeout / 5xx / unclear: the gateway may have captured; the worker retries the SAME request id
+  // unclear (timeout / 5xx / auth / validation / provider state not readable): retried with the SAME request id
   Unknown,
 
-  // the gateway definitively refused the capture
+  // provider state was read and the capture can not happen (card refused it, or the intent is cancelled / expired)
   Refused,
 }
 
@@ -24,108 +28,120 @@ public record CaptureOutcome
   public required CaptureKind Kind { get; init; }
   public decimal Amount { get; init; }
   public string? Code { get; init; }
+
+  // Refused only: the authorisation is still open at the gateway and has to be released
+  public bool HoldOpen { get; init; }
 }
 
 public interface ICardSettlement
 {
-  // INSIDE the booking transaction (Complete): the booking's Authorized charge becomes Capturing,
-  // under the per-user lock. null = there is no authorised charge to capture (the ticket is still delivered).
+  // INSIDE the booking transaction (Complete): the booking's Authorized charge becomes Capturing.
+  // null = there is no authorised charge to capture (the ticket is still delivered).
   Task<Result<CardCharge?>> BeginCapture(Guid bookingId);
 
-  // AFTER the commit; never throws. Captured / CaptureFailed, or left Capturing for the worker.
-  Task Capture(CardCharge charge);
+  // INSIDE the booking transaction of every exit without a ticket: the booking's Authorized charge becomes
+  // Voiding. null = nothing authorised.
+  Task<Result<CardCharge?>> BeginVoid(Guid bookingId);
 
-  // AFTER the commit of a transition that ends a card booking's attempt WITHOUT a ticket (revert,
-  // cancel, duplicate, refund, expiry): cancels the open authorisation. Never throws; whatever
-  // cannot be confirmed now is finished by the reconciler.
-  Task ReleaseHold(Guid bookingId);
+  // AFTER the commit; never throw. Captured / CaptureFailed, or left Capturing for the worker.
+  Task Capture(CardCharge claimed);
+
+  // AFTER the commit: cancel the claimed authorisation; Voided only when the gateway confirms.
+  Task Void(CardCharge claimed);
+
+  // the worker: retry claimed operations older than `olderThan`; each returns how many ended
+  Task<int> RetryCaptures(DateTime olderThan, int limit = 50);
+
+  Task<int> RetryVoids(DateTime olderThan, int limit = 50);
+
+  // holds still open behind a refused capture
+  Task<int> RetryReleases(DateTime olderThan, int limit = 50);
 
   // admin: release one unresolved hold by hand. false = refused (not an open hold, or its booking is
-  // still buying / bought) or the gateway could not confirm the cancel.
+  // still buying / bought / recovering) or the gateway could not confirm the cancel.
   Task<Result<bool>> AdminVoid(Guid chargeId);
 
-  // the worker: retries Capturing charges older than `olderThan`; returns how many ended
-  Task<int> RetryCaptures(DateTime olderThan, int limit = 50);
+  // admin: write off a CaptureFailed charge once its hold is released
+  Task<Result<bool>> AdminResolve(Guid chargeId);
+
+  // a payment_intent.* webhook for an "ssa_" request id: read the provider's truth and settle through
+  // the same guarded transitions as the worker. Never throws.
+  Task OnChargeEvent(string requestId);
 }
 
 public class CardSettlement(
   ICardChargeRepository charges,
-  Domain.Booking.IBookingRepository bookings,
   ICardPaymentGateway gateway,
+  CardChargeReconciler reconciler,
   ILogger<CardSettlement> logger
 ) : ICardSettlement
 {
-  // how long a Capturing charge may stay unresolved before we shout (the worker keeps retrying)
+  // how long a claimed operation may stay unresolved before we shout (the worker keeps retrying)
   public static readonly TimeSpan AlertAfter = TimeSpan.FromMinutes(10);
 
   public Task<Result<CardCharge?>> BeginCapture(Guid bookingId) => charges.StartCapture(bookingId);
 
-  public async Task Capture(CardCharge charge)
+  public Task<Result<CardCharge?>> BeginVoid(Guid bookingId) => charges.StartVoid(bookingId);
+
+  public async Task Capture(CardCharge claimed)
   {
     try
     {
-      var o = await gateway.Capture(charge);
+      var o = await gateway.Capture(claimed);
       switch (o.Kind)
       {
         case CaptureKind.Captured:
-          await charges.MarkCaptured(charge.Id, o.Amount);
+          await charges.MarkCaptured(claimed.Id, o.Amount);
           break;
         case CaptureKind.Refused:
-          // the ticket is already delivered: the admin chases payment from the CaptureFailed list (D4)
-          await charges.MarkCaptureFailed(charge.Id, o.Code);
-          logger.LogError("Capture of charge {ChargeId} (booking {BookingId}) was refused: {Code}", charge.Id, charge.BookingId, o.Code);
+          // the ticket is already delivered: the admin chases payment from the CaptureFailed list (D4);
+          // an authorisation that is still open is released on its own track
+          await charges.MarkCaptureFailed(claimed.Id, o.Code, o.HoldOpen);
+          logger.LogError("Capture of charge {ChargeId} (booking {BookingId}) was refused: {Code}", claimed.Id, claimed.BookingId, o.Code);
+          if (o.HoldOpen)
+            await this.Release(claimed);
           break;
         default:
-          logger.LogWarning("Capture of charge {ChargeId} is unclear; the worker retries", charge.Id);
-          await charges.Backoff(charge.Id);
+          logger.LogWarning("Capture of charge {ChargeId} is unclear; the worker retries", claimed.Id);
+          await charges.Backoff(claimed.Id);
           break;
       }
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Capture of charge {ChargeId} failed unexpectedly; the worker retries", charge.Id);
+      logger.LogError("Capture of charge {ChargeId} failed unexpectedly ({Type}); the worker retries", claimed.Id, e.GetType().Name);
     }
   }
 
-  public async Task ReleaseHold(Guid bookingId)
+  public async Task Void(CardCharge claimed)
   {
     try
     {
-      var live = await charges.GetLiveForBooking(bookingId);
-      if (live.IsFailure() || live.SuccessOrDefault() is not { State: CardChargeState.Authorized } c)
-        return;
-      if (c.IntentId == null)
+      if (claimed.IntentId == null || claimed.State != CardChargeState.Voiding)
         return;
       // true only when the gateway CONFIRMS the intent is cancelled
-      if (await gateway.Void(c.Id, c.IntentId))
-        await charges.Transition(c.Id, CardChargeState.Authorized, CardChargeState.Voided, c.IntentId);
+      if (await gateway.Void(claimed.Id, claimed.IntentId))
+        await charges.MarkVoided(claimed.Id);
       else
-        logger.LogWarning("Could not confirm the void of charge {ChargeId}; the reconciler finishes it", c.Id);
+      {
+        logger.LogWarning("Could not confirm the void of charge {ChargeId}; the worker retries", claimed.Id);
+        await charges.Backoff(claimed.Id);
+      }
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Releasing the card hold of booking {BookingId} failed; the reconciler finishes it", bookingId);
+      logger.LogError("Voiding charge {ChargeId} failed unexpectedly ({Type}); the worker retries", claimed.Id, e.GetType().Name);
     }
   }
 
-  public async Task<Result<bool>> AdminVoid(Guid chargeId)
+  private async Task Release(CardCharge c)
   {
-    var got = await charges.Get(chargeId);
-    if (got.IsFailure())
-      return got.FailureOrDefault()!;
-    if (got.SuccessOrDefault() is not { IntentId: not null } c || c.State is not (CardChargeState.Authorized or CardChargeState.Unknown))
-      return false;
-    var b = await bookings.Get(null, c.BookingId);
-    if (b.IsFailure())
-      return b.FailureOrDefault()!;
-    // a hold that belongs to a booking that is buying / bought is the capture path's, never an admin's
-    if (b.SuccessOrDefault()?.Principal.Status.Status is Domain.Booking.BookStatus.Buying or Domain.Booking.BookStatus.Completed or Domain.Booking.BookStatus.Recovering)
-      return false;
-    if (!await gateway.Void(c.Id, c.IntentId))
-      return false;
-    var t = await charges.Transition(c.Id, c.State, CardChargeState.Voided, c.IntentId);
-    logger.LogWarning("Admin released card charge {ChargeId}", c.Id);
-    return t.IsSuccess() && t.SuccessOrDefault();
+    if (c.IntentId == null)
+      return;
+    if (await gateway.Void(c.Id, c.IntentId))
+      await charges.MarkReleased(c.Id);
+    else
+      await charges.Backoff(c.Id);
   }
 
   public async Task<int> RetryCaptures(DateTime olderThan, int limit = 50)
@@ -147,5 +163,112 @@ public class CardSettlement(
         ended++;
     }
     return ended;
+  }
+
+  public async Task<int> RetryVoids(DateTime olderThan, int limit = 50)
+  {
+    var list = await charges.ListVoiding(olderThan, limit);
+    if (list.IsFailure())
+    {
+      logger.LogError(list.FailureOrDefault(), "Could not list voiding charges");
+      return 0;
+    }
+    var ended = 0;
+    foreach (var c in list.SuccessOrDefault()!)
+    {
+      if (DateTime.UtcNow - c.UpdatedAt > AlertAfter)
+        logger.LogError("Charge {ChargeId} (booking {BookingId}) has been Voiding for over {Minutes} minutes", c.Id, c.BookingId, AlertAfter.TotalMinutes);
+      await this.Void(c);
+      var again = await charges.Get(c.Id);
+      if (again.IsSuccess() && again.SuccessOrDefault() is { State: not CardChargeState.Voiding })
+        ended++;
+    }
+    return ended;
+  }
+
+  public async Task<int> RetryReleases(DateTime olderThan, int limit = 50)
+  {
+    var list = await charges.ListReleasePending(olderThan, limit);
+    if (list.IsFailure())
+    {
+      logger.LogError(list.FailureOrDefault(), "Could not list holds to release");
+      return 0;
+    }
+    var ended = 0;
+    foreach (var c in list.SuccessOrDefault()!)
+    {
+      try
+      {
+        await this.Release(c);
+        var again = await charges.Get(c.Id);
+        if (again.IsSuccess() && again.SuccessOrDefault() is { ReleasePending: false })
+          ended++;
+      }
+      catch (Exception e)
+      {
+        logger.LogError("Releasing the hold of charge {ChargeId} failed ({Type})", c.Id, e.GetType().Name);
+      }
+    }
+    return ended;
+  }
+
+  public async Task<Result<bool>> AdminVoid(Guid chargeId)
+  {
+    var got = await charges.Get(chargeId);
+    if (got.IsFailure())
+      return got.FailureOrDefault()!;
+    if (got.SuccessOrDefault() is not { IntentId: not null } c || c.State is not (CardChargeState.Authorized or CardChargeState.Unknown))
+      return false;
+    // claimed atomically for THIS charge id under the user lock: a capture that took it first wins, and
+    // a hold that belongs to a buying / bought booking is never an admin's
+    var claimed = await charges.ClaimVoid(c.Id, c.State, c.IntentId, bookingMustBeIdle: c.State == CardChargeState.Authorized);
+    if (claimed.IsFailure() || !claimed.SuccessOrDefault())
+      return claimed;
+    logger.LogWarning("Admin released card charge {ChargeId}", c.Id);
+    var after = await charges.Get(chargeId);
+    if (after.IsSuccess() && after.SuccessOrDefault() is { } v)
+      await this.Void(v);
+    var final = await charges.Get(chargeId);
+    return final.IsSuccess() && final.SuccessOrDefault() is { State: CardChargeState.Voided };
+  }
+
+  public Task<Result<bool>> AdminResolve(Guid chargeId) => charges.Resolve(chargeId);
+
+  public async Task OnChargeEvent(string requestId)
+  {
+    try
+    {
+      if (!requestId.StartsWith("ssa_", StringComparison.Ordinal) || !Guid.TryParseExact(requestId[4..], "N", out var id))
+        return;
+      var got = await charges.GetWithBookingStatus(id);
+      if (got.IsFailure() || got.SuccessOrDefault() is not { } u)
+        return;
+      var c = u.Charge;
+      switch (c.State)
+      {
+        case CardChargeState.Capturing:
+        case CardChargeState.Voiding:
+          if (c.IntentId == null)
+            return;
+          var seen = await gateway.Inspect(c.IntentId);
+          if (seen.IsFailure() || seen.SuccessOrDefault() is not { } i)
+            return;
+          if (c.State == CardChargeState.Capturing && i.State == GatewayIntentState.Succeeded && i.CapturedAmount == c.Amount)
+            await charges.MarkCaptured(c.Id, i.CapturedAmount);
+          else if (c.State == CardChargeState.Capturing && i.State == GatewayIntentState.Cancelled)
+            await charges.MarkCaptureFailed(c.Id, "intent_cancelled", false);
+          else if (c.State == CardChargeState.Voiding && i.State == GatewayIntentState.Cancelled)
+            await charges.MarkVoided(c.Id);
+          break;
+        case CardChargeState.Authorized:
+        case CardChargeState.Unknown:
+          await reconciler.ReconcileOne(u);
+          break;
+      }
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Reconciling a charge event failed ({Type})", e.GetType().Name);
+    }
   }
 }

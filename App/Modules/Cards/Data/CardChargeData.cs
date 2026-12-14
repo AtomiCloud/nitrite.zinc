@@ -6,7 +6,7 @@ namespace App.Modules.Cards.Data;
 
 // CARD-V1 section 2.5: one row per authorisation attempt. State: 0 Authorizing,
 // 1 Authorized, 2 Declined, 3 Unknown, 4 Voided, 5 Capturing, 6 Captured,
-// 7 CaptureFailed, 8 Refunded. A unique partial index keeps at most ONE live
+// 7 CaptureFailed, 8 Refunded, 9 Voiding. A unique partial index keeps at most ONE live
 // (0, 1, 3, 5, 6) row per booking, so a booking can never be authorised twice.
 public class CardChargeData
 {
@@ -49,6 +49,9 @@ public class CardChargeData
   public DateTime? NextAttemptAt { get; set; }
 
   public int ReconcileAttempts { get; set; }
+
+  // CaptureFailed only: the gateway hold is still open and must be released
+  public bool ReleasePending { get; set; }
 
   public DateTime CreatedAt { get; set; }
 

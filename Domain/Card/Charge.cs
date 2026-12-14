@@ -15,6 +15,9 @@ public enum CardChargeState : byte
   Captured = 6,
   CaptureFailed = 7,
   Refunded = 8,
+
+  // claimed for cancelling at the gateway (exclusive with Capturing); the worker retries until confirmed
+  Voiding = 9,
 }
 
 public record CardCharge
@@ -32,6 +35,9 @@ public record CardCharge
   public string? DeclineMessage { get; init; }
   public decimal CapturedAmount { get; init; }
   public DateTime? DeclineEmailSentAt { get; init; }
+
+  // CaptureFailed only: the gateway hold is still open and its release is tracked / retried
+  public bool ReleasePending { get; init; }
   public required DateTime CreatedAt { get; init; }
   public required DateTime UpdatedAt { get; init; }
 
@@ -47,6 +53,7 @@ public static class CardChargeStates
     CardChargeState.Authorizing,
     CardChargeState.Unknown,
     CardChargeState.Authorized,
+    CardChargeState.Voiding,
   ];
 
   // at most one row per booking in these states (unique partial index)
@@ -57,6 +64,7 @@ public static class CardChargeStates
     CardChargeState.Authorized,
     CardChargeState.Capturing,
     CardChargeState.Captured,
+    CardChargeState.Voiding,
   ];
 }
 
@@ -110,8 +118,33 @@ public interface ICardChargeRepository
   // guarded: Capturing -> Captured with the amount the gateway captured
   Task<Result<bool>> MarkCaptured(Guid id, decimal amount);
 
-  // guarded: Capturing -> CaptureFailed (the ticket was delivered; an admin chases payment)
-  Task<Result<bool>> MarkCaptureFailed(Guid id, string? code);
+  // guarded: Capturing -> CaptureFailed (the ticket was delivered; an admin chases payment). releasePending:
+  // the gateway hold is still open, so its release is tracked and retried on its own.
+  Task<Result<bool>> MarkCaptureFailed(Guid id, string? code, bool releasePending);
+
+  // INSIDE the caller's transaction, under the per-user lock: the booking's Authorized charge becomes
+  // Voiding (claimed for cancelling; exclusive with Capturing). null = nothing authorised to void.
+  Task<Result<CardCharge?>> StartVoid(Guid bookingId);
+
+  // its own short transaction, under the per-user lock, for THIS charge id: from -> Voiding. With
+  // bookingMustBeIdle the booking must not be Buying / Completed / Recovering (it is the capture path's).
+  Task<Result<bool>> ClaimVoid(Guid chargeId, CardChargeState from, string? intentId, bool bookingMustBeIdle);
+
+  // guarded: Voiding -> Voided (only after the gateway CONFIRMED the cancel)
+  Task<Result<bool>> MarkVoided(Guid id);
+
+  Task<Result<IReadOnlyList<CardCharge>>> ListVoiding(DateTime olderThan, int limit);
+
+  // CaptureFailed charges whose gateway hold still has to be released
+  Task<Result<IReadOnlyList<CardCharge>>> ListReleasePending(DateTime olderThan, int limit);
+
+  Task<Result<bool>> MarkReleased(Guid id);
+
+  // admin: write off a CaptureFailed charge whose hold is released (CaptureFailed -> Voided)
+  Task<Result<bool>> Resolve(Guid id);
+
+  // the charge with its booking's status, for webhook / reconcile decisions
+  Task<Result<UnresolvedCharge?>> GetWithBookingStatus(Guid id);
 
   // Capturing charges older than `olderThan` whose back-off is due
   Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit);
