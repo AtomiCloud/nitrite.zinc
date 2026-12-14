@@ -1233,6 +1233,55 @@ public class CardBookingPostgresTests
     found.Should().NotContain(goneId);
   }
 
+  [Fact]
+  public async Task ATicketObjectIsDeletedAfterItsReferenceIsRemovedWhateverItsJobHistory()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+    var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    await using var check = NewDb();
+    var a = "bookings/a-" + Guid.NewGuid().ToString("N") + ".pdf";
+    var b = "bookings/b-" + Guid.NewGuid().ToString("N") + ".pdf";
+    async Task Due(string key) =>
+      await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" = {0} AND \"DoneAt\" IS NULL", key);
+    async Task DrainAll()
+    {
+      for (var i = 0; i < 5; i++)
+        await jobs.Drain(100000);
+    }
+
+    // 1. uploaded (candidate), the booking write committed: the grace passes, the object is kept
+    await jobs.EnqueueOrphanCandidate(a, TimeSpan.FromMinutes(15));
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = a });
+    await Due(a);
+    await DrainAll();
+    storage.Removed.Should().NotContain(a);
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == a)).Should().Be(0, "a used candidate leaves no done row behind");
+
+    // 2. replaced by b (also a candidate first): a is reopened and deleted, b is kept
+    await jobs.EnqueueOrphanCandidate(b, TimeSpan.FromMinutes(15));
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = b });
+    await DrainAll();
+    storage.Removed.Should().Contain(a);
+    storage.Removed.Should().NotContain(b);
+    await Due(b);
+    await DrainAll();
+    storage.Removed.Should().NotContain(b, "still referenced");
+
+    // 3. a stale DONE job for b (e.g. from an earlier lifecycle) is reopened by the wipe
+    await db.Database.ExecuteSqlRawAsync("INSERT INTO \"TicketDeletionJobs\" (\"Id\",\"ObjectKey\",\"Attempts\",\"CreatedAt\",\"DoneAt\") VALUES ({0}, {1}, 0, NOW(), NOW())", Guid.NewGuid(), b);
+    await Bookings(db).WipePersonalData(f.UserId);
+    await jobs.Enqueue([b]);
+    await DrainAll();
+    storage.Removed.Should().Contain(b, "the wipe reopened the existing job");
+  }
+
   private sealed class FlakyStorage : IBookingStorage
   {
     public bool Down;

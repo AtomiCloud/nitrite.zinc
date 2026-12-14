@@ -499,10 +499,8 @@ public class BookingRepository(
           ).ToException();
         // replacing a PDF: the OLD object is queued for deletion in this same transaction
         var old = await db.Bookings.AsNoTracking().Where(x => x.Id == id).Select(x => x.Ticket).FirstOrDefaultAsync();
-        if (old != null && old != complete.Ticket && !await db.TicketDeletionJobs.AnyAsync(j => j.ObjectKey == old))
-          db.TicketDeletionJobs.Add(
-            new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = old, CreatedAt = DateTime.UtcNow }
-          );
+        if (old != null && old != complete.Ticket)
+          await TicketDeletionJobs.UpsertDue(db, old, DateTime.UtcNow);
       }
       var v1 = await db
         .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))

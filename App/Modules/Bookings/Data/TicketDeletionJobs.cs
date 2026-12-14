@@ -34,16 +34,30 @@ public class TicketDeletionJobs(
   ILogger<TicketDeletionJobs> logger
 ) : ITicketDeletionJobs
 {
+  // A job is keyed per OBJECT. The caller has just removed the reference to it (replacement / wipe), so
+  // an existing job - pending as a grace-period candidate, or already done - is REOPENED to be due now;
+  // otherwise the object would never be deleted. Part of the caller's SaveChanges.
+  public static async Task UpsertDue(MainDbContext db, string key, DateTime now)
+  {
+    var existing = await db.TicketDeletionJobs.FirstOrDefaultAsync(j => j.ObjectKey == key);
+    if (existing == null)
+    {
+      db.TicketDeletionJobs.Add(new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = key, CreatedAt = now });
+      return;
+    }
+    existing.DoneAt = null;
+    existing.NextAttemptAt = null;
+    existing.Attempts = 0;
+    existing.LastError = null;
+  }
+
   public async Task<Result<Unit>> Enqueue(string[] keys)
   {
     try
     {
       var now = clock.GetUtcNow().UtcDateTime;
       foreach (var key in keys.Distinct())
-        if (!await db.TicketDeletionJobs.AnyAsync(j => j.ObjectKey == key))
-          db.TicketDeletionJobs.Add(
-            new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = key, CreatedAt = now }
-          );
+        await UpsertDue(db, key, now);
       await db.SaveChangesAsync();
       return new Unit();
     }
@@ -102,10 +116,9 @@ public class TicketDeletionJobs(
         var key = j.ObjectKey;
         if (await db.Bookings.AsNoTracking().AnyAsync(b => b.Ticket == key))
         {
-          var skipped = clock.GetUtcNow().UtcDateTime;
-          await db
-            .TicketDeletionJobs.Where(x => x.Id == j.Id)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.DoneAt, skipped));
+          // the candidate was used: drop the row (NOT "done"), so the reference being removed later
+          // can create/reopen the job and the object is deleted then
+          await db.TicketDeletionJobs.Where(x => x.Id == j.Id).ExecuteDeleteAsync();
           continue;
         }
         var r = await storage.Remove(j.ObjectKey);
