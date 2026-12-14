@@ -107,6 +107,9 @@ maincache:
 streamcache:
   enable: true
   fullnameOverride: 'zinc-streamcache'
+
+streamcachepv:
+  fullnameOverride: 'zinc-streamcachepv'
   commonAnnotations:
     atomi.cloud/landscape: *landscape
   commonLabels:

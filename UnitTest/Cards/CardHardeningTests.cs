@@ -130,7 +130,7 @@ public class CardSetupHardeningTests
   public async Task TheWebhookRemembersTheConsentOnTheSetupBeforeActivating()
   {
     var h = new CardHarness();
-    var (setup, _) = h.ReadyToComplete("u1");
+    var (_, _) = h.ReadyToComplete("u1");
     await h.Service.HandleConsentEvent("cst_1");
     h.Repo.Ledger.Should().ContainKey("cst_1");
   }

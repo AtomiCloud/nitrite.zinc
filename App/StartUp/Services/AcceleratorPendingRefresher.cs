@@ -15,7 +15,7 @@ public sealed class AcceleratorPendingRefresher(AcceleratorCache cache, ILogger<
       {
         try
         {
-          await cache.RefreshShared();
+          await cache.RefreshShared(stoppingToken);
         }
         catch (Exception e)
         {

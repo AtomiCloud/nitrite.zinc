@@ -80,6 +80,10 @@ public sealed class AcceleratorCache : IAcceleratorCache
   private readonly ConcurrentDictionary<string, string> pending = new();
   private readonly IPendingStore? shared;
   private long epoch;
+  // true once a refresh has listed the durable repairs AND verified the active epoch:
+  // until then hits are refused (source reads proceed) because a repair another pod
+  // left behind cannot yet be accounted for
+  private volatile bool scanned;
   private DateTimeOffset epochAt = DateTimeOffset.MinValue;
 
   public AcceleratorCache(
@@ -91,6 +95,7 @@ public sealed class AcceleratorCache : IAcceleratorCache
   )
   {
     this.shared = shared;
+    this.scanned = shared is null; // nothing durable to account for
     this.store = store;
     this.breaker = breaker;
     this.time = clock ?? TimeProvider.System;
@@ -104,13 +109,13 @@ public sealed class AcceleratorCache : IAcceleratorCache
   // even resolving/connecting the client behind the store cannot stall a request.
   private static readonly TimeSpan SharedDeadline = TimeSpan.FromMilliseconds(250);
 
-  private async Task<bool> SharedCall(Func<IPendingStore, Task> op)
+  private async Task<bool> SharedCall(Func<IPendingStore, Task> op, CancellationToken ct = default)
   {
     if (this.shared is null)
       return false;
     try
     {
-      await Task.Run(() => op(this.shared)).WaitAsync(SharedDeadline);
+      await Task.Run(() => op(this.shared), ct).WaitAsync(SharedDeadline, ct);
       return true;
     }
     catch (Exception)
@@ -128,36 +133,80 @@ public sealed class AcceleratorCache : IAcceleratorCache
 
   // clears only the pending entry that existed when the operation BEGAN: an
   // invalidation recorded while this operation was awaiting stays pending
-  private async Task ClearObserved(string key, string? observed)
+  private async Task ClearObserved(string key, string? observed, CancellationToken ct = default)
   {
     if (observed is null)
       return;
     if (((ICollection<KeyValuePair<string, string>>)this.pending).Remove(new(key, observed)))
-      await this.SharedCall(s => s.RemoveIfToken(key, observed));
+      await this.SharedCall(s => s.RemoveIfToken(key, observed), ct);
+  }
+
+  // The ACTIVE epoch as the shared store knows it: null = unverifiable (failed, timed
+  // out or malformed read); an acknowledged missing epoch row is 0.
+  private async Task<long?> ReadEpoch()
+  {
+    var (ok, v) = await this.breaker.Try(() => this.store.Get(EpochKey), (string?)null);
+    if (!ok)
+      return null;
+    if (v is null)
+      return 0;
+    return long.TryParse(v, out var e) ? e : null;
+  }
+
+  private void AdoptEpoch(long e)
+  {
+    // epochs only move forward
+    long seen;
+    do
+    {
+      seen = Volatile.Read(ref this.epoch);
+      if (e <= seen)
+        return;
+    } while (Interlocked.CompareExchange(ref this.epoch, e, seen) != seen);
   }
 
   // Repair discovery, OFF the request path (driven by AcceleratorPendingRefresher):
-  // every call lists the shared home, adopts work another pod left behind, re-registers
-  // local work the home is missing, and replays what is pending.
-  public async Task RefreshShared()
+  // lists the shared home, adopts work another pod left behind, re-registers local work
+  // the home is missing, verifies the ACTIVE epoch, and only then replays. Hits stay
+  // disabled until the first complete scan. Stops dispatching the moment `ct` fires.
+  public async Task RefreshShared(CancellationToken ct = default)
   {
     if (this.shared is null)
+    {
+      this.scanned = true;
       return;
+    }
+    ct.ThrowIfCancellationRequested();
     IReadOnlyDictionary<string, string>? all = null;
     try
     {
-      all = await Task.Run(() => this.shared.List()).WaitAsync(SharedDeadline);
+      all = await Task.Run(() => this.shared.List(), ct).WaitAsync(SharedDeadline, ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
     }
     catch (Exception) { }
-    if (all is not null)
+    ct.ThrowIfCancellationRequested(); // a list that completed after stop began dispatches nothing
+    if (all is null)
+      return; // not scanned: keep refusing hits, retry next tick
+    foreach (var (key, token) in all)
+      this.pending.TryAdd(key, token);
+
+    // the replay must run against the epoch that is ACTIVE, not a stale local one
+    ct.ThrowIfCancellationRequested();
+    if (await this.ReadEpoch() is not { } active)
+      return; // epoch unverifiable: keep every durable token, not scanned yet
+    this.AdoptEpoch(active);
+    this.scanned = true; // every durable repair is now in `pending` and quarantines its key
+
+    foreach (var (key, token) in this.pending.ToArray())
     {
-      foreach (var (key, token) in all)
-        this.pending.TryAdd(key, token);
-      foreach (var (key, token) in this.pending.ToArray())
-        if (!all.ContainsKey(key))
-          await this.SharedCall(s => s.EnsurePresent(key, token));
+      ct.ThrowIfCancellationRequested();
+      if (!all.ContainsKey(key))
+        await this.SharedCall(s => s.EnsurePresent(key, token), ct);
     }
-    await this.ReplayPending();
+    await this.ReplayPending(ct);
   }
 
   private async Task<long> CurrentEpoch()
@@ -166,11 +215,11 @@ public sealed class AcceleratorCache : IAcceleratorCache
     if (now - this.epochAt < EpochPoll)
       return Volatile.Read(ref this.epoch);
     this.epochAt = now;
-    var (ok, v) = await this.breaker.Try(() => this.store.Get(EpochKey), (string?)null);
-    if (ok && long.TryParse(v, out var e))
-      Volatile.Write(ref this.epoch, Math.Max(e, Volatile.Read(ref this.epoch)));
-    if (ok)
+    if (await this.ReadEpoch() is { } e)
+    {
+      this.AdoptEpoch(e);
       await this.ReplayPending();
+    }
     return Volatile.Read(ref this.epoch);
   }
 
@@ -191,10 +240,11 @@ public sealed class AcceleratorCache : IAcceleratorCache
   }
 
   // replays invalidations the shared store missed; only once the cache answers again
-  private async Task ReplayPending()
+  private async Task ReplayPending(CancellationToken ct = default)
   {
     foreach (var (key, token) in this.pending.ToArray())
     {
+      ct.ThrowIfCancellationRequested(); // never dispatch another repair once stop began
       var e = Volatile.Read(ref this.epoch);
       var (ok, _) = await this.breaker.Try(() => this.store.Increment(V(e, key)), 0L);
       if (!ok)
@@ -203,17 +253,27 @@ public sealed class AcceleratorCache : IAcceleratorCache
       // refused on read (the value carries its generation), so the repair is
       // acknowledged even if the delete below still fails
       await this.breaker.Run(() => this.store.Delete(K(e, key)), false);
+      // acknowledge only if the epoch we repaired is STILL the active one; otherwise the
+      // durable token stays and the next pass repairs the new epoch
+      var after = await this.ReadEpoch();
+      if (after != e)
+      {
+        if (after is { } newer && newer > e)
+          this.AdoptEpoch(newer);
+        continue;
+      }
+      ct.ThrowIfCancellationRequested();
       // clear ONLY the operation this replay handled: if a newer invalidation for the
       // key was recorded meanwhile its token differs and it stays pending
-      await this.ClearObserved(key, token);
+      await this.ClearObserved(key, token, ct);
     }
   }
 
   public async Task<T?> Get<T>(string key)
   {
     var e = await this.CurrentEpoch();
-    if (this.pending.ContainsKey(key))
-      return default; // quarantined: the shared copy may be stale
+    if (!this.scanned || this.pending.ContainsKey(key))
+      return default; // quarantined, or durable repairs not yet accounted for: read the source
     var raw = await this.breaker.Run(() => this.store.Get(K(e, key)), (string?)null);
     if (raw is null)
       return default;
@@ -247,7 +307,7 @@ public sealed class AcceleratorCache : IAcceleratorCache
   private async Task FillAt<T>(long e, long? seenOrUnverified, string key, T value, TimeSpan ttl)
   {
     // no verified version at sampling time -> no fill (reserve 0 for an acknowledged missing version)
-    if (seenOrUnverified is not { } seen || this.pending.ContainsKey(key))
+    if (seenOrUnverified is not { } seen || !this.scanned || this.pending.ContainsKey(key))
       return;
     var json = $"{seen}|{JsonSerializer.Serialize(value)}";
     await this.breaker.Run(

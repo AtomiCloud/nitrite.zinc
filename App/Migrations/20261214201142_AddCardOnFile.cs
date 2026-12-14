@@ -134,7 +134,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_SavedCards_UserId_CreatedAt",
                 table: "SavedCards",
-                columns: new[] { "UserId", "CreatedAt" });
+                columns: ["UserId", "CreatedAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_SavedCards_UserId_Current",
@@ -146,7 +146,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_SavedCards_UserId_Pending",
                 table: "SavedCards",
-                columns: new[] { "UserId", "Status" },
+                columns: ["UserId", "Status"],
                 unique: true,
                 filter: "\"Status\" = 0");
         }

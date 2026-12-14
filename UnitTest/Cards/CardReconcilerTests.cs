@@ -39,7 +39,7 @@ public class CardReconcilerTests
   [MemberData(nameof(UnknownOutcomes))]
   public async Task AnUnknownChargeBecomesVoidedOnlyOnceTheGatewayConfirmsNothingIsHeld(GatewayIntentState s, bool cancels, int voids)
   {
-    var (h, r, c) = WithCharge(CardChargeState.Unknown);
+    var (h, r, _) = WithCharge(CardChargeState.Unknown);
     h.Gateway.Intents["int_1"] = Intent(s);
 
     var rep = await r.Run(Later);

@@ -224,6 +224,47 @@ streamcache:
     existingSecret: *target
     existingSecretPasswordKey: ATOMI_CACHE__STREAM__PASSWORD
 
+  # NOT persistent on purpose: an existing install's StatefulSet cannot gain
+  # volumeClaimTemplates in place (immutable). Persistence comes from streamcachepv below.
+  master:
+    persistence:
+      enabled: false
+
+  replica:
+    persistence:
+      enabled: false
+
+# Persistent stream cache for the data-preserving cutover (off by default).
+streamcachepv:
+  enable: false
+  nameOverride: zinc-streamcachepv
+  image:
+    repository: bitnamilegacy/redis
+  commonAnnotations:
+    <<: *tags
+    atomi.cloud/module: streamcachepv
+    argocd.argoproj.io/sync-wave: '2'
+  commonLabels:
+    <<: *tags
+    atomi.cloud/module: streamcachepv
+  podAnnotations:
+    <<: *tags
+    atomi.cloud/module: streamcachepv
+    argocd.argoproj.io/sync-wave: '2'
+  resources:
+    requests:
+      memory: '256Mi'
+      cpu: '100m'
+    limits:
+      memory: '512Mi'
+      cpu: '250m'
+
+  architecture: standalone
+  auth:
+    enabled: true
+    existingSecret: *target
+    existingSecretPasswordKey: ATOMI_CACHE__STREAM__PASSWORD
+
   # the STREAM cache is the durable-signal dependency (queues, accelerator repair
   # records): it must survive a restart, so it keeps a persistent volume
   master:

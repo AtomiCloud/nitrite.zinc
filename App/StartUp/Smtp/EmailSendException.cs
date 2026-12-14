@@ -14,6 +14,6 @@ public sealed class EmailSendException(string errorType, string? statusCode)
   public static EmailSendException From(Exception ex)
   {
     var smtp = ex as SmtpException ?? ex.InnerException as SmtpException;
-    return new EmailSendException(ex.GetType().Name, smtp == null ? null : smtp.StatusCode.ToString());
+    return new EmailSendException(ex.GetType().Name, smtp?.StatusCode.ToString());
   }
 }

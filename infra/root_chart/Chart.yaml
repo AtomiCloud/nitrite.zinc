@@ -42,3 +42,11 @@ dependencies:
     version: 19.6.1
     alias: streamcache
     condition: streamcache.enable
+  # the PERSISTENT stream cache: a StatefulSet's volumeClaimTemplates are immutable,
+  # so an existing (volume-less) streamcache cannot gain a claim in place. This second
+  # install runs beside it for the data-preserving cutover (docs/ops/stream-persistence-cutover.md)
+  - name: redis
+    repository: oci://registry-1.docker.io/bitnamicharts
+    version: 19.6.1
+    alias: streamcachepv
+    condition: streamcachepv.enable
