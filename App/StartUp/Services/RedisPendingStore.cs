@@ -13,6 +13,9 @@ public sealed class RedisPendingStore(Func<IDatabase> db) : IPendingStore
 
   public async Task Add(string key, string token) => await db().HashSetAsync(Hash, key, token);
 
+  public async Task EnsurePresent(string key, string token) =>
+    await db().HashSetAsync(Hash, key, token, When.NotExists);
+
   public async Task<IReadOnlyDictionary<string, string>> List() =>
     (await db().HashGetAllAsync(Hash)).ToDictionary(e => (string)e.Name!, e => (string)e.Value!);
 
