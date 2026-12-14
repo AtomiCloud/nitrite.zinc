@@ -15,11 +15,11 @@ flowchart LR
   Repo -.implemented by.-> Data[App: EF Core / Redis / S3 / Airwallex]
 ```
 
-| Layer    | Project                | Rule                                                              |
-| -------- | ---------------------- | ----------------------------------------------------------------- |
-| Domain   | `Domain/`              | Records, Principals, Models, services and interfaces. No I/O.      |
-| App      | `App/`                 | Controllers, validators, repository and gateway adapters, startup. |
-| Tests    | `UnitTest/`            | Unit tests for Domain and App logic.                               |
+| Layer  | Project     | Rule                                                               |
+| ------ | ----------- | ------------------------------------------------------------------ |
+| Domain | `Domain/`   | Records, Principals, Models, services and interfaces. No I/O.      |
+| App    | `App/`      | Controllers, validators, repository and gateway adapters, startup. |
+| Tests  | `UnitTest/` | Unit tests for Domain and App logic.                               |
 
 ## Runtime topology
 

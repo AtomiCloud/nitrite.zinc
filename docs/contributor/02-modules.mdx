@@ -7,14 +7,14 @@ Modules are folders under `App/Modules/` backed by a bounded context in `Domain/
 
 ## Modules
 
-| Module        | Owns                                                        | Docs                                               |
-| ------------- | ----------------------------------------------------------- | -------------------------------------------------- |
-| auth          | JWT validation, roles, policies, token sync from the site   | [Overview](./auth/overview.mdx)                    |
-| bookings      | Booking lifecycle and purchase queue                        | [Vocabulary](../developer/ul/booking.md)           |
-| schedules     | Per-day schedule and excluded departures                    | [Vocabulary](../developer/ul/schedule.md)          |
-| payments      | Gateway payments, fees, webhooks                            | [Vocabulary](../developer/ul/payment.md)           |
-| withdrawals   | PayNow and card-refund withdrawals                          | [Vocabulary](../developer/ul/withdrawal.md)        |
-| wallets, transactions, users, costs, discounts, invoices, milestones, announcements, fees, timings, passengers, admin, system | Supporting modules | Source under `Domain/<Context>` |
+| Module                                                                                                                        | Owns                                                      | Docs                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------- |
+| auth                                                                                                                          | JWT validation, roles, policies, token sync from the site | [Overview](./auth/overview.mdx)             |
+| bookings                                                                                                                      | Booking lifecycle and purchase queue                      | [Vocabulary](../developer/ul/booking.md)    |
+| schedules                                                                                                                     | Per-day schedule and excluded departures                  | [Vocabulary](../developer/ul/schedule.md)   |
+| payments                                                                                                                      | Gateway payments, fees, webhooks                          | [Vocabulary](../developer/ul/payment.md)    |
+| withdrawals                                                                                                                   | PayNow and card-refund withdrawals                        | [Vocabulary](../developer/ul/withdrawal.md) |
+| wallets, transactions, users, costs, discounts, invoices, milestones, announcements, fees, timings, passengers, admin, system | Supporting modules                                        | Source under `Domain/<Context>`             |
 
 ## Dependencies
 

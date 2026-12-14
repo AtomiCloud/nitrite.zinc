@@ -16,10 +16,10 @@ Protected endpoints require `Authorization: Bearer <Logto access token>` for the
 
 ## Responses
 
-| Case                                                                 | Status |
-| -------------------------------------------------------------------- | ------ |
-| Missing, malformed, expired, wrong issuer or wrong audience token     | 401    |
-| Valid token that fails a policy (`OnlyAdmin`, `AdminOrTin`, robot guard) | 403    |
-| Valid token and policy                                               | per endpoint |
+| Case                                                                     | Status       |
+| ------------------------------------------------------------------------ | ------------ |
+| Missing, malformed, expired, wrong issuer or wrong audience token        | 401          |
+| Valid token that fails a policy (`OnlyAdmin`, `AdminOrTin`, robot guard) | 403          |
+| Valid token and policy                                                   | per endpoint |
 
 A regular user is authenticated (200 on own data) but fails admin and robot gates with 403. Forged, different-subject and wrong-audience tokens are rejected with 401.

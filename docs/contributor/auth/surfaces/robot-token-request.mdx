@@ -14,11 +14,11 @@ related:
 
 This is a Logto endpoint, documented here because zinc's robot access depends on it.
 
-| Part        | Value                                                      |
-| ----------- | ---------------------------------------------------------- |
-| Auth        | HTTP Basic with the robot's own client ID and secret        |
-| Form fields | `grant_type=client_credentials`, `resource=<zinc resource>`, `scope=tin` |
-| Success     | Access token whose `roles` contains `tin`, valid 3600 seconds |
+| Part        | Value                                                                       |
+| ----------- | --------------------------------------------------------------------------- |
+| Auth        | HTTP Basic with the robot's own client ID and secret                        |
+| Form fields | `grant_type=client_credentials`, `resource=<zinc resource>`, `scope=tin`    |
+| Success     | Access token whose `roles` contains `tin`, valid 3600 seconds               |
 | Failure     | Logto returns an OAuth error; a missing `resource` yields an unusable token |
 
 See [Machine clients](../concepts/machine-clients.mdx) for the configuration variables.

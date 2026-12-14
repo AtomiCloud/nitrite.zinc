@@ -14,10 +14,10 @@ Zinc's policies read a `roles` array, but Logto does not emit it on its own. The
 
 ## The two customizers
 
-| Token kind                   | Source of `roles`                                                                 |
-| ---------------------------- | --------------------------------------------------------------------------------- |
-| User access token            | `context.user.roles`: only the user's own role assignments, never application permissions |
-| Client-credentials token     | The Logto-verified `tin` permission in `token.scope`, mapped to the `tin` role    |
+| Token kind               | Source of `roles`                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| User access token        | `context.user.roles`: only the user's own role assignments, never application permissions |
+| Client-credentials token | The Logto-verified `tin` permission in `token.scope`, mapped to the `tin` role            |
 
 The machine role `tin` grants that permission on the zinc resource to both robot apps. Removing the machine role removes the claim from newly issued tokens. Existing tokens stay valid until expiry (3600 seconds).
 

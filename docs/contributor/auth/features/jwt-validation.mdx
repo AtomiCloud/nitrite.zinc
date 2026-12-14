@@ -36,13 +36,13 @@ Every authenticated endpoint accepts only access tokens from the configured Logt
 
 Zinc's authorization claim is `roles`, a JSON array of role names in the **access token**. ASP.NET maps it to `ClaimTypes.Role`; `sub` becomes `Identity.Name`. OAuth scopes never imply roles.
 
-| Principal              | Roles                | Behavior                                              |
-| ---------------------- | -------------------- | ----------------------------------------------------- |
+| Principal              | Roles                | Behavior                                               |
+| ---------------------- | -------------------- | ------------------------------------------------------ |
 | Regular user           | `[]`                 | Own account and bookings, authenticated user endpoints |
-| Admin user             | `["admin"]`          | `OnlyAdmin` and `AdminOrTin` endpoints                |
-| Owner admin (seeded)   | `["admin", "owner"]` | Admin endpoints plus full history and owner gates     |
-| tin M2M application    | `["tin"]`            | `AdminOrTin` and explicit robot guards                |
-| helium M2M application | `["tin"]`            | Same robot access; no administrator access            |
+| Admin user             | `["admin"]`          | `OnlyAdmin` and `AdminOrTin` endpoints                 |
+| Owner admin (seeded)   | `["admin", "owner"]` | Admin endpoints plus full history and owner gates      |
+| tin M2M application    | `["tin"]`            | `AdminOrTin` and explicit robot guards                 |
+| helium M2M application | `["tin"]`            | Same robot access; no administrator access             |
 
 `OnlyAdmin` requires `admin`; `AdminOrTin` accepts `admin` or `tin`. Owner checks are case-insensitive, and `owner` alone does not imply `admin`. A user's `Roles` mirrors the access token for pricing; admin-managed `ExtraRoles` (including `partner`) stay in zinc.
 

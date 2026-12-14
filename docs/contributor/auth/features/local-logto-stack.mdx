@@ -29,14 +29,14 @@ With zinc running, in another terminal: `bun scripts/local/logto-smoke.ts`. Stop
 
 ## What each script does
 
-| Script                | Role                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------- |
-| `logto-up.sh`         | Generates `.env` secrets once, starts compose, runs the seed                                  |
-| `seed.ts`             | Idempotently provisions resource, roles, apps, users and customizers; retains IDs on re-seed  |
-| `verify.ts`           | Mints tokens for both robots and both users; verifies role revocation and restoration         |
-| `customizer-test.ts`  | Tests the JWT customizer scripts                                                             |
-| `logto-run.ts`        | Starts `dotnet run` with `LANDSCAPE=local`, local Redis/MinIO, payment workers disabled      |
-| `logto-smoke.ts`      | 19 HTTP assertions against the running API (200, 401 and 403 paths, token sync rejections)   |
+| Script               | Role                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| `logto-up.sh`        | Generates `.env` secrets once, starts compose, runs the seed                                 |
+| `seed.ts`            | Idempotently provisions resource, roles, apps, users and customizers; retains IDs on re-seed |
+| `verify.ts`          | Mints tokens for both robots and both users; verifies role revocation and restoration        |
+| `customizer-test.ts` | Tests the JWT customizer scripts                                                             |
+| `logto-run.ts`       | Starts `dotnet run` with `LANDSCAPE=local`, local Redis/MinIO, payment workers disabled      |
+| `logto-smoke.ts`     | 19 HTTP assertions against the running API (200, 401 and 403 paths, token sync rejections)   |
 
 Generated passwords and client credentials live only in `infra/local/logto/.env` (gitignored, mode 0600). Never print or commit it. No robot pipeline starts and no KTMB access is involved.
 
