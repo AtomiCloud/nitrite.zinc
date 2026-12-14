@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261214201524_AddCardBookings")]
+    [Migration("20261214213933_AddCardBookings")]
     partial class AddCardBookings
     {
         /// <inheritdoc />
@@ -361,6 +361,9 @@ namespace App.Migrations
 
                     b.Property<DateTime?>("DoneAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Generation")
+                        .HasColumnType("integer");
 
                     b.Property<string>("LastError")
                         .HasMaxLength(512)

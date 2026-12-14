@@ -25,6 +25,10 @@ public class TicketDeletionJobData
   public DateTime? NextAttemptAt { get; set; }
 
   public DateTime? DoneAt { get; set; }
+
+  // bumped every time the job is REOPENED (a reference to the object was removed). Every decision of
+  // the drain is one statement guarded by the generation it read, so a reopen in between always wins.
+  public int Generation { get; set; }
 }
 
 public class TicketDeletionJobs(
@@ -45,10 +49,16 @@ public class TicketDeletionJobs(
       db.TicketDeletionJobs.Add(new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = key, CreatedAt = now });
       return;
     }
-    existing.DoneAt = null;
-    existing.NextAttemptAt = null;
-    existing.Attempts = 0;
-    existing.LastError = null;
+    // one atomic statement in the caller's transaction (row-locks the job until it commits)
+    await db
+      .TicketDeletionJobs.Where(j => j.Id == existing.Id)
+      .ExecuteUpdateAsync(s =>
+        s.SetProperty(j => j.DoneAt, (DateTime?)null)
+          .SetProperty(j => j.NextAttemptAt, (DateTime?)null)
+          .SetProperty(j => j.Attempts, 0)
+          .SetProperty(j => j.LastError, (string?)null)
+          .SetProperty(j => j.Generation, j => j.Generation + 1)
+      );
   }
 
   public async Task<Result<Unit>> Enqueue(string[] keys)
@@ -97,6 +107,9 @@ public class TicketDeletionJobs(
     }
   }
 
+  // test seam: runs after a job was read and before the drain decides anything about it
+  public Func<TicketDeletionJobData, Task>? AfterRead { get; set; }
+
   public async Task<int> Drain(int limit)
   {
     try
@@ -112,23 +125,34 @@ public class TicketDeletionJobs(
       var done = 0;
       foreach (var j in jobs)
       {
-        // an object some booking still points at is never deleted (an upload whose write did commit)
+        if (this.AfterRead != null)
+          await this.AfterRead(j);
+        // an object some booking still points at is never deleted (an upload whose write did commit).
+        // ONE conditional statement: it only drops the row if it is STILL the generation we read, still
+        // open, and the reference STILL exists; a reopen (replacement / wipe) in between makes it match
+        // nothing, so the job stays pending and the object is deleted later.
         var key = j.ObjectKey;
-        if (await db.Bookings.AsNoTracking().AnyAsync(b => b.Ticket == key))
-        {
-          // the candidate was used: drop the row (NOT "done"), so the reference being removed later
-          // can create/reopen the job and the object is deleted then
-          await db.TicketDeletionJobs.Where(x => x.Id == j.Id).ExecuteDeleteAsync();
+        var gen = j.Generation;
+        var dropped = await db
+          .TicketDeletionJobs.Where(x =>
+            x.Id == j.Id && x.Generation == gen && x.DoneAt == null && db.Bookings.Any(b => b.Ticket == x.ObjectKey)
+          )
+          .ExecuteDeleteAsync();
+        if (dropped > 0)
           continue;
-        }
+        // referenced but the row changed under us: leave it for the next pass
+        if (await db.Bookings.AsNoTracking().AnyAsync(b => b.Ticket == key))
+          continue;
         var r = await storage.Remove(j.ObjectKey);
         if (r.IsSuccess())
         {
           var now = clock.GetUtcNow().UtcDateTime;
-          await db
-            .TicketDeletionJobs.Where(x => x.Id == j.Id)
+          // never mark done a job that was reopened after we read it
+          var marked = await db
+            .TicketDeletionJobs.Where(x => x.Id == j.Id && x.Generation == gen && x.DoneAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.DoneAt, now));
-          done++;
+          if (marked > 0)
+            done++;
         }
         else
         {
@@ -136,7 +160,7 @@ public class TicketDeletionJobs(
           msg = msg.Length > 512 ? msg[..512] : msg;
           var next = due.AddMinutes(Math.Min(Math.Pow(2, Math.Min(j.Attempts + 1, 10)), 60));
           await db
-            .TicketDeletionJobs.Where(x => x.Id == j.Id)
+            .TicketDeletionJobs.Where(x => x.Id == j.Id && x.Generation == gen && x.DoneAt == null)
             .ExecuteUpdateAsync(s =>
               s.SetProperty(x => x.Attempts, x => x.Attempts + 1)
                 .SetProperty(x => x.LastError, msg)

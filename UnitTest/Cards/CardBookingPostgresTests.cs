@@ -1275,11 +1275,63 @@ public class CardBookingPostgresTests
     storage.Removed.Should().NotContain(b, "still referenced");
 
     // 3. a stale DONE job for b (e.g. from an earlier lifecycle) is reopened by the wipe
-    await db.Database.ExecuteSqlRawAsync("INSERT INTO \"TicketDeletionJobs\" (\"Id\",\"ObjectKey\",\"Attempts\",\"CreatedAt\",\"DoneAt\") VALUES ({0}, {1}, 0, NOW(), NOW())", Guid.NewGuid(), b);
+    await db.Database.ExecuteSqlRawAsync("INSERT INTO \"TicketDeletionJobs\" (\"Id\",\"ObjectKey\",\"Attempts\",\"Generation\",\"CreatedAt\",\"DoneAt\") VALUES ({0}, {1}, 0, 0, NOW(), NOW())", Guid.NewGuid(), b);
     await Bookings(db).WipePersonalData(f.UserId);
     await jobs.Enqueue([b]);
     await DrainAll();
     storage.Removed.Should().Contain(b, "the wipe reopened the existing job");
+  }
+
+  [Fact]
+  public async Task AReopenBetweenTheDrainsReadAndItsDecisionAlwaysWins()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+    var a = "bookings/a-" + Guid.NewGuid().ToString("N") + ".pdf";
+    var b = "bookings/b-" + Guid.NewGuid().ToString("N") + ".pdf";
+    await using var drainDb = NewDb();
+    var drainJobs = new App.Modules.Bookings.Data.TicketDeletionJobs(drainDb, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    await using var other = NewDb();
+    var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(other, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+
+    // a is a used candidate (referenced by the booking) and due
+    await jobs.EnqueueOrphanCandidate(a, TimeSpan.FromMinutes(15));
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = a });
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" = {0}", a);
+
+    // the drain READS the job (generation 0, a is still referenced) and stops at the barrier ...
+    var read = new TaskCompletionSource();
+    var go = new TaskCompletionSource();
+    drainJobs.AfterRead = async j =>
+    {
+      if (j.ObjectKey != a)
+        return;
+      read.TrySetResult();
+      await go.Task;
+    };
+    var drain = Task.Run(() => drainJobs.Drain(100000));
+    await read.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+    // ... the replacement removes the reference and reopens the job meanwhile ...
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = b });
+    go.SetResult();
+    await drain;
+
+    // ... so the stale decision changed nothing: the job is alive and the PDF is deleted
+    await using var check = NewDb();
+    var job = await check.TicketDeletionJobs.AsNoTracking().SingleOrDefaultAsync(j => j.ObjectKey == a);
+    job.Should().NotBeNull("the drain's stale drop must not delete a reopened job");
+    drainJobs.AfterRead = null;
+    for (var i = 0; i < 3; i++)
+      await drainJobs.Drain(100000);
+    storage.Removed.Should().Contain(a);
+    (await check.TicketDeletionJobs.AsNoTracking().SingleAsync(j => j.ObjectKey == a)).DoneAt.Should().NotBeNull();
   }
 
   private sealed class FlakyStorage : IBookingStorage
