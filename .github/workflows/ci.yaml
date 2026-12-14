@@ -1,7 +1,8 @@
 # DORMANT: GitHub Actions is disabled for this repository by owner decision.
 # Do not enable it. Run the same gates locally:
 #   nix develop .#ci -c ./scripts/ci/pre-commit.sh
-#   nix develop .#ci -c ./scripts/ci/test-unit.sh
+#   nix develop .#ci -c ./scripts/ci/test.sh unit          (writes reports/unit/cobertura.xml)
+#   nix develop .#ci -c ./scripts/ci/test.sh integration   (writes reports/integration/cobertura.xml)
 #   CI_DOCKER_DRY_RUN=true ./scripts/ci/ci-docker.sh   (prints the tag plan; no login, build or push)
 #
 # Flow: lint + test verify every push. Semantic release runs on main after they pass.
@@ -51,7 +52,7 @@ jobs:
       - name: Run pre-commit
         run: nix develop .#ci -c ./scripts/ci/pre-commit.sh
 
-  test:
+  test-unit:
     name: Unit Test
     runs-on: ubuntu-22.04
     steps:
@@ -65,14 +66,46 @@ jobs:
 
       # Action
       - name: Run unit tests
-        run: nix develop .#ci -c ./scripts/ci/test-unit.sh
+        run: nix develop .#ci -c ./scripts/ci/test.sh unit
+      - name: Upload unit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-unit
+          path: reports/unit
+          if-no-files-found: error
+
+  # Own job so an environment-dependent integration tier never hides the unit result.
+  test-integration:
+    name: Integration Test
+    runs-on: ubuntu-22.04
+    steps:
+      # Setup
+      - uses: AtomiCloud/actions.setup-nix@v2.6.0
+        with:
+          namespacelabs: 'false'
+      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
+        with:
+          namespacelabs: 'false'
+
+      # Action
+      - name: Run integration tests
+        run: nix develop .#ci -c ./scripts/ci/test.sh integration
+      - name: Upload integration report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-integration
+          path: reports/integration
+          if-no-files-found: error
 
   # ---- Release: main only, after verification ----
   release:
     name: Semantic Release
     needs:
       - precommit
-      - test
+      - test-unit
+      - test-integration
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     steps:
@@ -96,7 +129,8 @@ jobs:
     name: Build Docker
     needs:
       - precommit
-      - test
+      - test-unit
+      - test-integration
     permissions:
       contents: read
       id-token: write
