@@ -21,6 +21,7 @@ public class AcceleratorCacheTests
     public HashSet<string> FailIncrement { get; } = [];
     public bool FailDelete { get; set; }
     public bool FailVersionReads { get; set; }
+    public bool FailEpochReads { get; set; }
     public int Replaced { get; private set; }
     public int Calls { get; private set; }
 
@@ -34,6 +35,8 @@ public class AcceleratorCacheTests
     public Task<string?> Get(string key)
     {
       this.Gate();
+      if (this.FailEpochReads && key == "accelerator:epoch")
+        throw new TimeoutException("epoch read timed out");
       if (this.FailVersionReads && key.StartsWith("ver:"))
         throw new TimeoutException("version read timed out");
       return Task.FromResult(this.Data.GetValueOrDefault(key));
@@ -57,9 +60,13 @@ public class AcceleratorCacheTests
     // when set, the NEXT version increment waits here (consumed once)
     public TaskCompletionSource? IncrementGate { get; set; }
 
+    public Action? OnIncrement { get; set; }
+
     public async Task<long> Increment(string key)
     {
       this.Gate();
+      if (key.StartsWith("ver:"))
+        this.OnIncrement?.Invoke();
       var fail = this.FailIncrement.Any(key.Contains) || this.FailIncrement.Contains("*");
       var gate = this.IncrementGate;
       this.IncrementGate = null;
@@ -305,11 +312,15 @@ public class AcceleratorCacheTests
       return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyDictionary<string, string>> List()
+    // when set, List() completes only after this is released
+    public TaskCompletionSource? HoldList { get; set; }
+
+    public async Task<IReadOnlyDictionary<string, string>> List()
     {
+      if (this.HoldList is { } hold) await hold.Task;
       if (this.BlockSynchronouslyFor > TimeSpan.Zero) Thread.Sleep(this.BlockSynchronouslyFor);
       if (this.Down) throw new InvalidOperationException("pending store down");
-      return Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(this.Entries));
+      return new Dictionary<string, string>(this.Entries);
     }
 
     public async Task<bool> RemoveIfToken(string key, string token)
@@ -578,6 +589,112 @@ public class AcceleratorCacheTests
     sw.Restart();
     await pod.RefreshShared();
     sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1.5));
+  }
+
+  // ZINC-R8-01: a replacement pod must not serve an old value before its first scan
+  [Fact]
+  public async Task Hits_are_refused_until_the_first_scan_accounts_for_a_departed_writers_repair()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    shared.Entries["k"] = "departed-writer-token"; // the writer left a durable repair
+    store.Data["0:k"] = "0|\"old\""; // the stale cached value is still readable
+
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    (await pod.Get<string>("k")).Should().BeNull("no scan yet: the repair cannot be accounted for");
+    var loads = 0;
+    (await pod.GetOrLoad("k", () => { loads++; return Task.FromResult<string?>("db"); }, TimeSpan.FromMinutes(1)))
+      .Should().Be("db");
+    loads.Should().Be(1, "source reads proceed while the scan is outstanding");
+    store.Data.Should().NotContainKey("0:k|filled", "nothing was filled before the scan");
+
+    await pod.RefreshShared();
+    (await pod.Get<string>("k")).Should().BeNull("the repair invalidated the old generation");
+  }
+
+  [Fact]
+  public async Task Hits_stay_refused_while_the_scan_cannot_complete()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending { Down = true };
+    store.Data["0:k"] = "0|\"old\"";
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await pod.RefreshShared();
+    (await pod.Get<string>("k")).Should().BeNull();
+    shared.Down = false;
+    await pod.RefreshShared();
+    (await pod.Get<string>("k")).Should().Be("old", "after a complete scan with no repairs, hits resume");
+  }
+
+  // ZINC-R8-02: background replay must run against the ACTIVE epoch
+  [Fact]
+  public async Task Background_replay_repairs_the_active_epoch_not_a_stale_local_one()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    shared.Entries["k"] = "tok";
+    store.Data["accelerator:epoch"] = "3";
+    store.Data["3:k"] = "0|\"active\""; // the active-epoch entry the repair must supersede
+
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await pod.RefreshShared();
+
+    store.Data.Should().ContainKey("ver:3:k", "the generation advanced in the ACTIVE epoch");
+    (await pod.Get<string>("k")).Should().BeNull("the active cached envelope is no longer served");
+    shared.Entries.Should().BeEmpty("acknowledged in the active epoch");
+  }
+
+  [Fact]
+  public async Task The_durable_token_is_retained_when_the_active_epoch_cannot_be_verified()
+  {
+    var clock = new Clock();
+    var store = new FakeStore { FailEpochReads = true };
+    var shared = new MemoryPending();
+    shared.Entries["k"] = "tok";
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await pod.RefreshShared();
+    shared.Entries.Should().ContainKey("k");
+    store.Data.Keys.Should().NotContain(k => k.StartsWith("ver:"), "nothing was replayed against an unverified epoch");
+    (await pod.Get<string>("k")).Should().BeNull();
+  }
+
+  // ZINC-R8-03: stop cancels the repair sweep, including between keys and before dispatch
+  [Fact]
+  public async Task A_list_that_completes_after_stop_began_dispatches_nothing()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending { HoldList = new TaskCompletionSource() };
+    shared.Entries["k"] = "tok";
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    using var stop = new CancellationTokenSource();
+    var refresh = pod.RefreshShared(stop.Token);
+    await Task.Delay(30);
+    stop.Cancel();
+    shared.HoldList.SetResult();
+    var act = async () => await refresh;
+    await act.Should().ThrowAsync<OperationCanceledException>();
+    store.Data.Keys.Should().NotContain(k => k.StartsWith("ver:"), "the cache was not advanced after stop");
+    shared.Entries.Should().ContainKey("k", "the durable token was not removed after stop");
+  }
+
+  [Fact]
+  public async Task Stop_between_keys_halts_the_replay_before_the_next_dispatch()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    for (var i = 0; i < 5; i++)
+      shared.Entries["k" + i] = "tok" + i;
+    using var stop = new CancellationTokenSource();
+    store.OnIncrement = () => stop.Cancel(); // stop begins while the first repair is in flight
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    var act = async () => await pod.RefreshShared(stop.Token);
+    await act.Should().ThrowAsync<OperationCanceledException>();
+    store.Data.Keys.Count(k => k.StartsWith("ver:")).Should().Be(1, "no repair was dispatched after stop began");
   }
 }
 

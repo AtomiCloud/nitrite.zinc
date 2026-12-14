@@ -105,12 +105,12 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_CardCharges_State_NextAttemptAt",
                 table: "CardCharges",
-                columns: new[] { "State", "NextAttemptAt" });
+                columns: ["State", "NextAttemptAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_CardCharges_UserId_DeclineEmailSentAt",
                 table: "CardCharges",
-                columns: new[] { "UserId", "DeclineEmailSentAt" });
+                columns: ["UserId", "DeclineEmailSentAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_TicketDeletionJobs_DoneAt",

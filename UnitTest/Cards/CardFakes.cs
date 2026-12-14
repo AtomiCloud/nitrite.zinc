@@ -133,7 +133,7 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
 
   public Task<Result<ConsentResolution>> ResolveConsent(ConsentClaim c)
   {
-    Result<ConsentResolution> Done(ConsentOutcome o, SavedCard? card = null, SavedCard? replaced = null, CardOperationException? err = null) =>
+    static Result<ConsentResolution> Done(ConsentOutcome o, SavedCard? card = null, SavedCard? replaced = null, CardOperationException? err = null) =>
       new ConsentResolution { Outcome = o, Card = card, Replaced = replaced, Error = err };
 
     if (this.WipedUsers.Contains(c.UserId))
@@ -142,12 +142,12 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       return Task.FromResult(Done(ConsentOutcome.UserGone));
     }
     var terminalNow = c.Disabled || c.Verdict == ConsentVerdict.Rejected;
-    var before = this.Ledger.GetValueOrDefault(c.ConsentId);
-    if (before.UserId != null && before.UserId != c.UserId)
+    var (UserId, Terminal) = this.Ledger.GetValueOrDefault(c.ConsentId);
+    if (UserId != null && UserId != c.UserId)
       return Task.FromResult(Done(ConsentOutcome.NotBound, err: new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, "taken")));
-    this.Ledger[c.ConsentId] = (c.UserId, before.Terminal || terminalNow);
-    var verdict = before.Terminal && c.Verdict == ConsentVerdict.Verified ? ConsentVerdict.Rejected : c.Verdict;
-    var dead = terminalNow || before.Terminal;
+    this.Ledger[c.ConsentId] = (c.UserId, Terminal || terminalNow);
+    var verdict = Terminal && c.Verdict == ConsentVerdict.Verified ? ConsentVerdict.Rejected : c.Verdict;
+    var dead = terminalNow || Terminal;
 
     var holder = this.Cards.FirstOrDefault(x => x.ConsentId == c.ConsentId);
     if (holder != null)

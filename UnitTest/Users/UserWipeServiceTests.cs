@@ -313,7 +313,7 @@ public class UserWipeServiceTests
   [Fact]
   public async Task Wipe_without_a_job_queue_removes_objects_only_after_the_commit()
   {
-    var (service, _, _, _, storage, _, calls) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"]);
+    var (service, _, _, _, _, _, calls) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"]);
 
     await service.Wipe(UserId, AdminId);
 

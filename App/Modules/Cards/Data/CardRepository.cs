@@ -244,10 +244,6 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
   }
 
-  private static bool IsUniqueViolation(Exception e) =>
-    e is UniqueConstraintException
-    || e.GetBaseException() is Npgsql.PostgresException { SqlState: "23505" };
-
   // Makes the Pending setup the current card, in the CALLER's transaction, which already holds the
   // per-user guard. Null when the setup is not Pending any more.
   private async Task<CardActivation?> ClaimAndActivate(SavedCardData card, VerifiedCard v)
@@ -491,9 +487,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
           return new ConsentResolution { Outcome = ConsentOutcome.Rejected, Card = setup.ToDomain() };
       }
 
-      var act = await this.ClaimAndActivate(setup, c.Card ?? throw new InvalidOperationException("verified consent without card"));
-      if (act == null)
-        throw new InvalidOperationException("setup stopped being pending under the lock");
+      var act = await this.ClaimAndActivate(setup, c.Card ?? throw new InvalidOperationException("verified consent without card")) ?? throw new InvalidOperationException("setup stopped being pending under the lock");
       await tx.CommitAsync();
       return new ConsentResolution
       {

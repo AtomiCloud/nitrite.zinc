@@ -1,9 +1,9 @@
 using System.Net.Mime;
+using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
 using App.StartUp.Options;
 using App.StartUp.Services.Auth;
-using App.Error.V1;
 using App.Utility;
 using Asp.Versioning;
 using CSharp_Result;

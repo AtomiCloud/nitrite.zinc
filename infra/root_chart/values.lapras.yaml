@@ -53,6 +53,9 @@ maincache:
 streamcache:
   enable: true
   fullnameOverride: 'zinc-streamcache'
+
+streamcachepv:
+  fullnameOverride: 'zinc-streamcachepv'
   resources:
     requests:
       memory: '256Mi'
