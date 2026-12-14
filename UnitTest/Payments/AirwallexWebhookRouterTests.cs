@@ -307,7 +307,7 @@ public class AirwallexWebhookRouterTests
       calc,
       NullLogger<AirwallexWebhookService>.Instance
     );
-    var ctl = new PaymentController(null!, null!, null!, null!, svc, null!);
+    var ctl = new PaymentController(null!, null!, null!, null!, svc, null!, null!);
     const string ts = "1700000000000";
     var http = new DefaultHttpContext();
     http.Request.Headers["x-timestamp"] = ts;
