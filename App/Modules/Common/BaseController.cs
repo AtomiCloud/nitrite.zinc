@@ -86,6 +86,8 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
         HttpStatusCode.ServiceUnavailable,
         new RefundGatewayUnavailable(rgue.Message)
       ),
+      Domain.Booking.BookingSubmitException bse => this.Error(
+        (HttpStatusCode)bse.Status, new BookingSubmissionProblem(bse)),
       CardOperationException coe => this.Error(
         coe.Kind switch
         {

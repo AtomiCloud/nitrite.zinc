@@ -76,6 +76,9 @@ public static class DomainServices
 
     // Bookings
     s.AddScoped<IBookingService, BookingService>().AutoTrace<IBookingService>();
+    s.AddScoped<IBookingCreateCore, BookingService>();
+    s.AddScoped<IBookingSubmitService, SubmitService>();
+    s.AddScoped<IBookingSubmissionRepository, BookingSubmissionRepository>();
 
     s.AddScoped<IBookingRepository, BookingRepository>().AutoTrace<IBookingRepository>();
 

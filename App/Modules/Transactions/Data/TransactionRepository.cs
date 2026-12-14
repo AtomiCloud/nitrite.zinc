@@ -86,8 +86,8 @@ public class TransactionRepository(MainDbContext db, ILogger<TransactionReposito
     try
     {
       logger.LogInformation(
-        "Creating Transaction: {@Record} in Wallet '{WalletId}",
-        record.ToJson(),
+        "Creating Transaction of type {Type} in Wallet '{WalletId}",
+        record.Type,
         walletId
       );
       var data = new TransactionData { CreatedAt = DateTime.UtcNow, WalletId = walletId };
@@ -105,9 +105,9 @@ public class TransactionRepository(MainDbContext db, ILogger<TransactionReposito
     {
       logger.LogError(
         e,
-        "Failed creating transaction with wallet '{WalletId}' and record {@Record} ",
+        "Failed creating transaction with wallet '{WalletId}' and type {Type}",
         walletId,
-        record.ToJson()
+        record.Type
       );
       throw;
     }

@@ -27,7 +27,7 @@ public class BookingService(
   Domain.Card.ICardBuyer? cardBuyer = null,
   Domain.User.ITicketDeletionJobs? ticketJobs = null,
   Domain.Card.ICardSettlement? settlement = null
-) : IBookingService
+) : IBookingService, IBookingCreateCore
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
 
@@ -77,43 +77,48 @@ public class BookingService(
     PaymentMethod paymentMethod = PaymentMethod.Wallet
   )
   {
-    // Defense in depth: API Purchase checks before pricing, and this domain
-    // boundary checks again before opening a transaction or touching a wallet.
     var timing = BookingPurchaseTiming.Validate(record, this.Clock.GetUtcNow());
-    if (!timing.IsSuccess())
-      return Task.FromResult((Result<BookingPrincipal>)timing.FailureOrDefault());
-
-    return transaction
-      .Start(
-        () =>
-          walletRepo
-            .GetByUserId(userId)
-            .NullToError(userId)
-            // The user/wallet lookup can cross the exact cutoff. Re-read the
-            // clock inside the transaction immediately before BookStart so a
-            // newly expired request cannot reserve any money.
-            .Then(w =>
-              BookingPurchaseTiming
-                .Validate(record, this.Clock.GetUtcNow())
-                .Then(_ => w, Errors.MapNone)
-            )
-            // a card booking moves NO wallet money: the card is charged only when a seat is secured
-            .ThenAwait(x =>
-              paymentMethod == PaymentMethod.Card
-                ? Task.FromResult(x.Principal.ToResult())
-                : walletRepo.BookStart(x.Principal.Id, cost).NullToError(userId)
-            )
-            .ThenAwait(w =>
-              transactionRepo.Create(
-                w.Id,
-                paymentMethod == PaymentMethod.Card
-                  ? transactionGenerator.CreateCardBooking(cost, record)
-                  : transactionGenerator.CreateBooking(cost, record)
-              )
-            )
-            .ThenAwait(x => repo.Create(userId, x.Id, record, breakdown, paymentMethod))
-      )
+    if (timing.IsFailure())
+      return Task.FromResult((Result<BookingPrincipal>)timing.FailureOrDefault()!);
+    return transaction.Start(() => this.CreateCore(userId, cost, record, breakdown, paymentMethod))
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("create"));
+  }
+
+  // Caller owns the transaction and the post-commit CDC event.
+  public Task<Result<BookingPrincipal>> CreateCore(
+    string userId,
+    decimal cost,
+    BookingRecord record,
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod
+  )
+  {
+    return walletRepo
+      .GetByUserId(userId)
+      .NullToError(userId)
+      // The user/wallet lookup can cross the exact cutoff. Re-read the
+      // clock inside the transaction immediately before BookStart so a
+      // newly expired request cannot reserve any money.
+      .Then(w =>
+        BookingPurchaseTiming
+          .Validate(record, this.Clock.GetUtcNow())
+          .Then(_ => w, Errors.MapNone)
+      )
+      // a card booking moves NO wallet money: the card is charged only when a seat is secured
+      .ThenAwait(x =>
+        paymentMethod == PaymentMethod.Card
+          ? Task.FromResult(x.Principal.ToResult())
+          : walletRepo.BookStart(x.Principal.Id, cost).NullToError(userId)
+      )
+      .ThenAwait(w =>
+        transactionRepo.Create(
+          w.Id,
+          paymentMethod == PaymentMethod.Card
+            ? transactionGenerator.CreateCardBooking(cost, record)
+            : transactionGenerator.CreateBooking(cost, record)
+        )
+      )
+      .ThenAwait(x => repo.Create(userId, x.Id, record, breakdown, paymentMethod));
   }
 
   // updating a booking, should only be allowed by admin

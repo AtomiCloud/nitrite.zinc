@@ -437,7 +437,6 @@ public class BookingRepository(
       var r = db.Bookings.Add(data);
       await db.SaveChangesAsync();
 
-      await cdc.Add("create");
       return r.Entity.ToPrincipal();
     }
     catch (UniqueConstraintException e)

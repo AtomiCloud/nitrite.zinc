@@ -42,7 +42,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     try
     {
       logger.LogInformation("Retrieving User with Id '{Id}'", id);
-      var user = await db.Users.Include(x => x.Wallet).Where(x => x.Id == id).FirstOrDefaultAsync();
+      var user = await db.Users.AsNoTracking().Include(x => x.Wallet).Where(x => x.Id == id).FirstOrDefaultAsync();
       return user?.ToDomain();
     }
     catch (Exception e)

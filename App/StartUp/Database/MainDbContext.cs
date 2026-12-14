@@ -80,6 +80,7 @@ public class MainDbContext(
   public DbSet<PassengerData> Passengers { get; set; }
 
   public DbSet<BookingData> Bookings { get; set; }
+  public DbSet<BookingSubmissionData> BookingSubmissions { get; set; }
 
   // admin "check our KTMB account" requests + tin's answers
   public DbSet<BookingKtmbCheckData> BookingKtmbChecks { get; set; }
@@ -167,6 +168,12 @@ public class MainDbContext(
     // every pre-card booking is a wallet booking
     booking.Property(x => x.PaymentMethod).HasDefaultValue((byte)0);
     booking.HasIndex(x => x.SubmissionId);
+    booking.HasOne<BookingSubmissionData>().WithMany().HasForeignKey(x => x.SubmissionId)
+      .OnDelete(DeleteBehavior.Restrict);
+    var submission = modelBuilder.Entity<BookingSubmissionData>();
+    submission.HasIndex(x => new { x.UserId, x.IdempotencyKey }).IsUnique();
+    submission.HasOne<UserData>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+    submission.HasOne<SavedCardData>().WithMany().HasForeignKey(x => x.SavedCardId).OnDelete(DeleteBehavior.Restrict);
     booking.Property(x => x.CreatedAt).HasDefaultValueSql("NOW()");
     booking.Property(x => x.CompletedAt).HasDefaultValue(null);
     booking.Property(x => x.Status).HasDefaultValue(0);
