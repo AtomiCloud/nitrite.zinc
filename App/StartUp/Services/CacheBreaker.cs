@@ -79,7 +79,9 @@ public sealed class CacheBreaker(TimeProvider? clock = null)
       // a forced call (a write's delete) made while the open window is still
       // running says nothing about recovery: only a normal trial call AFTER the
       // window may close the breaker, and a forced result never moves the backoff
-      if (force && this.openUntil is { } window && now < window)
+      // (applies for as long as the breaker has not been closed by a normal trial,
+      // including after the window expired and before that trial ran)
+      if (force && this.openUntil is not null)
         return;
       this.recent.Enqueue((now, ok));
       while (this.recent.Count > 0 && now - this.recent.Peek().At > RateWindow)

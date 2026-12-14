@@ -21,6 +21,42 @@ public interface IAcceleratorStore
   void Replace();
 }
 
+// Durable record of invalidations the shared store has not acknowledged, so a
+// process restart before the replay does not drop the repair.
+public interface IPendingJournal
+{
+  IReadOnlyCollection<string> Load();
+
+  void Save(IReadOnlyCollection<string> keys);
+}
+
+public sealed class FilePendingJournal(string path) : IPendingJournal
+{
+  public IReadOnlyCollection<string> Load()
+  {
+    try
+    {
+      return File.Exists(path) ? File.ReadAllLines(path).Where(l => l.Length > 0).ToArray() : [];
+    }
+    catch (IOException)
+    {
+      return [];
+    }
+  }
+
+  public void Save(IReadOnlyCollection<string> keys)
+  {
+    try
+    {
+      if (keys.Count == 0)
+        File.Delete(path);
+      else
+        File.WriteAllLines(path, keys);
+    }
+    catch (IOException) { }
+  }
+}
+
 public interface IAcceleratorCache
 {
   Task<T?> Get<T>(string key);
@@ -60,6 +96,7 @@ public sealed class AcceleratorCache : IAcceleratorCache
   private readonly ConcurrentDictionary<string, Lazy<Task<object?>>> inflight = new();
   // invalidations the shared store has not acknowledged yet
   private readonly ConcurrentDictionary<string, byte> pending = new();
+  private readonly IPendingJournal? journal;
   private long epoch;
   private DateTimeOffset epochAt = DateTimeOffset.MinValue;
 
@@ -67,9 +104,13 @@ public sealed class AcceleratorCache : IAcceleratorCache
     IAcceleratorStore store,
     CacheBreaker breaker,
     TimeProvider? clock = null,
-    Func<TimeSpan, Task>? delay = null
+    Func<TimeSpan, Task>? delay = null,
+    IPendingJournal? journal = null
   )
   {
+    this.journal = journal;
+    foreach (var key in journal?.Load() ?? [])
+      this.pending[key] = 0;
     this.store = store;
     this.breaker = breaker;
     this.time = clock ?? TimeProvider.System;
@@ -78,6 +119,18 @@ public sealed class AcceleratorCache : IAcceleratorCache
   }
 
   public int PendingInvalidations => this.pending.Count;
+
+  private void MarkPending(string key)
+  {
+    this.pending[key] = 0;
+    this.journal?.Save([.. this.pending.Keys]);
+  }
+
+  private void ClearPending(string key)
+  {
+    if (this.pending.TryRemove(key, out _))
+      this.journal?.Save([.. this.pending.Keys]);
+  }
 
   private async Task<long> CurrentEpoch()
   {
@@ -112,8 +165,11 @@ public sealed class AcceleratorCache : IAcceleratorCache
       var (ok, _) = await this.breaker.Try(() => this.store.Increment(V(e, key)), 0L);
       if (!ok)
         return; // still unreachable: stay quarantined, try on the next poll
+      // the key's shared generation advanced: every older cached value is now
+      // refused on read (the value carries its generation), so the repair is
+      // acknowledged even if the delete below still fails
       await this.breaker.Run(() => this.store.Delete(K(e, key)), false);
-      this.pending.TryRemove(key, out _);
+      this.ClearPending(key);
     }
   }
 
@@ -125,9 +181,16 @@ public sealed class AcceleratorCache : IAcceleratorCache
     var raw = await this.breaker.Run(() => this.store.Get(K(e, key)), (string?)null);
     if (raw is null)
       return default;
+    // the entry is "<generation>|<json>"; a value from an older generation than
+    // the key's shared generation is stale and never served
+    var bar = raw.IndexOf('|');
+    if (bar <= 0 || !long.TryParse(raw.AsSpan(0, bar), out var generation))
+      return default;
+    if (generation != await this.Version(e, key))
+      return default;
     try
     {
-      return JsonSerializer.Deserialize<T>(raw);
+      return JsonSerializer.Deserialize<T>(raw.AsSpan(bar + 1));
     }
     catch (JsonException)
     {
@@ -148,7 +211,7 @@ public sealed class AcceleratorCache : IAcceleratorCache
   {
     if (this.pending.ContainsKey(key))
       return;
-    var json = JsonSerializer.Serialize(value);
+    var json = $"{seen}|{JsonSerializer.Serialize(value)}";
     await this.breaker.Run(
       () => this.store.SetIfVersion(V(e, key), seen, K(e, key), json, ttl),
       false
@@ -168,9 +231,10 @@ public sealed class AcceleratorCache : IAcceleratorCache
       await this.delay(DeleteRetryDelay);
       (ok, _) = await this.breaker.Try(() => this.store.Delete(K(e, key)), false, force: true);
     }
-    if (ok && bumped)
+    // the generation advance alone invalidates older fills on read; the delete is hygiene
+    if (bumped)
     {
-      this.pending.TryRemove(key, out _);
+      this.ClearPending(key);
       return;
     }
     // the shared store did not take the invalidation: bump the shared epoch so no
@@ -180,11 +244,11 @@ public sealed class AcceleratorCache : IAcceleratorCache
     if (epochBumped)
     {
       Volatile.Write(ref this.epoch, next);
-      this.pending.TryRemove(key, out _);
+      this.ClearPending(key);
     }
     else
     {
-      this.pending[key] = 0;
+      this.MarkPending(key);
     }
   }
 

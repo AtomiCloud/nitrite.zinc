@@ -12,7 +12,7 @@ public static class HttpClientService
   {
     foreach (var (k, v) in opt)
     {
-      service.AddHttpClient(
+      var builder = service.AddHttpClient(
         k,
         c =>
         {
@@ -27,6 +27,13 @@ public static class HttpClientService
           }
         }
       );
+      if (k == Registry.HttpClients.Airwallex)
+      {
+        // the payment provider client never follows redirects and never leaves the approved origin
+        builder
+          .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+          .AddHttpMessageHandler(() => new OriginGuardHandler(new Uri(v.BaseAddress)));
+      }
     }
 
     return service;

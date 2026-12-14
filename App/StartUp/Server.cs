@@ -150,7 +150,13 @@ public class Server(
         ]
       )
     );
-    services.AddSingleton<IAcceleratorCache, AcceleratorCache>();
+    services.AddSingleton<IAcceleratorCache>(sp => new AcceleratorCache(
+      sp.GetRequiredService<IAcceleratorStore>(),
+      sp.GetRequiredService<CacheBreaker>(),
+      journal: new FilePendingJournal(
+        Path.Combine(Path.GetTempPath(), "nitrite-accelerator-pending.txt")
+      )
+    ));
 
     // Block Storage Configuration
     services
@@ -366,7 +372,8 @@ public class Server(
       async () =>
       {
         // owned cache clients first (accelerator, then the durable-signal pool), then the host
-        (webapp.Services.GetService<IAcceleratorStore>() as IDisposable)?.Dispose();
+        if (webapp.Services.GetService<IAcceleratorStore>() is IAsyncDisposable accelerator)
+          await accelerator.DisposeAsync();
         webapp.Services.GetService<IRedisConnectionPoolManager>()?.Dispose();
         await webapp.DisposeAsync();
       }

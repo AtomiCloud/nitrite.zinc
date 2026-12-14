@@ -68,6 +68,22 @@ public class WithdrawalController(
     return this.ReturnResult(x);
   }
 
+  // caller class: tin's withdrawer worklist (machine). The admin-or-owner guard of
+  // Search does not apply to the worker; it reads the worklist by status/filters.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine")]
+  public async Task<ActionResult<IEnumerable<WithdrawalPrincipalRes>>> MachineSearch(
+    [FromQuery] SearchWithdrawalQuery query
+  )
+  {
+    var x = await searchWithdrawalQueryValidator
+      .ValidateAsyncResult(query, "Invalid SearchWithdrawalQuery")
+      .ThenAwait(q => service.Search(q.ToDomain()))
+      .Then(x => x.Select(u => u.ToRes()), Errors.MapNone)
+      .ThenAwait(x => enrich.Enrich(x));
+
+    return this.ReturnResult(x);
+  }
+
   // Owner-only tax evidence export. TWO gates on purpose, matching the owner-gated
   // endpoints in UserController: the OnlyAdmin policy keeps ordinary customer JWTs
   // and tin's M2M token out of the action body entirely, and the owner check below

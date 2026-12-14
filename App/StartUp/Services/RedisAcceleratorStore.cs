@@ -6,7 +6,7 @@ namespace App.StartUp.Services;
 // StackExchange.Redis client with the accelerator's fail-fast policy
 // (cache-and-drain.md §1 per-client table): Resp2, BacklogPolicy.FailFast,
 // AbortOnConnectFail=false, 300 ms connect, 50 ms calls, no client retries.
-public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStore, IDisposable
+public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStore, IAsyncDisposable
 {
   private const string FillScript =
     "local v = redis.call('GET', KEYS[1]) if v == false then v = '0' end "
@@ -41,7 +41,14 @@ public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStor
   private static Lazy<Task<ConnectionMultiplexer>> Build(CacheOption c) =>
     new(() => ConnectionMultiplexer.ConnectAsync(Options(c)));
 
-  private async Task<IDatabase> Db() => (await this.mux.Value).GetDatabase();
+  private bool closed;
+
+  private async Task<IDatabase> Db()
+  {
+    if (this.closed)
+      throw new ObjectDisposedException(nameof(RedisAcceleratorStore));
+    return (await this.mux.Value).GetDatabase();
+  }
 
   public async Task<string?> Get(string key) => (string?)await (await this.Db()).StringGetAsync(key);
 
@@ -86,9 +93,21 @@ public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStor
     catch (Exception) { }
   }
 
-  public void Dispose()
+  // explicit async close, including a connection that is still opening
+  public async ValueTask DisposeAsync()
   {
-    if (this.mux.IsValueCreated && this.mux.Value.IsCompletedSuccessfully)
-      this.mux.Value.Result.Dispose();
+    Lazy<Task<ConnectionMultiplexer>> current;
+    lock (this.gate)
+    {
+      if (this.closed)
+        return; // already closed (explicitly, then again by the host)
+      this.closed = true;
+      current = this.mux;
+    }
+    if (!current.IsValueCreated)
+      return;
+    await DeferredClose.Close(Widen(current.Value), TimeSpan.FromSeconds(1));
   }
+
+  private static async Task<IAsyncDisposable> Widen(Task<ConnectionMultiplexer> t) => await t;
 }

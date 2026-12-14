@@ -62,7 +62,9 @@ public sealed class ShutdownSequence(
     try
     {
       using var cts = new CancellationTokenSource(timings.InFlightTimeout);
-      await stopServer(cts.Token);
+      // bounded here, not by the delegate: a stop that ignores its token is still
+      // cut off at the in-flight timeout (reported as an incomplete drain)
+      await Task.Run(() => stopServer(cts.Token), CancellationToken.None).WaitAsync(cts.Token);
     }
     catch (OperationCanceledException)
     {
