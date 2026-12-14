@@ -238,15 +238,15 @@ public class BookingServicePrioritizeTests
       return Task.CompletedTask;
     }
 
-    public Task<int> RetryVoids(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+    public Task<int> RetryVoids(DateTime olderThan, int limit = 50, CancellationToken ct = default) => Task.FromResult(0);
 
-    public Task<int> RetryReleases(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+    public Task<int> RetryReleases(DateTime olderThan, int limit = 50, CancellationToken ct = default) => Task.FromResult(0);
 
     public Task<Result<bool>> AdminResolve(Guid chargeId) => Task.FromResult(true.ToResult());
 
     public Task OnChargeEvent(string requestId) => Task.CompletedTask;
 
-    public Task<int> RetryCaptures(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+    public Task<int> RetryCaptures(DateTime olderThan, int limit = 50, CancellationToken ct = default) => Task.FromResult(0);
 
     public Task<Result<bool>> AdminVoid(Guid chargeId) => Task.FromResult(true.ToResult());
   }

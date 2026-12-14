@@ -22,7 +22,7 @@ public interface ICardService
   Task<Result<Unit>> HandleConsentEvent(string consentId);
 
   // retries the pending consent revocations; returns how many reached the gateway
-  Task<int> DrainConsentDisables(int limit);
+  Task<int> DrainConsentDisables(int limit, CancellationToken ct = default);
 
   // The ONE purchase-eligibility rule for a card booking: the user has an ACTIVE saved card
   // (422 card_required) that does not expire before the trip (422 card_expires_before_trip).

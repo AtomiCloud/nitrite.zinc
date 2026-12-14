@@ -19,7 +19,7 @@ public class CardConsentWorker(IServiceScopeFactory scopeFactory, ILogger<CardCo
       {
         await using var scope = scopeFactory.CreateAsyncScope();
         var cards = scope.ServiceProvider.GetRequiredService<ICardService>();
-        var n = await cards.DrainConsentDisables(50);
+        var n = await cards.DrainConsentDisables(50, stoppingToken);
         if (n > 0)
           logger.LogInformation("Revoked {Count} saved-card consent(s) at the gateway", n);
       }

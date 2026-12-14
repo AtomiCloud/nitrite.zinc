@@ -178,4 +178,41 @@ public class CardSettlementTests
     foreach (var name in new[] { nameof(CardController.Charges), nameof(CardController.VoidCharge), nameof(CardController.ResolveCharge) })
       typeof(CardController).GetMethod(name)!.GetCustomAttribute<AuthorizeAttribute>()!.Policy.Should().Be(AuthPolicies.OnlyAdmin);
   }
+
+  [Fact]
+  public async Task A_stopping_host_dispatches_no_further_gateway_effects_and_keeps_the_work_durable()
+  {
+    // Arrange
+    var (s, repo, gw, _) = Make(CardChargeState.Capturing);
+    var voiding = repo.Charges[0] with { Id = Guid.NewGuid(), BookingId = Guid.NewGuid(), State = CardChargeState.Voiding };
+    repo.Charges.Add(voiding);
+    var stopped = new CancellationToken(true);
+
+    // Act
+    var capture = () => s.RetryCaptures(DateTime.UtcNow, 50, stopped);
+    var voids = () => s.RetryVoids(DateTime.UtcNow, 50, stopped);
+
+    // Assert
+    await capture.Should().ThrowAsync<OperationCanceledException>();
+    await voids.Should().ThrowAsync<OperationCanceledException>();
+    gw.Captures.Should().BeEmpty();
+    gw.Voids.Should().BeEmpty();
+    repo.Charges.Select(x => x.State).Should().BeEquivalentTo([CardChargeState.Capturing, CardChargeState.Voiding]);
+  }
+
+  [Fact]
+  public async Task A_stopping_host_stops_the_reconciler_before_it_touches_the_gateway()
+  {
+    // Arrange
+    var (_, repo, gw, c) = Make(CardChargeState.Unknown);
+    var rec = new CardChargeReconciler(repo, gw, new FakeCardRepo(TimeProvider.System), NullLogger<CardChargeReconciler>.Instance);
+
+    // Act
+    var run = () => rec.Run(DateTime.UtcNow.AddHours(1), 50, new CancellationToken(true));
+
+    // Assert
+    await run.Should().ThrowAsync<OperationCanceledException>();
+    gw.Voids.Should().BeEmpty();
+    repo.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+  }
 }

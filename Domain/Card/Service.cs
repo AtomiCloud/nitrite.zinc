@@ -211,7 +211,7 @@ public class CardService(
   }
 
   // revocations are persisted with the state change; this just tries to deliver them now
-  public async Task<int> DrainConsentDisables(int limit)
+  public async Task<int> DrainConsentDisables(int limit, CancellationToken ct = default)
   {
     var jobs = await repo.ListDisableJobs(limit);
     if (jobs.IsFailure())
@@ -222,6 +222,8 @@ public class CardService(
     var done = 0;
     foreach (var job in jobs.SuccessOrDefault()!)
     {
+      // stopping: the remaining jobs stay durable for the next worker
+      ct.ThrowIfCancellationRequested();
       try
       {
         var r = await gateway.DisableConsent(job.ConsentId, $"ssd_{job.Id:N}");

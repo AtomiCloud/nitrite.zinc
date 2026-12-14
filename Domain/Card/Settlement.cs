@@ -59,12 +59,12 @@ public interface ICardSettlement
   Task Void(CardCharge claimed);
 
   // the worker: retry claimed operations older than `olderThan`; each returns how many ended
-  Task<int> RetryCaptures(DateTime olderThan, int limit = 50);
+  Task<int> RetryCaptures(DateTime olderThan, int limit = 50, CancellationToken ct = default);
 
-  Task<int> RetryVoids(DateTime olderThan, int limit = 50);
+  Task<int> RetryVoids(DateTime olderThan, int limit = 50, CancellationToken ct = default);
 
   // holds still open behind a refused capture
-  Task<int> RetryReleases(DateTime olderThan, int limit = 50);
+  Task<int> RetryReleases(DateTime olderThan, int limit = 50, CancellationToken ct = default);
 
   // admin: release one unresolved hold by hand. false = refused (not an open hold, or its booking is
   // still buying / bought / recovering) or the gateway could not confirm the cancel.
@@ -171,7 +171,7 @@ public class CardSettlement(
       await charges.Backoff(c.Id);
   }
 
-  public async Task<int> RetryCaptures(DateTime olderThan, int limit = 50)
+  public async Task<int> RetryCaptures(DateTime olderThan, int limit = 50, CancellationToken ct = default)
   {
     var list = await charges.ListCapturing(olderThan, limit);
     if (list.IsFailure())
@@ -182,6 +182,7 @@ public class CardSettlement(
     var ended = 0;
     foreach (var c in list.SuccessOrDefault()!)
     {
+      ct.ThrowIfCancellationRequested();
       if (DateTime.UtcNow - c.UpdatedAt > AlertAfter)
         logger.LogError("Charge {ChargeId} (booking {BookingId}) has been Capturing for over {Minutes} minutes", c.Id, c.BookingId, AlertAfter.TotalMinutes);
       await this.Capture(c);
@@ -192,7 +193,7 @@ public class CardSettlement(
     return ended;
   }
 
-  public async Task<int> RetryVoids(DateTime olderThan, int limit = 50)
+  public async Task<int> RetryVoids(DateTime olderThan, int limit = 50, CancellationToken ct = default)
   {
     var list = await charges.ListVoiding(olderThan, limit);
     if (list.IsFailure())
@@ -203,6 +204,7 @@ public class CardSettlement(
     var ended = 0;
     foreach (var c in list.SuccessOrDefault()!)
     {
+      ct.ThrowIfCancellationRequested();
       if (DateTime.UtcNow - c.UpdatedAt > AlertAfter)
         logger.LogError("Charge {ChargeId} (booking {BookingId}) has been Voiding for over {Minutes} minutes", c.Id, c.BookingId, AlertAfter.TotalMinutes);
       await this.Void(c);
@@ -213,7 +215,7 @@ public class CardSettlement(
     return ended;
   }
 
-  public async Task<int> RetryReleases(DateTime olderThan, int limit = 50)
+  public async Task<int> RetryReleases(DateTime olderThan, int limit = 50, CancellationToken ct = default)
   {
     var list = await charges.ListReleasePending(olderThan, limit);
     if (list.IsFailure())
@@ -224,6 +226,7 @@ public class CardSettlement(
     var ended = 0;
     foreach (var c in list.SuccessOrDefault()!)
     {
+      ct.ThrowIfCancellationRequested();
       try
       {
         await this.Release(c);

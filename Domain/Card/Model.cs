@@ -218,6 +218,9 @@ public static class CardCodes
   public const string UserUnavailable = "user_unavailable";
   public const string GatewayUnavailable = "gateway_unavailable";
 
+  // a database / infrastructure dependency failed (the cause is kept on the exception, never shown to the caller)
+  public const string DependencyUnavailable = "dependency_unavailable";
+
   // booking buying (CARD-V1 section 2.5)
   public const string CardDeclined = "card_declined";
   public const string CardAuthUnknown = "card_auth_unknown";
