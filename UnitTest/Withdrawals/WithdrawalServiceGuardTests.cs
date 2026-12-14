@@ -41,6 +41,7 @@ public class WithdrawalServiceGuardTests
     var refundGateway = new UnusedRefundGateway();
     var transactionManager = new PassThroughTransactionManager();
     var generator = new TransactionGenerator();
+    var stateGuard = new WithdrawalStateGuard();
     // both rails wide open: this suite exercises the PayNow rail's guards
     // and money movement, not the method policy
     // (WithdrawalSettingsPolicyTests)
@@ -63,12 +64,14 @@ public class WithdrawalServiceGuardTests
       new FourPercentFeeCalculator(),
       gateway,
       refunds,
-      refundGateway,
       settings,
       pool,
       new WithdrawalMethodPolicy(settings, pool),
       new CardRefundApprover(repo, refunds, refundGateway, pool, transactionManager),
-      new WithdrawalReserve(wallet, txn, generator)
+      new WithdrawalReserve(wallet, txn, generator),
+      stateGuard,
+      new ManualSettlementGuard(refunds, pool, gateway, stateGuard),
+      new PayoutReconciler(repo, refunds, refundGateway, gateway, transactionManager)
     );
     return (service, repo, wallet, txn, gateway);
   }
@@ -624,7 +627,7 @@ public class WithdrawalServiceGuardTests
         ConfirmationNumber = "transfer-9",
         Fee = Fee,
         Attempt = 1,
-        ReconcileAttempts = WithdrawalService.MaxReconcileAttempts - 1,
+        ReconcileAttempts = IPayoutReconciler.MaxReconcileAttempts - 1,
       }
     );
     var (service, repo, wallet, _, gateway) = Make(w);
@@ -637,7 +640,7 @@ public class WithdrawalServiceGuardTests
     var result = await service.Reconcile(w.Principal.Id);
 
     result.IsSuccess().Should().BeTrue();
-    repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(WithdrawalService.MaxReconcileAttempts);
+    repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(IPayoutReconciler.MaxReconcileAttempts);
     repo.StatusWrites
       .Should()
       .ContainSingle(s => s.Status == WithdrawStatus.RequireManualIntervention);

@@ -34,7 +34,7 @@ public static class BookingMapper
     {
       Status = (BookStatus)data.Status,
       CompletedAt = data.CompletedAt,
-      LastBuyingAt = data.LastBuyingAt,
+      LastBuyingAt = data.LastBuyingAt.ToInstant(),
       FirstRecoveringAt = data.FirstRecoveringAt.ToInstant(),
     };
 

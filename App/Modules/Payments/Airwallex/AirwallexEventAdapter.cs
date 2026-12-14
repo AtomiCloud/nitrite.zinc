@@ -26,7 +26,7 @@ public class AirwallexEventAdapter
       Amount = evt.Data.Object.Amount,
       CapturedAmount = evt.Data.Object.CapturedAmount,
       Currency = evt.Data.Object.Currency,
-      LastUpdated = DateTime.UtcNow,
+      LastUpdated = DateTimeOffset.UtcNow,
       Status = evt.Data.Object.Status,
       AdditionalData = JsonDocument.Parse("{}"),
     };
