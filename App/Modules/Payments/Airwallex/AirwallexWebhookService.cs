@@ -36,11 +36,35 @@ public class AirwallexWebhookService(
           // payload by sending it once with a wrong signature.
           : new Unauthorized("Incorrect Signature", [], []).ToException()
       )
-      .ThenAwait(_ =>
-        AirwallexEventAdapter.IsTransferEvent(evt) ? this.ProcessTransfer(evt)
-        : AirwallexEventAdapter.IsRefundEvent(evt) ? this.ProcessRefund(evt)
-        : this.ProcessPayment(evt)
-      );
+      .ThenAwait(_ => this.Route(evt));
+  }
+
+  private Task<Result<Unit>> Route(AirwallexEvent evt)
+  {
+    var route = AirwallexWebhookRouter.Classify(evt);
+    switch (route)
+    {
+      case WebhookRoute.Transfer:
+        return this.ProcessTransfer(evt);
+      case WebhookRoute.WithdrawalRefund:
+        return this.ProcessRefund(evt);
+      case WebhookRoute.Deposit:
+        return this.ProcessPayment(evt);
+      // Card handlers land with the card-on-file work packages; until then
+      // acknowledge so Airwallex never retries what we cannot yet act on.
+      case WebhookRoute.CardCharge:
+      case WebhookRoute.CardRefund:
+      case WebhookRoute.CardConsent:
+      default:
+        logger.LogInformation(
+          "Airwallex event '{Name}' (id '{Id}', request '{RequestId}') routed to {Route}: acknowledged, no handler",
+          evt.Name,
+          evt.Data?.Object?.Id,
+          evt.Data?.Object?.RequestId,
+          route
+        );
+        return Task.FromResult(new Unit().ToResult());
+    }
   }
 
   // Constant-time compare of the hex digests; empty never matches.
@@ -58,9 +82,12 @@ public class AirwallexWebhookService(
   private Task<Result<Unit>> ProcessPayment(AirwallexEvent evt)
   {
     var (guid, record, complete) = adapter.ProcessEvent(evt);
+    // the router only sends bare-Guid request ids here; stay safe regardless
+    if (guid == null)
+      return Task.FromResult(new Unit().ToResult());
     return complete
-      ? paymentService.CompleteById(guid, record).Then(_ => new Unit(), Errors.MapNone)
-      : paymentService.UpdateById(guid, record).Then(_ => new Unit(), Errors.MapNone);
+      ? paymentService.CompleteById(guid.Value, record).Then(_ => new Unit(), Errors.MapNone)
+      : paymentService.UpdateById(guid.Value, record).Then(_ => new Unit(), Errors.MapNone);
   }
 
   // Payouts: transfer.* events resolve a Withdrawal

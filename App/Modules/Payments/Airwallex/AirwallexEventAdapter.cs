@@ -17,9 +17,10 @@ public class AirwallexEventAdapter
 
   private static readonly string[] FailedStatuses = AirwallexTransferStatuses.Failed;
 
-  public (Guid, PaymentRecord, bool) ProcessEvent(AirwallexEvent evt)
+  // Id is null when request_id is not a Guid (never throws)
+  public (Guid?, PaymentRecord, bool) ProcessEvent(AirwallexEvent evt)
   {
-    var id = Guid.Parse(evt.Data.Object.RequestId);
+    Guid? id = Guid.TryParse(evt.Data.Object.RequestId, out var parsed) ? parsed : null;
     var record = new PaymentRecord
     {
       Amount = evt.Data.Object.Amount,
