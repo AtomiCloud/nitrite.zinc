@@ -59,6 +59,7 @@ public class AcceleratorCacheTests
 
     // when set, the NEXT version increment waits here (consumed once)
     public TaskCompletionSource? IncrementGate { get; set; }
+    public TaskCompletionSource GateReached { get; } = new();
 
     public Action? OnIncrement { get; set; }
 
@@ -71,7 +72,10 @@ public class AcceleratorCacheTests
       var gate = this.IncrementGate;
       this.IncrementGate = null;
       if (gate is not null)
+      {
+        this.GateReached.TrySetResult();
         await gate.Task;
+      }
       if (fail)
         throw new InvalidOperationException("increment failed");
       var n = long.Parse(this.Data.GetValueOrDefault(key, "0")) + 1;
@@ -550,7 +554,7 @@ public class AcceleratorCacheTests
     store.IncrementGate = new TaskCompletionSource(); // the next (older) operation stalls at its increment
     var gate = store.IncrementGate;
     var older = pod.Invalidate("k"); // observed T1; will SUCCEED once released
-    await Task.Delay(50);
+    await store.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(5)); // deterministically parked at the gate
 
     store.FailIncrement.Add("*");
     store.FailDelete = true;
@@ -695,6 +699,29 @@ public class AcceleratorCacheTests
     var act = async () => await pod.RefreshShared(stop.Token);
     await act.Should().ThrowAsync<OperationCanceledException>();
     store.Data.Keys.Count(k => k.StartsWith("ver:")).Should().Be(1, "no repair was dispatched after stop began");
+  }
+
+  // ZINC-R8-03: cancelled DURING the increment -> no delete and no epoch re-read afterwards
+  [Fact]
+  public async Task Stop_during_the_increment_dispatches_no_further_operation()
+  {
+    // Arrange
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    shared.Entries["k"] = "tok";
+    store.Data["0:k"] = "0|\"cached\"";
+    using var stop = new CancellationTokenSource();
+    store.OnIncrement = () => stop.Cancel(); // stop begins while the increment is in flight
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+
+    // Act
+    var act = async () => await pod.RefreshShared(stop.Token);
+
+    // Assert
+    await act.Should().ThrowAsync<OperationCanceledException>();
+    store.Data.Should().ContainKey("0:k", "the delete after the increment was never dispatched");
+    shared.Entries.Should().ContainKey("k", "the durable token stays for the next worker");
   }
 }
 

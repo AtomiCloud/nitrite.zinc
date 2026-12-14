@@ -13,6 +13,11 @@ public class BookingStorage(IFileRepository file) : IBookingStorage
     return file.Save(BlockStorages.Main, "bookings", Guid.NewGuid().ToString(), stream, true);
   }
 
+  public Task<Result<string>> Save(Stream stream, Func<string, Task<Result<Unit>>> beforeUpload)
+  {
+    return file.Save(BlockStorages.Main, "bookings", Guid.NewGuid().ToString(), stream, true, beforeUpload);
+  }
+
   public Task<Result<string>> Get(string key)
   {
     return file.SignedLink(BlockStorages.Main, key, 60 * 60);

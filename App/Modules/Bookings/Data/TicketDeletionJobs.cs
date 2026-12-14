@@ -99,7 +99,7 @@ public class TicketDeletionJobs(
   // test seam: runs after a job was read and before the drain decides anything about it
   public Func<TicketDeletionJobData, Task>? AfterRead { get; set; }
 
-  public async Task<int> Drain(int limit)
+  public async Task<int> Drain(int limit, CancellationToken ct = default)
   {
     try
     {
@@ -110,10 +110,11 @@ public class TicketDeletionJobs(
         .Where(j => j.DoneAt == null && (j.NextAttemptAt == null || j.NextAttemptAt <= due))
         .OrderBy(j => j.NextAttemptAt ?? j.CreatedAt)
         .Take(limit)
-        .ToListAsync();
+        .ToListAsync(ct);
       var done = 0;
       foreach (var j in jobs)
       {
+        ct.ThrowIfCancellationRequested(); // no new job once stop began
         if (this.AfterRead != null)
           await this.AfterRead(j);
         // an object some booking still points at is never deleted (an upload whose write did commit).
@@ -132,6 +133,7 @@ public class TicketDeletionJobs(
         // referenced but the row changed under us: leave it for the next pass
         if (await db.Bookings.AsNoTracking().AnyAsync(b => b.Ticket == key))
           continue;
+        ct.ThrowIfCancellationRequested(); // before the storage effect; the job stays durable
         var r = await storage.Remove(j.ObjectKey);
         if (r.IsSuccess())
         {
@@ -158,6 +160,10 @@ public class TicketDeletionJobs(
         }
       }
       return done;
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw; // shutdown, not a failure: unfinished jobs remain for the next worker
     }
     catch (Exception e)
     {

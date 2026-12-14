@@ -249,10 +249,12 @@ public sealed class AcceleratorCache : IAcceleratorCache
       var (ok, _) = await this.breaker.Try(() => this.store.Increment(V(e, key)), 0L);
       if (!ok)
         return; // still unreachable: stay quarantined, try on the next poll
+      ct.ThrowIfCancellationRequested(); // the increment finished: dispatch nothing further after stop
       // the key's shared generation advanced: every older cached value is now
       // refused on read (the value carries its generation), so the repair is
       // acknowledged even if the delete below still fails
       await this.breaker.Run(() => this.store.Delete(K(e, key)), false);
+      ct.ThrowIfCancellationRequested(); // before the epoch re-read
       // acknowledge only if the epoch we repaired is STILL the active one; otherwise the
       // durable token stays and the next pass repairs the new epoch
       var after = await this.ReadEpoch();
