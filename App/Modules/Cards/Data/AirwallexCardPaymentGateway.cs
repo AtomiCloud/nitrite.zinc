@@ -1,4 +1,5 @@
 using App.Modules.Payments.Airwallex;
+using Domain.Exceptions;
 using App.StartUp.Options;
 using Domain.Card;
 using Microsoft.Extensions.Options;
@@ -266,6 +267,84 @@ public class AirwallexCardPaymentGateway(
       logger.LogError("Could not settle order {Order} ({Type})", charge.OrderId, e.GetType().Name);
       return false;
     }
+  }
+
+  public async Task<RefundOutcome> Refund(CardRefund refund)
+  {
+    if (refund.IntentId == null)
+      return new RefundOutcome { Kind = RefundKind.Refused, Reason = "no_intent" };
+    try
+    {
+      var r = await client.CreateRefund(
+        new AirwallexCreateRefundReq
+        {
+          RequestId = refund.RequestId,
+          PaymentIntentId = refund.IntentId,
+          Amount = refund.Amount,
+          Reason = "KTMB cancelled the ticket",
+        }
+      );
+      if (r.IsSuccess())
+      {
+        var x = r.SuccessOrDefault()!;
+        // never trust a refund of some other amount / intent
+        if (x.Amount != refund.Amount || (x.PaymentIntentId != null && x.PaymentIntentId != refund.IntentId))
+          return await this.FindByRequest(refund);
+        return Read(x);
+      }
+      // every create failure is ambiguous (the refund may exist): look for OUR request id before judging
+      var found = await this.FindByRequest(refund);
+      if (found.Kind != RefundKind.Unknown)
+        return found;
+      return r.FailureOrDefault() is RefundCreateFailedException e && e.Message.StartsWith("Airwallex refund creation failed (4", StringComparison.Ordinal)
+        ? new RefundOutcome { Kind = RefundKind.Refused, Reason = e.Diagnostic.Length > 120 ? e.Diagnostic[..120] : e.Diagnostic }
+        : found;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Refund {Request} failed unexpectedly", refund.RequestId);
+      return new RefundOutcome { Kind = RefundKind.Unknown };
+    }
+  }
+
+  public async Task<RefundOutcome> GetRefund(string gatewayRefundId)
+  {
+    try
+    {
+      var r = await client.GetRefund(gatewayRefundId);
+      if (r.IsFailure())
+        return new RefundOutcome { Kind = RefundKind.Unknown };
+      return r.SuccessOrDefault() is { } x ? Read(x) : new RefundOutcome { Kind = RefundKind.Unknown };
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Refund lookup {RefundId} failed unexpectedly", gatewayRefundId);
+      return new RefundOutcome { Kind = RefundKind.Unknown };
+    }
+  }
+
+  // the gateway listing is the proof of whether a create took effect
+  private async Task<RefundOutcome> FindByRequest(CardRefund refund)
+  {
+    var l = await client.ListRefundsByPaymentIntent(refund.IntentId!);
+    if (l.IsFailure())
+      return new RefundOutcome { Kind = RefundKind.Unknown };
+    var hit = l.SuccessOrDefault()!.FirstOrDefault(x => x.RequestId == refund.RequestId);
+    return hit == null ? new RefundOutcome { Kind = RefundKind.Unknown } : Read(hit);
+  }
+
+  private static RefundOutcome Read(AirwallexRefundRes x)
+  {
+    var s = CardRefundService.Map(x.Status ?? "");
+    if (s == CardRefundStatus.Failed)
+      return new RefundOutcome { Kind = RefundKind.Refused, RefundId = x.Id, Reason = "gateway_failed" };
+    return new RefundOutcome
+    {
+      Kind = RefundKind.Created,
+      RefundId = x.Id,
+      Status = s ?? CardRefundStatus.Accepted,
+      Arn = x.AcquirerReferenceNumber,
+    };
   }
 
   // Airwallex answers a capture the card side refused with one of these codes

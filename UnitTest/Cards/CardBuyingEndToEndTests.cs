@@ -64,6 +64,21 @@ public class CardBuyingEndToEndTests
       this.Sent.Add(n);
       return Task.FromResult(new Unit().ToResult());
     }
+
+    public readonly List<CardRefundNotice> Terminated = [];
+    public readonly List<CardRefundNotice> RefundSent = [];
+
+    public Task<Result<Unit>> NotifyCardTerminated(CardRefundNotice n)
+    {
+      this.Terminated.Add(n);
+      return Task.FromResult(new Unit().ToResult());
+    }
+
+    public Task<Result<Unit>> NotifyCardRefundSent(CardRefundNotice n)
+    {
+      this.RefundSent.Add(n);
+      return Task.FromResult(new Unit().ToResult());
+    }
   }
 
   private sealed class World

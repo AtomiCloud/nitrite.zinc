@@ -27,7 +27,8 @@ public class CardController(
   IOptions<PaymentOption> paymentOptions,
   IAuthHelper authHelper,
   ICardChargeRepository chargeRepo,
-  ICardSettlement settlement
+  ICardSettlement settlement,
+  ICardRefunds refunds
 ) : AtomiControllerBase(authHelper)
 {
   private Task<Result<Unit>> Enabled() =>
@@ -54,6 +55,27 @@ public class CardController(
       .Enabled()
       .ThenAwait(_ => chargeRepo.ListByState(st, Math.Clamp(limit, 1, 500)))
       .Then(l => l.Select(c => c.ToRes()), Errors.MapNone);
+    return this.ReturnResult(r);
+  }
+
+  // admin worklist: refunds in a status (Failed, Requested, ...)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("refunds")]
+  public async Task<ActionResult<IEnumerable<CardRefundRes>>> Refunds([FromQuery] string status = "Failed", [FromQuery] int limit = 100)
+  {
+    if (!Enum.TryParse<CardRefundStatus>(status, true, out var st))
+      return this.BadRequest("Unknown refund status");
+    var r = await this
+      .Enabled()
+      .ThenAwait(_ => refunds.List(st, Math.Clamp(limit, 1, 500)))
+      .Then(l => l.Select(x => x.ToRes()), Errors.MapNone);
+    return this.ReturnResult(r);
+  }
+
+  // admin: send a Failed refund again (same request id, so the gateway never doubles it)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refunds/{id:guid}/retry")]
+  public async Task<ActionResult<bool>> RetryRefund(Guid id)
+  {
+    var r = await this.Enabled().ThenAwait(_ => refunds.AdminRetry(id));
     return this.ReturnResult(r);
   }
 

@@ -220,6 +220,12 @@ public interface ICardPaymentGateway
   // capture the authorisation ("ssk_{chargeId}", idempotent); never throws
   Task<CaptureOutcome> Capture(CardCharge charge);
 
+  // refund a captured charge ("ssr_{refundId}", idempotent); never throws
+  Task<RefundOutcome> Refund(CardRefund refund);
+
+  // what the gateway says about a refund it already accepted
+  Task<RefundOutcome> GetRefund(string gatewayRefundId);
+
   // cancel an authorisation ("ssv_{chargeId}"); true when the gateway confirms it is cancelled
   Task<bool> Void(Guid chargeId, string intentId);
 
@@ -258,4 +264,10 @@ public record CardDeclinedNotice
 public interface ICardNotificationService
 {
   Task<Result<Unit>> NotifyCardDeclined(CardDeclinedNotice notice);
+
+  // a card booking was terminated: "Refund of S$X will go to your card ••4242 once KTMB confirms"
+  Task<Result<Unit>> NotifyCardTerminated(CardRefundNotice notice);
+
+  // the gateway accepted the refund: "usually 5-10 business days"
+  Task<Result<Unit>> NotifyCardRefundSent(CardRefundNotice notice);
 }
