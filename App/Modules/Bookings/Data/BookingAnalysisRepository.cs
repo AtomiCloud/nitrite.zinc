@@ -5,6 +5,7 @@ using App.Utility;
 using CSharp_Result;
 using Domain;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Payment;
 using Domain.Transaction;
 using Microsoft.EntityFrameworkCore;
@@ -243,6 +244,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             LIMIT 1
           ) fx ON TRUE
           WHERE b."Status" = {completed}
+            AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
             AND b."CompletedAt" IS NOT NULL
             AND b."CompletedAt" >= {afterUtc}
             AND b."CompletedAt" < {beforeUtc}
@@ -286,6 +288,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       // range already carry one (mirrors the gateway-fee coverage)
       var completedInRange = db.Bookings.Where(b =>
         b.Status == completed
+        && b.CompletedAt != null
         && b.CompletedAt != null
         && b.CompletedAt >= afterUtc
         && b.CompletedAt < beforeUtc
@@ -566,6 +569,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             LIMIT 1
           ) fx ON TRUE
           WHERE b."Status" = {completed}
+            AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
             AND b."Date" >= {after}
             AND b."Date" <= {before}
           GROUP BY b."Date", b."Direction", b."Time"
@@ -1086,6 +1090,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         FROM "Bookings" b
         CROSS JOIN LATERAL jsonb_array_elements(b."PriceBreakdown" -> 'Lines') AS l
         WHERE b."Status" = {completed}
+          AND (b."PaymentMethod" = 0 OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" = 6))
           AND b."CompletedAt" IS NOT NULL
           AND b."CompletedAt" >= {afterUtc}
           AND b."CompletedAt" < {beforeUtc}

@@ -34,6 +34,11 @@ public class CardChargeSweepWorker(
         var rep = await reconciler.Run(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2));
         if (rep.Voided > 0)
           logger.LogWarning("{Count} unresolved card hold(s) released", rep.Voided);
+        // a ticket was delivered but the capture did not finish (crash / outage): same request id, retried
+        var settlement = scope.ServiceProvider.GetRequiredService<ICardSettlement>();
+        var captured = await settlement.RetryCaptures(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1));
+        if (captured > 0)
+          logger.LogInformation("{Count} pending card capture(s) finished", captured);
       }
       catch (Exception e) when (e is not OperationCanceledException)
       {
