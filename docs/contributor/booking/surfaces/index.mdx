@@ -1,0 +1,12 @@
+---
+title: 'Booking -- Surfaces'
+description: 'Surface map for the booking module'
+---
+
+All routes are under `api/v1/Booking`. Authorization names come from [JWT validation and roles](../../auth/features/jwt-validation.mdx).
+
+| Surface                                  | Audience                         | Policy                      |
+| ---------------------------------------- | -------------------------------- | --------------------------- |
+| [User endpoints](./user-endpoints.mdx)   | The site, for the signed-in user | `Authorize`, owner or admin |
+| [Robot endpoints](./robot-endpoints.mdx) | tin and helium                   | `AdminOrTin`                |
+| [Admin endpoints](./admin-endpoints.mdx) | Admins in the site               | `OnlyAdmin`                 |

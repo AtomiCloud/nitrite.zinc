@@ -84,7 +84,7 @@ namespace App.Migrations
       migrationBuilder.CreateIndex(
           name: "IX_KtmbCosts_Direction_EffectiveAt",
           table: "KtmbCosts",
-          columns: new[] { "Direction", "EffectiveAt" });
+          columns: ["Direction", "EffectiveAt"]);
     }
 
     /// <inheritdoc />

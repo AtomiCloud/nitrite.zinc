@@ -1,0 +1,20 @@
+---
+title: 'Payment webhook'
+description: 'POST api/v1/Payment/webhook, the Airwallex callback'
+---
+
+`POST /api/v1/Payment/webhook` is anonymous. Trust comes from the signature, not from a bearer token.
+
+| Header        | Meaning                               |
+| ------------- | ------------------------------------- |
+| `x-timestamp` | Timestamp the gateway signed          |
+| `x-signature` | Hex HMAC over timestamp plus raw body |
+
+| Outcome                    | Status                             |
+| -------------------------- | ---------------------------------- |
+| Verified and handled       | 200                                |
+| Verified and ignored       | 200                                |
+| Signature missing or wrong | `Unauthorized` problem             |
+| Handler failure            | non-2xx, so the gateway redelivers |
+
+Details: [webhook processing](../features/webhook-processing.mdx).

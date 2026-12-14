@@ -61,3 +61,9 @@ public sealed class ShutdownSequence(
     return 0;
   }
 }
+
+// Exit codes of the migration Job (128 + signal number, as a shell reports a signal exit).
+public static class MigrationExitCodes
+{
+  public const int Sigterm = 143;
+}

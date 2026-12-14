@@ -1,0 +1,12 @@
+---
+title: 'Withdrawal -- Surfaces'
+description: 'Surface map for the withdrawal module'
+---
+
+All routes are under `api/v1/Withdrawal`.
+
+| Surface                                  | Audience                         | Policy                      |
+| ---------------------------------------- | -------------------------------- | --------------------------- |
+| [User endpoints](./user-endpoints.mdx)   | The site, for the signed-in user | `Authorize`, owner or admin |
+| [Robot endpoints](./robot-endpoints.mdx) | tin                              | `AdminOrTin`                |
+| [Admin endpoints](./admin-endpoints.mdx) | Admins in the site               | `OnlyAdmin`                 |

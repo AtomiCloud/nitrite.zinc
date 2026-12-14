@@ -246,8 +246,10 @@ public class WithdrawalExporterTests
   public async Task Keyset_paging_does_not_skip_rows_when_a_written_row_is_removed_between_pages()
   {
     var withdrawals = Enumerable.Range(0, 205).Select(index => MakeWithdrawal(index)).ToArray();
-    var repository = new FakeExportRepository(withdrawals);
-    repository.AfterFirstPage = fake => fake.Remove(withdrawals[50].Principal.Id);
+    var repository = new FakeExportRepository(withdrawals)
+    {
+      AfterFirstPage = fake => fake.Remove(withdrawals[50].Principal.Id)
+    };
     var exporter = new WithdrawalExporter(repository, new FakeStorage());
 
     var prepared = await exporter.Prepare(new WithdrawalSearch());

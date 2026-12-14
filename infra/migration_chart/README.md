@@ -23,6 +23,7 @@ A Chart to migrate .NET Microservice
 | nodeSelector | object | `{}` |  |
 | podAnnotations | object | `{}` |  |
 | podSecurityContext | object | `{}` |  |
+| preStopSleepSeconds | int | `3` | preStop sleep, the same as the API (diene-corpus cache-and-drain §2) |
 | resources | object | `{}` |  |
 | securityContext | object | `{}` |  |
 | serviceAccount.annotations | object | `{}` |  |
@@ -32,6 +33,7 @@ A Chart to migrate .NET Microservice
 | serviceTree.module | string | `"migration"` |  |
 | serviceTree.platform | string | `"nitrite"` |  |
 | serviceTree.service | string | `"dotnet"` |  |
+| terminationGracePeriodSeconds | int | `18` | Seconds the kubelet waits after SIGTERM before SIGKILL; the same budget as the API (diene-corpus cache-and-drain §2). The job cancels its migration on SIGTERM. |
 | tolerations | list | `[]` |  |
 | topologySpreadConstraints | object | `{}` |  |
 

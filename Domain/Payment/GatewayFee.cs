@@ -268,7 +268,7 @@ public class GatewayFeeSyncService(
     return new GatewayFeeSyncResult
     {
       Synced = synced,
-      Missing = missing.ToArray(),
+      Missing = [.. missing],
       HasMore = hasMore,
     };
   }
@@ -312,7 +312,7 @@ public class GatewayFeeSyncRunner(
     var missing = new HashSet<string>();
     while (batches < maxBatches && !ct.IsCancellationRequested)
     {
-      var r = await service.Sync(new GatewayFeeSyncQuery { ExcludeSourceIds = missing.ToArray() });
+      var r = await service.Sync(new GatewayFeeSyncQuery { ExcludeSourceIds = [.. missing] });
       if (!r.IsSuccess())
         return r.FailureOrDefault();
 

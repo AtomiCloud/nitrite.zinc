@@ -1,0 +1,28 @@
+---
+title: 'Excluded departures'
+description: 'A booking must name a train that runs: in the timetable and not excluded for that day'
+date: 2026-12-14
+status: stable
+tags: [schedule, booking, validation]
+concepts:
+  - ../concepts/confirmed-day.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/schedule-endpoints.mdx
+---
+
+Code: `Domain/Booking/BookingTimeslot.cs`.
+
+Each schedule lists times KTMB does not run, per direction (`JToWExcluded`, `WToJExcluded`). Before a booking is created, `BookingTimeslot.Validate` requires that its time:
+
+1. exists in the timetable for its direction, and
+2. is not excluded by that date's schedule.
+
+It **fails open** only where there is nothing to check against:
+
+| Missing data                   | Result                                                                |
+| ------------------------------ | --------------------------------------------------------------------- |
+| No timetable for the direction | The timetable check passes (a fresh environment)                      |
+| No schedule row for the date   | The check passes; KTMB has not released the day, pre-orders stay open |
+
+A stale or hand-edited purchase link, for example a time that only runs in the other direction, is rejected instead of queued for a train that does not exist. See [purchase](../../booking/features/purchase.mdx) for where this sits among the other checks.

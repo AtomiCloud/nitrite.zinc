@@ -13,7 +13,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_Withdrawals_CreatedAt_Id",
                 table: "Withdrawals",
-                columns: new[] { "CreatedAt", "Id" });
+                columns: ["CreatedAt", "Id"]);
         }
 
         /// <inheritdoc />

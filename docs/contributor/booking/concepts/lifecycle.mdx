@@ -1,0 +1,48 @@
+---
+title: 'Booking lifecycle'
+description: 'Booking statuses, end states and which actor moves a booking'
+---
+
+`BookStatus` in `Domain/Booking/Model.cs`; transitions are enforced in `Domain/Booking/Service.cs`. Definitions are in the [vocabulary](../../../developer/ul/booking.md).
+
+```mermaid
+stateDiagram-v2
+  [*] --> Pending: purchase
+  Pending --> Buying: buying
+  Buying --> Pending: revert
+  Buying --> Completed: complete
+  Buying --> Recovering: recovering
+  Recovering --> Pending: recover-revert
+  Pending --> Cancelled: cancel
+  Pending --> Refunded: refund
+  Completed --> Terminated: terminate
+  Recovering --> Duplicate: duplicate
+  Recovering --> RequireManualIntervention: manual-intervention
+  RequireManualIntervention --> Completed: complete
+```
+
+The diagram shows the main paths. Rules the diagram leaves out:
+
+- `revert` moves a `Buying` booking with no booking number back to `Pending` once it has been stuck past a threshold. With `force` it also accepts `RequireManualIntervention`.
+- `cancel` accepts `Pending`, or `RequireManualIntervention` with no booking number.
+- `refund` requires `Pending`.
+- `duplicate` accepts `Recovering` or `RequireManualIntervention` with no booking number, refunds in full and ends in `Duplicate`.
+- `terminate` requires a bought ticket (`Completed`).
+- `complete-no-collect` ends an uncompleted `Pending`, `Buying`, `Recovering` or `RequireManualIntervention` booking as `Completed` without collecting money.
+- `manual-intervention` is refused from an end state.
+
+| Status group | Statuses                                              |
+| ------------ | ----------------------------------------------------- |
+| Active       | Pending, Buying, Recovering                           |
+| End states   | Completed, Cancelled, Refunded, Terminated, Duplicate |
+| Human queue  | RequireManualIntervention                             |
+
+## Who moves a booking
+
+| Actor | Moves                                                                                  |
+| ----- | -------------------------------------------------------------------------------------- |
+| User  | Purchase, cancel, terminate, prioritise, own bookings only                             |
+| Robot | Buying, complete, revert, refund, recovering, duplicate, manual intervention, evidence |
+| Admin | Everything the robot can, plus analysis and settings                                   |
+
+See [user](../surfaces/user-endpoints.mdx), [robot](../surfaces/robot-endpoints.mdx) and [admin](../surfaces/admin-endpoints.mdx) endpoints.

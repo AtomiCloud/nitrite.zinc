@@ -1,0 +1,37 @@
+---
+title: 'Withdrawal lifecycle'
+description: 'Statuses, the wallet reserve and which actor moves a withdrawal'
+---
+
+`WithdrawStatus` in `Domain/Withdrawal/Model.cs`. Definitions are in the [vocabulary](../../../developer/ul/withdrawal.md).
+
+```mermaid
+stateDiagram-v2
+  [*] --> Pending: create (reserve)
+  Pending --> Processing: approve
+  Pending --> Rejected: reject
+  Pending --> Cancel: user cancel
+  Processing --> Completed: webhook or force-complete
+  Processing --> Pending: transfer failed (webhook)
+  Pending --> Completed: manual complete (receipt)
+  Processing --> RequireManualIntervention: reconcile limit
+  RequireManualIntervention --> Pending: requeue
+  RequireManualIntervention --> Completed: force-complete
+  RequireManualIntervention --> Rejected: reject
+```
+
+The diagram shows the main paths; the service enforces the exact guards.
+
+## Reserve
+
+Creating a withdrawal moves the amount from `Usable` into `WithdrawReserve`. Rejecting or cancelling returns it. Completing collects the full reserved amount as two ledger transactions: the net payout and the fee to the withdrawal-fee account. A zero fee books only the payout (`WithdrawalReserve.Collect`).
+
+## Actors
+
+| Actor | Moves                                                                       |
+| ----- | --------------------------------------------------------------------------- |
+| User  | Create, cancel (own withdrawals)                                            |
+| Robot | Approve, reconcile                                                          |
+| Admin | Approve, reject, requeue, force-complete, manual complete, delete, settings |
+
+See [user](../surfaces/user-endpoints.mdx), [robot](../surfaces/robot-endpoints.mdx) and [admin](../surfaces/admin-endpoints.mdx) endpoints.

@@ -1,0 +1,33 @@
+---
+title: 'Deposit'
+description: 'A captured payment credits the wallet and may collect a deposit fee'
+date: 2026-12-14
+status: stable
+tags: [payment, deposit, wallet]
+concepts:
+  - ../concepts/captured-payment.mdx
+  - ../concepts/payment-gateway.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/payment-endpoints.mdx
+  - ../surfaces/webhook.mdx
+---
+
+A deposit is a captured payment that credits `Usable` in the user's wallet.
+
+## Flow
+
+1. The site calls `POST Payment/{walletId}` with an amount and currency. The wallet must belong to the caller, and top-up must be switched on.
+2. Zinc creates a payment intent at the gateway with a fresh request id (a bare GUID) and stores the payment with the gateway's `ExternalReference`.
+3. The user pays at the gateway.
+4. The gateway sends `payment_intent.*` webhooks. The router sends events whose request id is a bare GUID to the deposit handler, see [webhook processing](./webhook-processing.mdx).
+5. When the status becomes captured, zinc books the deposit transaction against the wallet and links it to the payment.
+6. The deposit fee charger then collects the configured deposit fee out of `Usable` into the fee account as its own ledger row. The full captured amount is deposited first, the default fee is zero, and the fee is capped at the amount so it can never overdraw.
+
+## Status history
+
+`PaymentPrincipal.Statuses` records each status and the time it was seen. `CapturedAmount` can be lower than `Amount`; the wallet is credited with what was captured.
+
+## Admin tools
+
+Admins can search payments, list captured intents (the evidence behind deposit totals), read one by id or reference, and delete a payment record.

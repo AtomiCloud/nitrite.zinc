@@ -1,0 +1,15 @@
+---
+title: 'Schedule endpoints'
+description: 'Routes under api/v1/Schedule'
+---
+
+| Route                    | Policy       | What it does                             |
+| ------------------------ | ------------ | ---------------------------------------- |
+| `GET /{Date}`            | anonymous    | One day's schedule, date as `dd-MM-yyyy` |
+| `GET /range/{From}/{To}` | anonymous    | Schedules for an inclusive date range    |
+| `GET /latest`            | `AdminOrTin` | The latest date that has a schedule      |
+| `PUT /{Date}`            | `AdminOrTin` | Replace one day's record                 |
+| `PUT /bulk`              | `AdminOrTin` | Replace many days in one call            |
+| `DELETE /{Date}`         | `OnlyAdmin`  | Delete a day                             |
+
+Behaviour: [schedule sync](../features/schedule-sync.mdx). Roles: [JWT validation and roles](../../auth/features/jwt-validation.mdx).

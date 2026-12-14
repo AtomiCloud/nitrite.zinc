@@ -49,7 +49,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_InvoicePartners_Suffix_EffectiveAt",
                 table: "InvoicePartners",
-                columns: new[] { "Suffix", "EffectiveAt" });
+                columns: ["Suffix", "EffectiveAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_InvoiceSettings_EffectiveAt",

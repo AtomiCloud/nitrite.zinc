@@ -1,0 +1,13 @@
+---
+title: 'Captured payment'
+description: 'Only money the gateway has collected credits a wallet'
+---
+
+A payment intent can exist, be authorised, fail or be abandoned without any money moving. Zinc credits a wallet only when the gateway reports the intent as **captured**.
+
+- `Amount` is what was asked for. `CapturedAmount` is what was collected and can be lower.
+- Deposits are booked against `CapturedAmount`.
+- `CapturedPayment` is the read view of one captured intent. Admin deposit totals and the refundable pool for [card refunds](../../withdrawal/concepts/refundable-pool.mdx) are computed from captured payments.
+- Say **captured**, not "paid", for collected money; see the [vocabulary](../../../developer/ul/payment.md).
+
+Because webhooks can arrive twice or out of order, status handling is idempotent, see [webhook processing](../features/webhook-processing.mdx).

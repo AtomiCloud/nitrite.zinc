@@ -1,0 +1,28 @@
+---
+title: 'Card refund'
+description: 'A card-refund withdrawal is split into refund fragments, one per funding payment, oldest first'
+date: 2026-12-14
+status: stable
+tags: [withdrawal, refund, card]
+concepts:
+  - ../concepts/refundable-pool.mdx
+  - ../concepts/lifecycle.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/user-endpoints.mdx
+  - ../surfaces/admin-endpoints.mdx
+---
+
+Code: `Domain/Withdrawal/RefundPlanner.cs`, `CardRefundApprover.cs`, `App/Modules/Withdrawals/Data/AirwallexRefundGateway.cs`.
+
+## Planning
+
+`RefundPlanner.Plan` walks the refundable pool **oldest payment first** and takes `min(remaining, refundable)` from each payment until the net amount is covered. It is deterministic: the same pool and net always give the same plan, which makes the gateway request ids idempotent. If the pool cannot cover the net, the plan fails with `InsufficientRefundablePoolException` and reports how much the pool could cover.
+
+## Approval
+
+Approval creates one gateway refund per planned fragment (`WithdrawalRefundFragment`), each tracking its own `RefundFragmentStatus`. `refund.*` webhooks settle fragments and the withdrawal moves from `Processing` to `Completed` through the refund settlement path (`Service.cs`: "Refund settlement requires an approved withdrawal with payout bookkeeping").
+
+## Evidence and ARN
+
+A fragment is the evidence of where money went. The Acquirer Reference Number (ARN) of a settled refund is captured on the settle path. `RefundArnBackfillWorker` runs hourly, drains a bounded slice of settled fragments that lack an ARN, and logs and retries on failure, because the gateway forgets a refund two years after creation.

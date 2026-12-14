@@ -47,7 +47,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_BookingKtmbChecks_BookingId_RequestedAt",
                 table: "BookingKtmbChecks",
-                columns: new[] { "BookingId", "RequestedAt" });
+                columns: ["BookingId", "RequestedAt"]);
         }
 
         /// <inheritdoc />

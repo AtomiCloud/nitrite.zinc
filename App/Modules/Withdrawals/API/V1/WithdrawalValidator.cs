@@ -1,7 +1,7 @@
+using System.Linq.Expressions;
 using App.Utility;
 using Domain.Withdrawal;
 using FluentValidation;
-using System.Linq.Expressions;
 
 namespace App.Modules.Withdrawals.API.V1;
 
@@ -36,7 +36,7 @@ public class ExportWithdrawalQueryValidator : AbstractValidator<ExportWithdrawal
   }
 }
 
-file static class WithdrawalQueryRules
+static file class WithdrawalQueryRules
 {
   private static readonly string[] Statuses = Enum.GetNames<WithdrawStatus>();
 

@@ -1,0 +1,28 @@
+---
+title: 'Schedule'
+description: 'The per-day KTMB schedule zinc stores so bookings only target trains that run'
+---
+
+A schedule is one day's record of which departures KTMB does not run and whether the day is confirmed. Helium scrapes KTMB and writes schedules; zinc stores them, serves them to the site and uses them to reject bookings for trains that do not exist.
+
+Code lives in `Domain/Schedule/` and `App/Modules/Schedules/`. The vocabulary is in [Schedule vocabulary](../../developer/ul/schedule.md).
+
+## What this module owns
+
+- One schedule row per date: `Confirmed`, `JToWExcluded` and `WToJExcluded`, see [excluded departures](./features/excluded-departures.mdx).
+- Reading schedules by date and by range, and the latest known date, see [schedule sync](./features/schedule-sync.mdx).
+
+## What this module does not own
+
+- The regular timetable per direction. That is the timings module; a schedule only excludes times from it.
+- Scraping KTMB. That is helium, a client of the [robot endpoints](./surfaces/schedule-endpoints.mdx).
+- The booking check that uses the schedule, which lives in the [booking purchase](../booking/features/purchase.mdx) path.
+
+## Map
+
+| Section                          | Start here                         |
+| -------------------------------- | ---------------------------------- |
+| [Features](./features/index.mdx) | Schedule sync, excluded departures |
+| [Concepts](./concepts/index.mdx) | Confirmed versus unconfirmed days  |
+| [Surfaces](./surfaces/index.mdx) | Schedule endpoints                 |
+| Related                          | [Booking](../booking/overview.mdx) |

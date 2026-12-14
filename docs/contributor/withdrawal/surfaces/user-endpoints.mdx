@@ -1,0 +1,16 @@
+---
+title: 'Withdrawal user endpoints'
+description: 'Endpoints the site calls for the signed-in user'
+---
+
+A `userId` that is not the caller needs the admin role.
+
+| Route                        | What it does                                                  |
+| ---------------------------- | ------------------------------------------------------------- |
+| `GET /`                      | Search withdrawals                                            |
+| `GET /{id}`                  | One withdrawal                                                |
+| `GET /fee`                   | The withdrawal fee                                            |
+| `GET /settings/current`      | Method availability for the create dialog                     |
+| `GET /refundable/{userId}`   | The user's [refundable pool](../concepts/refundable-pool.mdx) |
+| `POST /{userId}`             | Create a withdrawal; 404 when withdrawal is switched off      |
+| `POST /{userId}/{id}/cancel` | Cancel a pending withdrawal with a note                       |

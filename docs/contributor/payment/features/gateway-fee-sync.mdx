@@ -1,0 +1,28 @@
+---
+title: 'Gateway fee sync'
+description: 'An hourly worker records gateway fees and KTMB card top-ups, and an endpoint runs the same sync'
+date: 2026-12-14
+status: stable
+tags: [payment, fees, worker, invoice]
+concepts:
+  - ../concepts/captured-payment.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/payment-endpoints.mdx
+---
+
+Code: `App/Modules/Payments/GatewayFeeSyncWorker.cs`, `Data/GatewayFeeRepository.cs`, `Data/KtmbTopupRepository.cs`.
+
+## What a tick does
+
+Every hour (`GatewayFeeSyncWorker.Interval`) the worker runs the same sync as `POST Payment/gateway-fees/sync`:
+
+1. Drain the pending backlog of payment and payout fees in bounded batches. Gateway calls stay sequential.
+2. Sweep account-level fee transactions, which are fees billed against no movement zinc tracks. The first run reads the full history; later runs are incremental with an overlap window.
+3. Sweep KTMB card top-ups from the issuing ledger. Their blended MYR to SGD rate feeds the partner invoice.
+
+The first run after a deploy backfills history over a few hours. Failures are logged and retried on the next tick; the worker never takes the API down.
+
+## Records
+
+A `GatewayFeeRecord` ties a fee to a payment or to a gateway account line (`GatewayFeeSourceType`). A `KtmbTopupRecord` is one top-up of the KTMB card.

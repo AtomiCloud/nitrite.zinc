@@ -67,7 +67,7 @@ public class ExtraRolesPricingTests
   {
     var service = Make([RoleDiscount("vip", 5m)]);
 
-    string[] union = [.. new[] { "vip" }.Union(Array.Empty<string>())];
+    string[] union = [.. new[] { "vip" }.Union([])];
     var result = await service.Materialize("user-1", union, Spec);
 
     result.SuccessOrDefault().Final.Should().Be(15m, "token-role targeting is unchanged");

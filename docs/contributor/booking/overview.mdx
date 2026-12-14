@@ -1,0 +1,33 @@
+---
+title: 'Booking'
+description: 'How zinc takes, queues, hands to the robot and settles a ticket booking'
+---
+
+A booking is a user's request to hold one KTMB ticket for a Timeslot (a date, a departure time and a direction). Zinc prices it, takes the money from the user's wallet, queues it, and records what the robot (tin) did with it. Tin buys the ticket at KTMB; zinc never talks to KTMB.
+
+Code lives in `Domain/Booking/` (rules, no I/O) and `App/Modules/Bookings/` (controller, repositories, queue). The vocabulary is in [Booking vocabulary](../../developer/ul/booking.md).
+
+## What this module owns
+
+- The booking lifecycle and its status transitions, see [lifecycle](./concepts/lifecycle.mdx).
+- The purchase queue per Timeslot, with priority, see [priority queue](./features/priority-queue.mdx).
+- The purchase path: timing cut-off, timeslot check, price quote, wallet reserve, see [purchase](./features/purchase.mdx).
+- The retry loop for duplicate-passport rejections, see [recovery](./features/recovery.mdx).
+- Evidence the robot reports back: ticket, KTMB cost, KTMB refund and KTMB checks.
+- Admin analysis (stats, profit, P&L) and the KTMB cost and FX settings.
+
+## What this module does not own
+
+- Wallet balances and ledger rows: the wallet and transaction modules. A booking only asks them to reserve, collect or refund.
+- The price policies and discounts: the cost and discount modules compute the price a booking is charged.
+- The timetable and the day's excluded departures: see the [schedule module](../schedule/overview.mdx).
+- Buying at KTMB. That is tin, and tin is a zinc client, see [robot endpoints](./surfaces/robot-endpoints.mdx).
+
+## Map
+
+| Section                          | Start here                                                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| [Features](./features/index.mdx) | Purchase, priority queue, recovery                                                                                 |
+| [Concepts](./concepts/index.mdx) | Lifecycle, purchase timing                                                                                         |
+| [Surfaces](./surfaces/index.mdx) | User, robot and admin endpoints                                                                                    |
+| Related                          | [Schedule](../schedule/overview.mdx), [Payment](../payment/overview.mdx), [Withdrawal](../withdrawal/overview.mdx) |

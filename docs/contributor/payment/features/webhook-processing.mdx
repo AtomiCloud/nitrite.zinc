@@ -1,0 +1,36 @@
+---
+title: 'Webhook processing'
+description: 'Verify the Airwallex signature on the raw body, then route the event by name and request id'
+date: 2026-12-14
+status: stable
+tags: [payment, webhook, airwallex, security]
+concepts:
+  - ../concepts/payment-gateway.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/webhook.mdx
+---
+
+Code: `App/Modules/Payments/Airwallex/AirwallexWebhookService.cs`, `AirwallexWebhookRouter.cs`, `AirwallexHmacCalculator.cs`.
+
+## Verification
+
+- The endpoint reads the **raw request bytes**; the body is not model-bound.
+- The signature is an HMAC over the timestamp header and the raw body, compared in constant time with the `x-signature` header. Empty values never match.
+- A wrong signature returns an `Unauthorized` error that never echoes the expected digest. Echoing it would let anyone forge a signature.
+- Only after verification is the body parsed. A signed body that is not a JSON object is acknowledged and ignored.
+
+## Routing
+
+`AirwallexWebhookRouter.Classify` is pure and never throws. Anything unrecognised routes to `Ignore` so the endpoint answers 200.
+
+| Event name starts with                           | Condition on the request id       | Route              | Effect                                                                      |
+| ------------------------------------------------ | --------------------------------- | ------------------ | --------------------------------------------------------------------------- |
+| `transfer`                                       | any                               | `Transfer`         | Resolves a [withdrawal payout](../../withdrawal/features/payout.mdx)        |
+| `refund.`                                        | not `ssr_` prefixed               | `WithdrawalRefund` | Settles a [card refund](../../withdrawal/features/card-refund.mdx) fragment |
+| `payment_intent.`                                | a bare GUID                       | `Deposit`          | Moves a [deposit](./deposit.mdx)                                            |
+| `refund.`, `payment_intent.`, `payment_consent.` | `ssr_`, `ssa_` prefix, or consent | card routes        | Acknowledged; owned by the card work                                        |
+
+## Acknowledgement rules
+
+Airwallex treats HTTP 200 as delivered. Every success, including events zinc ignores on purpose, returns 200. Every failure is non-2xx, so the gateway redelivers (for about three days). Handlers must therefore be idempotent.

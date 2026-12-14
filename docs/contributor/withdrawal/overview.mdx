@@ -1,0 +1,32 @@
+---
+title: 'Withdrawal'
+description: 'How a user takes money out of a wallet by PayNow or by refund to the funding cards'
+---
+
+A withdrawal moves money out of a user's wallet. The amount is reserved when the user asks, then paid out either by a PayNow transfer or by refunding the cards that funded the wallet. Both rails run through the payment gateway (Airwallex) and settle by webhook.
+
+Code lives in `Domain/Withdrawal/` (rules, planner, reconciliation) and `App/Modules/Withdrawals/` (controller, repositories, gateways, ARN worker). The vocabulary is in [Withdrawal vocabulary](../../developer/ul/withdrawal.md).
+
+## What this module owns
+
+- The withdrawal lifecycle and the wallet reserve, see [lifecycle](./concepts/lifecycle.mdx).
+- Method policy and settings, see [method policy](./features/method-policy.mdx).
+- PayNow payouts, see [payout](./features/payout.mdx).
+- Card refunds spread over funding payments, see [card refund](./features/card-refund.mdx) and the [refundable pool](./concepts/refundable-pool.mdx).
+- Reconciliation of Processing withdrawals and the historic refund comb, see [reconciliation](./features/reconciliation.mdx).
+- The admin export and the Acquirer Reference Number (ARN) backfill.
+
+## What this module does not own
+
+- Wallet balances and ledger rows: the wallet and transaction modules.
+- Receiving the gateway's webhooks: the [payment webhook](../payment/features/webhook-processing.mdx) routes transfer and refund events here.
+- The money in: [deposits](../payment/features/deposit.mdx).
+
+## Map
+
+| Section                          | Start here                                                             |
+| -------------------------------- | ---------------------------------------------------------------------- |
+| [Features](./features/index.mdx) | Method policy, payout, card refund, reconciliation                     |
+| [Concepts](./concepts/index.mdx) | Lifecycle, refundable pool                                             |
+| [Surfaces](./surfaces/index.mdx) | User, robot and admin endpoints                                        |
+| Related                          | [Payment](../payment/overview.mdx), [Booking](../booking/overview.mdx) |

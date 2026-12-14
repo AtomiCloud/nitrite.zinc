@@ -1,0 +1,16 @@
+---
+title: 'Payment endpoints'
+description: 'Routes under api/v1/Payment'
+---
+
+| Route                                              | Policy        | What it does                                             |
+| -------------------------------------------------- | ------------- | -------------------------------------------------------- |
+| `GET /features`                                    | anonymous     | Feature switches for the site                            |
+| `POST /{walletId}`                                 | authenticated | Create a payment intent to top up the caller's wallet    |
+| `GET /`                                            | `OnlyAdmin`   | Search payments                                          |
+| `GET /captured`                                    | `OnlyAdmin`   | Captured intents                                         |
+| `GET /id/{id}`, `GET /reference/{reference}`       | `OnlyAdmin`   | Read one payment                                         |
+| `DELETE /id/{id}`, `DELETE /reference/{reference}` | `OnlyAdmin`   | Delete a payment record                                  |
+| `POST /gateway-fees/sync`                          | `AdminOrTin`  | Run the [fee sync](../features/gateway-fee-sync.mdx) now |
+
+Top-up is a 404 when the wallet top-up switch is off, see [payment features](../features/payment-features.mdx).

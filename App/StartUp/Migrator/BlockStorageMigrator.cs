@@ -14,15 +14,21 @@ public class BlockStorageMigrator(
   IOptionsMonitor<Dictionary<string, BlockStorageOption>> store
 )
 {
-  public async Task<Result<IEnumerable<Unit>>> Migrate()
+  public async Task<Result<IEnumerable<Unit>>> Migrate(
+    CancellationToken cancellationToken = default
+  )
   {
     var result = await store
-      .CurrentValue.Select(x => this.MigrateBlockStorage(x.Key, x.Value))
+      .CurrentValue.Select(x => this.MigrateBlockStorage(x.Key, x.Value, cancellationToken))
       .AwaitAll();
     return result.ToResultOfSeq();
   }
 
-  private async Task<Result<Unit>> MigrateBlockStorage(string key, BlockStorageOption o)
+  private async Task<Result<Unit>> MigrateBlockStorage(
+    string key,
+    BlockStorageOption o,
+    CancellationToken cancellationToken
+  )
   {
     if (!o.EnsureBucketCreation)
     {
@@ -37,13 +43,13 @@ public class BlockStorageMigrator(
 
       logger.LogInformation("Checking bucket for: {BlockStorageName}", key);
       var beArgs = new BucketExistsArgs().WithBucket(o.Bucket);
-      var found = await b.WriteClient.BucketExistsAsync(beArgs);
+      var found = await b.WriteClient.BucketExistsAsync(beArgs, cancellationToken);
       logger.LogInformation("Bucket {BucketName} Exist: {BucketExist}", key, found);
       if (found)
         return new Unit();
 
       var mbArgs = new MakeBucketArgs().WithBucket(o.Bucket);
-      await b.WriteClient.MakeBucketAsync(mbArgs);
+      await b.WriteClient.MakeBucketAsync(mbArgs, cancellationToken);
       logger.LogInformation("Bucket created: {BlockStorageName}", key);
       if (o.Policy != "Public")
         return new Unit();
@@ -70,7 +76,7 @@ public class BlockStorageMigrator(
         """;
       var spa = new SetPolicyArgs().WithBucket(o.Bucket).WithPolicy(policy);
 
-      await b.WriteClient.SetPolicyAsync(spa).ConfigureAwait(false);
+      await b.WriteClient.SetPolicyAsync(spa, cancellationToken).ConfigureAwait(false);
       logger.LogInformation("Configured Bucket: {BlockStorageName}", key);
       return new Unit();
     }

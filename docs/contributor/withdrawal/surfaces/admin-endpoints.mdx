@@ -1,0 +1,17 @@
+---
+title: 'Withdrawal admin endpoints'
+description: 'Reject, requeue, force-complete, export, settings and the refund comb'
+---
+
+Policy `OnlyAdmin`.
+
+| Route                           | What it does                                                                                             |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST /{id}/reject`             | Reject with a note; the reserve returns to `Usable`                                                      |
+| `POST /{id}/requeue`            | Parked back to `Pending`, only after checking no live transfer exists                                    |
+| `POST /{id}/complete-payout`    | Force-complete when the money has already left                                                           |
+| `POST /{id}/complete`           | Complete manually with an uploaded receipt                                                               |
+| `DELETE /{id}`                  | Delete a withdrawal                                                                                      |
+| `POST /settings`                | Write a new [method policy](../features/method-policy.mdx) row                                           |
+| `GET /export`                   | CSV export for the tax and audit trail, with the ARN column. Also needs the `owner` role                 |
+| `GET`/`POST /reconcile-refunds` | The historic refund [comb](../features/reconciliation.mdx), read-only first. Also needs the `owner` role |

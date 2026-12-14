@@ -1,0 +1,38 @@
+---
+title: 'Priority queue'
+description: 'One ordered policy list decides who may prioritise a booking, at what fee and with what slot cap'
+date: 2026-12-14
+status: stable
+tags: [booking, priority, queue]
+concepts:
+  - ../concepts/lifecycle.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/user-endpoints.mdx
+  - ../surfaces/admin-endpoints.mdx
+---
+
+A booking can pay a priority fee to move to the front of its Timeslot's purchase queue. Code: `Domain/Booking/Priority.cs`, `App/Modules/Bookings/Data/PriorityRepository.cs`.
+
+## Policy list
+
+The priority settings are one ordered list of policies. Evaluation goes top to bottom and the **first** policy whose conditions all match decides access, fee and slot cap. No matching policy means deny. An unset condition matches everything.
+
+| Condition                                     | Meaning                                                |
+| --------------------------------------------- | ------------------------------------------------------ |
+| `Target`                                      | Who: user ids or roles (the discount target matcher)   |
+| `WindowStartSgt` / `WindowEndSgt`             | A Singapore wall-clock window, which may wrap midnight |
+| `MinHoursToDeparture` / `MaxHoursToDeparture` | Hours until departure, `[Min, Max)`                    |
+
+| Decision (allow policies) | Meaning                                                         |
+| ------------------------- | --------------------------------------------------------------- |
+| `FeeKind`, `FeeValue`     | `Flat` in SGD, or `Percent` of the charged ticket; 0 is free    |
+| `SlotCap`                 | Most queued priority bookings in the Timeslot; null is uncapped |
+
+Settings are insert-only and the newest row wins. Rows written before the list existed are turned into equivalent policies by the data layer.
+
+## Behaviour
+
+- Eligibility endpoints answer for the calling user. The fee is unknown (null) while a percent policy matches and no booking exists yet.
+- Prioritising a booking snapshots the fee on the booking (`PriorityFee`). A paid boost is a wallet debit and is refused for non-admins when the wallet purchase feature is off; free boosts and admin boosts are unaffected.
+- An admin may add or remove a user's individual priority access.

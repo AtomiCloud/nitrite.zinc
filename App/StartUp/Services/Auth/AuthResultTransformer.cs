@@ -40,9 +40,9 @@ public class AuthorizationResultTransformer(IOptions<ErrorPortalOption> ep, IOpt
             Detail = problem.Detail,
             Title = problem.Title,
             Extensions = { ["data"] = problem },
+            Type = ProblemTypeUri.Build(ep.Value, ap.Value, problem.Version, problem.Id),
+            Status = (int)HttpStatusCode.Forbidden
           };
-          p.Type = ProblemTypeUri.Build(ep.Value, ap.Value, problem.Version, problem.Id);
-          p.Status = (int)HttpStatusCode.Forbidden;
           p.Extensions.Add(
             new KeyValuePair<string, object?>("traceId", httpContext.TraceIdentifier)
           );

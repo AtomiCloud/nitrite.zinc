@@ -39,8 +39,8 @@ namespace App.Migrations
 
             migrationBuilder.InsertData(
                 table: "Costs",
-                columns: new[] { "Id", "Cost", "CreatedAt" },
-                values: new object[] { new Guid("6dfd5a2b-37a0-4c65-9d05-1c8dbd5237a2"), 14m, new DateTime(2024, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc) });
+                columns: ["Id", "Cost", "CreatedAt"],
+                values: [new Guid("6dfd5a2b-37a0-4c65-9d05-1c8dbd5237a2"), 14m, new DateTime(2024, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)]);
         }
 
         /// <inheritdoc />
@@ -66,8 +66,8 @@ namespace App.Migrations
 
             migrationBuilder.InsertData(
                 table: "Costs",
-                columns: new[] { "Id", "Cost", "CreatedAt" },
-                values: new object[] { new Guid("07beac74-bfcc-4bbd-b47c-4feb41d59bef"), 14m, new DateTime(2026, 7, 9, 1, 44, 40, 392, DateTimeKind.Utc).AddTicks(4820) });
+                columns: ["Id", "Cost", "CreatedAt"],
+                values: [new Guid("07beac74-bfcc-4bbd-b47c-4feb41d59bef"), 14m, new DateTime(2026, 7, 9, 1, 44, 40, 392, DateTimeKind.Utc).AddTicks(4820)]);
         }
     }
 }

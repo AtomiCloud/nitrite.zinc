@@ -1,0 +1,34 @@
+---
+title: 'Recovery'
+description: 'The retry loop for duplicate-passport rejections stops on retries, window or departure lead'
+date: 2026-12-14
+status: stable
+tags: [booking, recovery, robot]
+concepts:
+  - ../concepts/lifecycle.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/robot-endpoints.mdx
+---
+
+When KTMB rejects a purchase because the passport already holds a ticket, tin parks the booking in `Recovering`. Zinc then lets it recycle through `Pending` for another attempt, within a budget. Code: `Domain/Booking/RecoveryPolicy.cs`.
+
+## Loop
+
+`Recovering` then `recover-revert` back to `Pending`, then a new buy attempt, which may park it in `Recovering` again. Each recycle adds one to `RecoveryRetries`.
+
+## Budget
+
+The loop stops at the first of these (`RecoveryExhaustion`):
+
+| Reason      | Rule                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `Retries`   | The booking was recycled `MaxRetries` times                                               |
+| `Window`    | `MaxWindow` passed since the **first** time it was parked in `Recovering`                 |
+| `Departure` | Departure is closer than `MinDepartureLead`; the robot never buys that close to departure |
+
+The bulk expiry sweep (`POST Booking/recovery-expire`) and the single-booking service evaluate the same pure policy. Rows parked before the first-recovery stamp existed have no window start, so the window rule never applies to them.
+
+## Other end states
+
+A booking the user already holds through another channel is marked `Duplicate`. One a human must resolve is marked `RequireManualIntervention`; automation never moves money from there.

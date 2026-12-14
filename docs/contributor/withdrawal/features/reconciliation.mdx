@@ -1,0 +1,28 @@
+---
+title: 'Reconciliation'
+description: 'Sweeps ask the gateway about Processing withdrawals; a read-only comb matches historic refunds'
+date: 2026-12-14
+status: stable
+tags: [withdrawal, reconciliation, ops]
+concepts:
+  - ../concepts/lifecycle.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/robot-endpoints.mdx
+  - ../surfaces/admin-endpoints.mdx
+---
+
+Code: `Domain/Withdrawal/RefundReconciliation.cs`, `RefundReconciliationRunner.cs`, `Service.Reconcile`.
+
+## Processing sweep
+
+`POST /{id}/reconcile` (tin on a schedule, or an admin) looks the transfer up at the gateway and then settles, fails or parks the withdrawal. Each unresolved check adds one to `ReconcileAttempts`. After `MaxReconcileAttempts` (8) the withdrawal becomes `RequireManualIntervention` for a human, see [payout](./payout.mdx).
+
+## Historic refund comb
+
+For refunds issued by hand before the card-refund rail existed, an owner-only two-phase tool matches each gateway refund to the withdrawal it belongs to.
+
+1. `GET /reconcile-refunds` is **read-only**. It lists every gateway refund in a window with a `RefundMatchVerdict`: `Matched`, `AlreadyAttached`, `NoPaymentIntent`, `NoCandidateWithdrawal` or an ambiguous verdict. It writes nothing and is safe to repeat.
+2. `POST /reconcile-refunds` applies only the matches a human has accepted.
+
+Both phases walk the whole withdrawal ledger of every affected user, so they need both the admin policy and the `owner` role (matched case-insensitively).
