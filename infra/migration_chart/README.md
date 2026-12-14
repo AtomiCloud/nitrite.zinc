@@ -30,7 +30,7 @@ A Chart to migrate .NET Microservice
 | serviceAccount.name | string | `""` |  |
 | serviceTree.landscape | string | `"lapras"` |  |
 | serviceTree.module | string | `"migration"` |  |
-| serviceTree.platform | string | `"snatcherseal"` |  |
+| serviceTree.platform | string | `"nitrite"` |  |
 | serviceTree.service | string | `"dotnet"` |  |
 | tolerations | list | `[]` |  |
 | topologySpreadConstraints | object | `{}` |  |

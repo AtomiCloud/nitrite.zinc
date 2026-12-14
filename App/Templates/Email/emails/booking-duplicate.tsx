@@ -130,9 +130,9 @@ export const BookingDuplicateEmail = ({
 
 // Preview props for development
 BookingDuplicateEmail.PreviewProps = {
-  baseUrl: 'https://snatcherseal.example', // TODO(snatcherseal): real domain
+  baseUrl: 'https://snatcherseal.example', // TODO(nitrite): real domain
   brandName: 'SnatcherSeal',
-  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(snatcherseal): real logo
+  logoUrl: 'https://snatcherseal.example/logo.png', // TODO(nitrite): real logo
   tagline: 'Never miss a KTMB train ticket',
   telegramUrl: 'https://t.me/snatcherseal',
   whatsappUrl: 'https://wa.me/60123456789',

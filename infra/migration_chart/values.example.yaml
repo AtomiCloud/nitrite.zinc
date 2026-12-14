@@ -1,6 +1,6 @@
 serviceTree:
   landscape: lapras
-  platform: snatcherseal
+  platform: nitrite
   service: dotnet
   module: migration
 
@@ -14,7 +14,7 @@ appSettings:
 
 annotations: {}
 
-envFromSecret: snatcherseal-zinc
+envFromSecret: nitrite-zinc
 
 configMountPath: /app/App/Config/settings.yaml
 
@@ -58,6 +58,6 @@ topologySpreadConstraints:
     whenUnsatisfiable: ScheduleAnyway
     matchLabels:
       atomi.cloud/landscape: lapras
-      atomi.cloud/platform: snatcherseal
+      atomi.cloud/platform: nitrite
       atomi.cloud/service: dotnet
       atomi.cloud/module: migration

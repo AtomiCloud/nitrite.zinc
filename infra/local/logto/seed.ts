@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Idempotent Logto seeding for SnatcherSeal local dev. Safe to re-run.
+// Idempotent Logto seeding for Nitrite local dev. Safe to re-run.
 // Bootstrap: Logto's `db seed` creates management M2M app `m-default` (tenant admin) with a random secret
 // nobody knows; we set a known secret directly in the local DB (local-only, gitignored .env).
 import { $ } from 'bun';
@@ -98,7 +98,7 @@ const list = (p: string) => api('GET', `${p}${p.includes('?') ? '&' : '?'}page=1
 // 2. API resource
 let res = (await list('/resources')).find(r => r.indicator === apiResource);
 if (!res)
-  res = await api('POST', '/resources', { name: 'SnatcherSeal API (zinc)', indicator: apiResource, isDefault: true });
+  res = await api('POST', '/resources', { name: 'Nitrite API (zinc)', indicator: apiResource, isDefault: true });
 if (!res.isDefault) await api('PATCH', `/resources/${res.id}/is-default`, { isDefault: true });
 log('api resource', apiResource);
 
@@ -130,16 +130,16 @@ async function app(name: string, type: string, extra: object = {}) {
   else if (Object.keys(extra).length) a = await api('PATCH', `/applications/${a.id}`, extra);
   return a;
 }
-const site = await app('snatcherseal-site', 'Traditional', {
-  description: 'SnatcherSeal Next.js site',
+const site = await app('nitrite-site', 'Traditional', {
+  description: 'Nitrite Next.js site',
   customClientMetadata: { allowTokenExchange: true },
   oidcClientMetadata: {
     redirectUris: ['http://localhost:3000/callback', 'http://localhost:3000/auth/callback/logto'],
     postLogoutRedirectUris: ['http://localhost:3000'],
   },
 });
-const tin = await app('snatcherseal-tin', 'MachineToMachine', { description: 'tin ticket robot' });
-const helium = await app('snatcherseal-helium', 'MachineToMachine', { description: 'helium scraper' });
+const tin = await app('nitrite-tin', 'MachineToMachine', { description: 'tin ticket robot' });
+const helium = await app('nitrite-helium', 'MachineToMachine', { description: 'helium scraper' });
 
 // M2M role assignment (customData.roles grant removed: roles now come from granted scope)
 for (const m of [tin, helium]) {

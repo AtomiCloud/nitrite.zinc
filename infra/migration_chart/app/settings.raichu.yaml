@@ -5,7 +5,7 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Raichu SnatcherSeal Zinc API
+  Title: Raichu Nitrite Zinc API
 # OTEL
 Logs:
   Exporter:
@@ -30,7 +30,7 @@ Smtp:
     Port: 2587
     Username: transactional-user
     Password: transactional-secret
-    FromEmail: notify@notifications.snatcherseal.example # TODO(snatcherseal): verified SES sender
+    FromEmail: notify@notifications.snatcherseal.example # TODO(nitrite): verified SES sender
     FromName: SnatcherSeal Notifications
     EnableSsl: true
     UseDefaultCredentials: false
@@ -49,5 +49,5 @@ Cache:
 HttpClient: {}
 Auth:
   Settings:
-    Issuer: https://auth.snatcherseal.local/oidc
-    Audience: https://api.snatcherseal.local
+    Issuer: https://auth.nitrite.local/oidc
+    Audience: https://api.nitrite.local

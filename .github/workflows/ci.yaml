@@ -27,7 +27,7 @@ jobs:
   #    runs-on:
   #      - nscloud-ubuntu-22.04-amd64-4x8-with-cache
   #      - nscloud-cache-size-50gb
-  #      - nscloud-cache-tag-snatcherseal-zinc-nix-store-cache
+  #      - nscloud-cache-tag-nitrite-zinc-nix-store-cache
   #      - nscloud-git-mirror-1gb
   #    steps:
   #      # Setup

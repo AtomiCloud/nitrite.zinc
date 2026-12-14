@@ -5,9 +5,9 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Pichu SnatcherSeal Zinc API
+  Title: Pichu Nitrite Zinc API
 Brand:
-  SiteUrl: https://pichu.snatcherseal.example # TODO(snatcherseal): real site URL for this landscape
+  SiteUrl: https://pichu.snatcherseal.example # TODO(nitrite): real site URL for this landscape
 # OTEL
 Logs:
   Exporter:
@@ -40,5 +40,5 @@ Cache:
 HttpClient: {}
 Auth:
   Settings:
-    Issuer: https://auth.snatcherseal.local/oidc
-    Audience: https://api.snatcherseal.local
+    Issuer: https://auth.nitrite.local/oidc
+    Audience: https://api.nitrite.local

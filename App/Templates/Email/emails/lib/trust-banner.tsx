@@ -1,6 +1,6 @@
 import { Section, Row, Column, Text, Heading } from '@react-email/components';
 
-// TODO(snatcherseal): review marketing claims below (success rate, guarantee) before launch.
+// TODO(nitrite): review marketing claims below (success rate, guarantee) before launch.
 export const TrustBanner = ({ brandName }: { brandName: string }) => {
   return (
     <Section

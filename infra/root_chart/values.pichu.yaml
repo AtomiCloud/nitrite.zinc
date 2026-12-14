@@ -42,7 +42,7 @@ api:
   serviceTree:
     landscape: *landscape
   image:
-    repository: ghcr.io/atomicloud/snatcherseal.zinc/api
+    repository: ghcr.io/atomicloud/nitrite.zinc/api
   imagePullSecrets: []
   securityContext: *securityContext
   podSecurityContext: *podSecurityContext
@@ -61,14 +61,14 @@ api:
     annotations:
       cert-manager.io/cluster-issuer: 'entei-zinc-letsencrypt-issuer'
     hosts:
-      - host: api.zinc.snatcherseal.pichu.cluster.atomi.cloud
+      - host: api.zinc.nitrite.pichu.cluster.atomi.cloud
         paths:
           - path: /
             pathType: ImplementationSpecific
     tls:
       - hosts:
-          - api.zinc.snatcherseal.pichu.cluster.atomi.cloud
-        secretName: api-zinc-snatcherseal-pichu-tls
+          - api.zinc.nitrite.pichu.cluster.atomi.cloud
+        secretName: api-zinc-nitrite-pichu-tls
 
 migration:
   enabled: true
@@ -79,7 +79,7 @@ migration:
   configMountPath: /app/Config
 
   image:
-    repository: ghcr.io/atomicloud/snatcherseal.zinc/migrate
+    repository: ghcr.io/atomicloud/nitrite.zinc/migrate
   serviceTree:
     landscape: *landscape
 

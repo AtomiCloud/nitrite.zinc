@@ -1,6 +1,6 @@
 serviceTree:
   landscape: lapras
-  platform: snatcherseal
+  platform: nitrite
   service: dotnet
   module: api
 

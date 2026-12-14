@@ -20,7 +20,7 @@ namespace UnitTest.Auth;
 public class TokenDataExtractorTests
 {
   private const string Issuer = "http://localhost:3001/oidc";
-  private const string ApiAudience = "https://api.snatcherseal.local";
+  private const string ApiAudience = "https://api.nitrite.local";
   private const string SiteAudience = "site-app-id";
   private const string Sub = "user-1";
 

@@ -18,7 +18,7 @@ namespace UnitTest.Auth;
 public class LogtoAuthTests
 {
   private const string Issuer = "http://localhost:3001/oidc";
-  private const string Audience = "https://api.snatcherseal.local";
+  private const string Audience = "https://api.nitrite.local";
   private static readonly SymmetricSecurityKey SigningKey = new(
     Encoding.UTF8.GetBytes("local-unit-test-signing-material-at-least-32-bytes")
   );

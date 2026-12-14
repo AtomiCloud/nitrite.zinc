@@ -17,7 +17,7 @@ Logging:
 
 App:
   Landscape: lapras
-  Platform: snatcherseal
+  Platform: nitrite
   Service: zinc
   Module: api
   Version: 1.0.0
@@ -143,14 +143,14 @@ Database:
     Timeout: 30
 BlockStorage:
   Main:
-    Host: snatcherseal-dotnet-main-storage
+    Host: nitrite-dotnet-main-storage
     Port: 9000
     Scheme: http
     AccessKey: rootuser
     SecretKey: supersecret
     UseSSL: false
     EnsureBucketCreation: true
-    Bucket: snatcherseal-dotnet-main
+    Bucket: nitrite-dotnet-main
     Policy: Public # or Private
 Cache:
   Enabled: true
@@ -162,19 +162,19 @@ Cache:
     Password: supersecret
     SSL: false
     Endpoints:
-      - snatcherseal-dotnet-main-cache:6379
+      - nitrite-dotnet-main-cache:6379
 
 HttpClient:
   Main:
-    BaseAddress: http://snatcherseal-analytics:9050
+    BaseAddress: http://nitrite-analytics:9050
     Timeout: 30
     BearerAuth: supersecret
 
 Auth:
   Enabled: true
   Settings:
-    Audience: https://api.snatcherseal.local
-    Issuer: https://auth.snatcherseal.local/oidc
+    Audience: https://api.nitrite.local
+    Issuer: https://auth.nitrite.local/oidc
     UserAudience: replace-with-logto-site-app-id
     RequireHttpsMetadata: true
     TokenValidation:
