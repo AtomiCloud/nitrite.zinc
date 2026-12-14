@@ -625,10 +625,14 @@ public class BookingService(
     string bookingNo,
     string ticketNo,
     Stream file,
-    BookingKtmbCost? ktmbCost = null)
+    BookingKtmbCost? ktmbCost = null,
+    Guid? attemptId = null,
+    bool attemptRequired = false)
   {
-    // card booking: the charge flips to Capturing in THIS transaction; the gateway call is after commit
+    // card booking: the charge of THIS buy attempt flips to Capturing in this transaction; the gateway call is after
+    // commit. A replacement attempt's hold found instead is claimed for voiding (never captured for this ticket).
     Domain.Card.CardCharge? toCapture = null;
+    Domain.Card.CardCharge? toVoidLate = null;
     return fileRepo
       .Save(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
@@ -667,7 +671,7 @@ public class BookingService(
                 DoType.MapErrors,
                 b =>
                   IsCard(b)
-                    ? this.BeginCardCapture(b, c => toCapture = c)
+                    ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
                     : walletRepo
                       .BookEnd(b.Wallet.Id, 0, b.Transaction.Record.Amount)
                       .NullToError(b.Wallet.Id.ToString())
@@ -717,6 +721,8 @@ public class BookingService(
       {
         if (toCapture != null && settlement != null)
           await settlement.Capture(toCapture);
+        if (toVoidLate != null && settlement != null)
+          await settlement.Void(toVoidLate);
         return new Unit().ToResult();
       })
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
@@ -1380,7 +1386,13 @@ public class BookingService(
 
   // inside the booking transaction: the charge becomes Capturing; a card booking without an authorised
   // charge still completes (the ticket is delivered) and is logged for the admin to chase
-  private async Task<Result<int>> BeginCardCapture(Booking b, Action<Domain.Card.CardCharge?> keep)
+  private async Task<Result<int>> BeginCardCapture(
+    Booking b,
+    Guid? attemptId,
+    bool attemptRequired,
+    Action<Domain.Card.CardCharge?> keepCapture,
+    Action<Domain.Card.CardCharge?> keepVoid
+  )
   {
     if (settlement == null)
       return new InvalidBookingOperationException(
@@ -1388,13 +1400,25 @@ public class BookingService(
         b.Principal.Status.Status,
         BookingOperations.Complete
       );
-    var started = await settlement.BeginCapture(b.Principal.Id);
+    // the robot must say which buy attempt the ticket was bought for
+    if (attemptRequired && attemptId == null)
+      return new InvalidBookingOperationException(
+        "Completing a card booking requires the buy attempt id (attemptId) returned by buying",
+        b.Principal.Status.Status,
+        BookingOperations.Complete
+      );
+    var started = await settlement.BeginCompletion(b.Principal.Id, attemptId);
     if (started.IsFailure())
       return started.FailureOrDefault()!;
-    var charge = started.SuccessOrDefault();
-    if (charge == null)
-      logger.LogError("Card booking {BookingId} completed without an authorised charge to capture", b.Principal.Id);
-    keep(charge);
+    var claim = started.SuccessOrDefault()!;
+    if (claim.Capture == null)
+      logger.LogError(
+        "Card booking {BookingId} delivered without a capturable payment (attempt {AttemptId}); recorded for collection",
+        b.Principal.Id,
+        attemptId
+      );
+    keepCapture(claim.Capture);
+    keepVoid(claim.Void);
     return 0;
   }
 

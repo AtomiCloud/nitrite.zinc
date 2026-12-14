@@ -113,7 +113,12 @@ public interface ICardChargeRepository
 
   // INSIDE the caller's transaction, under the per-user lock: the booking's Authorized charge becomes
   // Capturing. null = it has none (nothing authorised, or already voided).
-  Task<Result<CardCharge?>> StartCapture(Guid bookingId);
+  Task<Result<CardCharge?>> StartCapture(Guid bookingId, Guid? attemptId);
+
+  // INSIDE the caller's transaction, under the per-user lock: a ticket was delivered with no capturable
+  // authorisation. Records an unpaid-ticket row (CaptureFailed, "late_ticket_unpaid") on the D4 worklist, copying
+  // the card and amount of the attempt (or the booking's latest charge). null = nothing to copy from.
+  Task<Result<CardCharge?>> RecordUnpaid(Guid bookingId, Guid? attemptId);
 
   // guarded: Capturing -> Captured with the amount the gateway captured
   Task<Result<bool>> MarkCaptured(Guid id, decimal amount);

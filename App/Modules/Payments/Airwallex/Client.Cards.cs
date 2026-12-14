@@ -63,9 +63,15 @@ public class AirwallexCardApiException(
 // definitive decline from an unknown outcome.
 public partial class AirWallexClient
 {
-  // an error code is logged only when it looks like one (a short snake_case token)
-  private static string? SafeCode(string? code) =>
-    code is { Length: > 0 and <= 64 } && code.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_') ? code : null;
+  // only codes WE know are logged / kept; anything else becomes "other" (never provider free text)
+  private static readonly HashSet<string> KnownCodes =
+  [
+    "duplicate_request", "invalid_status_for_operation", "capture_declined", "issuer_declined", "do_not_honor",
+    "card_declined", "insufficient_funds", "resource_not_found", "amount_above_limit", "validation_error",
+    "unauthorized", "forbidden", "too_many_requests", "internal_error", "auth_failed", "resource_already_exists",
+  ];
+
+  private static string? SafeCode(string? code) => code == null ? null : KnownCodes.Contains(code) ? code : "other";
 
   private async Task<Result<T>> CardCall<T>(
     string operation,

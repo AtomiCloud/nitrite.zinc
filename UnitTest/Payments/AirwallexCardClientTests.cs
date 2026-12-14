@@ -791,4 +791,20 @@ public class AirwallexCardClientTests
       this.Add(false);
     }
   }
+
+  [Fact]
+  public async Task A_provider_error_code_outside_the_allowlist_is_reported_as_other_and_its_text_never_reaches_the_exception()
+  {
+    // Arrange
+    var h = Script(_ => Json("""{"code":"card_4242424242424242_secret","message":"Jane Doe 4242"}""", HttpStatusCode.BadRequest));
+
+    // Act
+    var ex = Failure(
+      await Client(h).CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "k" })
+    );
+
+    // Assert
+    ex.Code.Should().Be("other");
+    ex.Message.Should().NotContain("4242").And.NotContain("Jane");
+  }
 }

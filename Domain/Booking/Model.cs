@@ -129,6 +129,10 @@ public record BookingPrincipal
   // charged only when a seat is secured (CARD-V1)
   public PaymentMethod PaymentMethod { get; init; } = PaymentMethod.Wallet;
 
+  // card booking, Buying response only (never stored): the authorisation attempt (charge id) this purchase
+  // belongs to; tin passes it back on machine/complete so a late ticket never captures another attempt
+  public Guid? PaymentAttemptId { get; init; }
+
   // snapshot of the fee charged when the booking was prioritized; refunded
   // to Usable when the booking ends Refunded or Cancelled
   public decimal? PriorityFee { get; init; }

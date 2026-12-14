@@ -1106,7 +1106,12 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
     // priority boost revenue: the persisted fee snapshots of completed
     // bookings in range (Completed keeps the fee — the queue jump was
     // consumed; Refunded/Cancelled returned it and are excluded with Status)
-    var boosted = completedInRange.Where(b => b.Priority && b.PriorityFee > 0);
+    // (a card boost only counts once its charge was captured: a refused capture collected nothing)
+    var boosted = completedInRange.Where(b =>
+      b.Priority
+      && b.PriorityFee > 0
+      && (b.PaymentMethod == 0 || db.CardCharges.Any(c => c.BookingId == b.Id && (c.State == 6 || c.State == 8)))
+    );
     var priorityCount = await boosted.CountAsync();
     var prioritySum = await boosted.SumAsync(b => (decimal?)b.PriorityFee);
 

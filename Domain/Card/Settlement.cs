@@ -33,11 +33,20 @@ public record CaptureOutcome
   public bool HoldOpen { get; init; }
 }
 
+// what Complete must do after its commit
+public record CompletionClaim
+{
+  public CardCharge? Capture { get; init; }
+  public CardCharge? Void { get; init; }
+}
+
 public interface ICardSettlement
 {
-  // INSIDE the booking transaction (Complete): the booking's Authorized charge becomes Capturing.
-  // null = there is no authorised charge to capture (the ticket is still delivered).
-  Task<Result<CardCharge?>> BeginCapture(Guid bookingId);
+  // INSIDE the booking transaction (Complete): the Authorized charge of THIS buy attempt becomes Capturing.
+  // attemptId null = the admin path: the booking's one Authorized charge. When the attempt has no capturable
+  // charge (it was voided, or never existed) the ticket is still delivered, a replacement attempt's hold is
+  // claimed for voiding (never captured for this ticket) and an unpaid-ticket row lands on the D4 worklist.
+  Task<Result<CompletionClaim>> BeginCompletion(Guid bookingId, Guid? attemptId);
 
   // INSIDE the booking transaction of every exit without a ticket: the booking's Authorized charge becomes
   // Voiding. null = nothing authorised.
@@ -79,7 +88,25 @@ public class CardSettlement(
   // how long a claimed operation may stay unresolved before we shout (the worker keeps retrying)
   public static readonly TimeSpan AlertAfter = TimeSpan.FromMinutes(10);
 
-  public Task<Result<CardCharge?>> BeginCapture(Guid bookingId) => charges.StartCapture(bookingId);
+  // an Authorized / Unknown hold younger than this is never released automatically (the sweep uses the same age)
+  public static readonly TimeSpan OrphanAge = TimeSpan.FromMinutes(2);
+
+  public async Task<Result<CompletionClaim>> BeginCompletion(Guid bookingId, Guid? attemptId)
+  {
+    var cap = await charges.StartCapture(bookingId, attemptId);
+    if (cap.IsFailure())
+      return cap.FailureOrDefault()!;
+    if (cap.SuccessOrDefault() is { } captured)
+      return new CompletionClaim { Capture = captured };
+    // this ticket has no capturable authorisation: release any replacement hold, and keep the debt visible
+    var voidClaim = await charges.StartVoid(bookingId);
+    if (voidClaim.IsFailure())
+      return voidClaim.FailureOrDefault()!;
+    var unpaid = await charges.RecordUnpaid(bookingId, attemptId);
+    if (unpaid.IsFailure())
+      return unpaid.FailureOrDefault()!;
+    return new CompletionClaim { Void = voidClaim.SuccessOrDefault() };
+  }
 
   public Task<Result<CardCharge?>> BeginVoid(Guid bookingId) => charges.StartVoid(bookingId);
 
@@ -262,6 +289,10 @@ public class CardSettlement(
           break;
         case CardChargeState.Authorized:
         case CardChargeState.Unknown:
+          // a late event must not release a hold the capture path or an operator still owns: automatic voiding
+          // waits for the same age the sweep uses (confirmed exits void in their own transaction)
+          if (DateTime.UtcNow - c.UpdatedAt < OrphanAge)
+            return;
           await reconciler.ReconcileOne(u);
           break;
       }

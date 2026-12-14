@@ -136,7 +136,9 @@ public class CardBuyer(
     if (moved.SuccessOrDefault())
     {
       var now = await bookings.Get(null, id);
-      return now.IsFailure() ? now.FailureOrDefault()! : (now.SuccessOrDefault()?.Principal).ToResult();
+      return now.IsFailure()
+        ? now.FailureOrDefault()!
+        : (now.SuccessOrDefault()?.Principal is { } p ? p with { PaymentAttemptId = o.Charge.Id } : null).ToResult();
     }
 
     // the booking was cancelled (or similar) while we authorised: give the money back
