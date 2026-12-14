@@ -230,12 +230,11 @@ public static class InvoiceSettingsSchedule
       Current = EffectiveTerms(allSettings, allPartners, now),
       CurrentSettings = EffectiveSettings(allSettings, now),
       CurrentPartners = EffectivePartners(allPartners, now),
-      Upcoming = allSettings.Where(x => x.EffectiveAt > now).OrderBy(x => x.EffectiveAt).ToArray(),
-      UpcomingPartners = allPartners
+      Upcoming = [.. allSettings.Where(x => x.EffectiveAt > now).OrderBy(x => x.EffectiveAt)],
+      UpcomingPartners = [.. allPartners
         .Where(x => x.EffectiveAt > now)
         .OrderBy(x => x.EffectiveAt)
-        .ThenBy(x => x.Suffix, StringComparer.Ordinal)
-        .ToArray(),
+        .ThenBy(x => x.Suffix, StringComparer.Ordinal)],
     };
   }
 }

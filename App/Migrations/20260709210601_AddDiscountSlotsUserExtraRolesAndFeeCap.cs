@@ -77,9 +77,9 @@ namespace App.Migrations
             // deploys (see the Costs seed comment in MainDbContext).
             migrationBuilder.InsertData(
                 table: "Fees",
-                columns: new[] { "Id", "CreatedAt", "EffectiveAt", "Type", "Percentage", "FlatAmount", "Cap" },
-                values: new object?[]
-                {
+                columns: ["Id", "CreatedAt", "EffectiveAt", "Type", "Percentage", "FlatAmount", "Cap"],
+                values:
+                [
                     new Guid("8b6a1f5e-4c2d-4e8a-9f3b-7d5c1a2e6b90"),
                     new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                     new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc),
@@ -87,7 +87,7 @@ namespace App.Migrations
                     50m,
                     0m,
                     null,
-                });
+                ]);
         }
 
         /// <inheritdoc />

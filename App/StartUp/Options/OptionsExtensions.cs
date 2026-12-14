@@ -5,8 +5,8 @@ using App.StartUp.Options.Swagger;
 using App.StartUp.Options.Traces;
 using App.StartUp.Registry;
 using App.StartUp.Services;
-using Microsoft.Extensions.Options;
 using App.Utility;
+using Microsoft.Extensions.Options;
 
 namespace App.StartUp.Options;
 

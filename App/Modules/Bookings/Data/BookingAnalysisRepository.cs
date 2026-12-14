@@ -1133,7 +1133,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       );
 
     return (
-      components.ToArray(),
+      [.. components],
       new ComponentsCoverage { WithBreakdown = withBreakdown, Total = total }
     );
   }

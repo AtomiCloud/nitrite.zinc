@@ -1,5 +1,3 @@
-using App.StartUp.Options;
-using Microsoft.Extensions.Options;
 using App.Modules.Bookings;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Bookings.Data;
@@ -20,6 +18,7 @@ using App.Modules.Wallets.Data;
 using App.Modules.Withdrawals;
 using App.Modules.Withdrawals.API.V1;
 using App.Modules.Withdrawals.Data;
+using App.StartUp.Options;
 using App.StartUp.Services;
 using Domain;
 using Domain.Admin;
@@ -36,6 +35,7 @@ using Domain.Transaction;
 using Domain.User;
 using Domain.Wallet;
 using Domain.Withdrawal;
+using Microsoft.Extensions.Options;
 
 namespace App.Modules;
 

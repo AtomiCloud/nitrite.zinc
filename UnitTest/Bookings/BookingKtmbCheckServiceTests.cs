@@ -100,7 +100,7 @@ public class BookingKtmbCheckServiceTests
   public async Task Request_with_failed_enqueue_records_an_error_instead_of_a_dangling_pending()
   {
     var booking = BookingFixture();
-    var (service, checks, _) = Make(booking, queueFails: true);
+    var (service, _, _) = Make(booking, queueFails: true);
 
     var r = await service.Request(booking.Principal.Id, "admin-sub");
 

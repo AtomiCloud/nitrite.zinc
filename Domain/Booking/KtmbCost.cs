@@ -69,11 +69,10 @@ public static class KtmbCostSchedule
   // which fare applied when. Same tie-break as EffectiveChange so the row
   // listed first for an instant is the one that wins it.
   public static KtmbCostChange[] History(IEnumerable<KtmbCostChange> changes) =>
-    changes
+    [.. changes
       .OrderByDescending(x => x.EffectiveAt)
       .ThenByDescending(x => x.CreatedAt)
-      .ThenByDescending(x => x.Id)
-      .ToArray();
+      .ThenByDescending(x => x.Id)];
 
   public static KtmbCostView View(IEnumerable<KtmbCostChange> changes, DateTime now)
   {
@@ -85,7 +84,7 @@ public static class KtmbCostSchedule
         [TrainDirection.JToW] = EffectiveCost(all, TrainDirection.JToW, now),
         [TrainDirection.WToJ] = EffectiveCost(all, TrainDirection.WToJ, now),
       },
-      Upcoming = all.Where(x => x.EffectiveAt > now).OrderBy(x => x.EffectiveAt).ToArray(),
+      Upcoming = [.. all.Where(x => x.EffectiveAt > now).OrderBy(x => x.EffectiveAt)],
     };
   }
 }

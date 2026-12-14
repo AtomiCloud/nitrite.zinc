@@ -4,7 +4,6 @@ let
     atomipkgs = (
       with atomi;
       rec {
-        dotnetlint = atomi.dotnetlint.override { dotnetPackage = nix-2505.dotnet; };
         helmlint = atomi.helmlint.override { helmPackage = infrautils; };
         inherit
           #infra

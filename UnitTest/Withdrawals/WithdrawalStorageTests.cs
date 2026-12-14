@@ -40,9 +40,9 @@ public class WithdrawalStorageTests
 
     result.IsSuccess().Should().BeTrue();
     result.SuccessOrDefault().Should().Be("signed-url");
-    var request = file.SignedLinkRequests.Should().ContainSingle().Which;
-    request.Key.Should().Be("receipt-key");
-    request.Seconds.Should().Be(expectedSeconds);
+    var (_, Key, Seconds) = file.SignedLinkRequests.Should().ContainSingle().Which;
+    Key.Should().Be("receipt-key");
+    Seconds.Should().Be(expectedSeconds);
   }
 
   [Fact]

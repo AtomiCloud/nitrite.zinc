@@ -1,10 +1,10 @@
 using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Timings.API.V1;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
-using App.Modules.Timings.API.V1;
 using Asp.Versioning;
 using CSharp_Result;
 using Domain.Cost;

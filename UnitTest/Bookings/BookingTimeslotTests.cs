@@ -1,7 +1,7 @@
 using CSharp_Result;
-using Domain.Passenger;
 using Domain.Booking;
 using Domain.Exceptions;
+using Domain.Passenger;
 using Domain.Schedule;
 using Domain.Timings;
 using FluentAssertions;

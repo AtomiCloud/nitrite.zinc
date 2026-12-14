@@ -166,7 +166,7 @@ public static class RefundReconciler
 
     var candidatesByWallet = candidates
       .GroupBy(c => c.WalletId)
-      .ToDictionary(g => g.Key, g => (IReadOnlyList<WithdrawalCandidate>)g.ToList());
+      .ToDictionary(g => g.Key, g => (IReadOnlyList<WithdrawalCandidate>)[.. g]);
 
     // Fragments this run has already assigned, so two refunds in the same
     // window cannot both claim the same withdrawal's one unexplained amount.

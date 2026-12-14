@@ -15,7 +15,7 @@ public static class UtcInstant
       : new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc), TimeSpan.Zero);
 
   public static DateTimeOffset? ToInstant(this DateTime? value) =>
-    value is null ? null : value.Value.ToInstant();
+    value?.ToInstant();
 
   // Converts at the offset-aware instant, so a non-UTC offset is normalised
   // rather than relabelled.

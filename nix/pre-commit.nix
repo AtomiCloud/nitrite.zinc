@@ -43,7 +43,7 @@ pre-commit-lib.run {
       enable = true;
       name = "Lint .NET";
       description = "Run linter for .NET Projects'";
-      entry = "${packages.dotnetlint}/bin/dotnetlint";
+      entry = "${packages.atomiutils}/bin/bash scripts/ci/dotnet-lint.sh";
       language = "system";
       pass_filenames = false;
       files = "^.*\\.cs$";
