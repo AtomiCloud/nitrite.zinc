@@ -31,7 +31,12 @@ public class PaymentServiceDepositFeeTests
       txn,
       new TransactionGenerator(),
       new PassThroughTransactionManager(),
-      new App.Modules.Withdrawals.FeeCalculator(new FixedFeeRepository(percentage, flat))
+      new DepositFeeCharger(
+        wallet,
+        txn,
+        new TransactionGenerator(),
+        new App.Modules.Withdrawals.FeeCalculator(new FixedFeeRepository(percentage, flat))
+      )
     );
     return (service, wallet, txn);
   }
@@ -155,7 +160,7 @@ public class PaymentServiceDepositFeeTests
     ) => throw new NotSupportedException();
   }
 
-  private sealed class RecordingWalletRepository : IWalletRepository
+  internal sealed class RecordingWalletRepository : IWalletRepository
   {
     public decimal? Deposited;
     public decimal? Collected;
@@ -208,7 +213,7 @@ public class PaymentServiceDepositFeeTests
       throw new NotSupportedException();
   }
 
-  private sealed class RecordingTransactionRepository : ITransactionRepository
+  internal sealed class RecordingTransactionRepository : ITransactionRepository
   {
     public readonly List<TransactionRecord> Created = [];
     public readonly List<Guid?> PaymentIds = [];
@@ -240,7 +245,7 @@ public class PaymentServiceDepositFeeTests
     public Task<Result<Unit?>> Delete(Guid id) => throw new NotSupportedException();
   }
 
-  private sealed class FixedFeeRepository(decimal percentage, decimal flat) : IFeeRepository
+  internal sealed class FixedFeeRepository(decimal percentage, decimal flat) : IFeeRepository
   {
     public Task<Result<FeeChange?>> GetCurrent(FeeType type) =>
       Task.FromResult<Result<FeeChange?>>(

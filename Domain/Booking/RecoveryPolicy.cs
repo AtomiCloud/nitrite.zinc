@@ -38,7 +38,7 @@ public record RecoveryPolicy
     // rows parked before the stamp existed have no start: never guess a
     // window for them (the next Recovering transition stamps it)
     var first = b.Status.FirstRecoveringAt;
-    if (first != null && now.UtcDateTime - DateTime.SpecifyKind(first.Value, DateTimeKind.Utc) >= this.MaxWindow)
+    if (first != null && now - first.Value >= this.MaxWindow)
       return RecoveryExhaustion.Window;
 
     if (BookingPurchaseTiming.LeadTime(b.Record.Date, b.Record.Time, now) < this.MinDepartureLead)

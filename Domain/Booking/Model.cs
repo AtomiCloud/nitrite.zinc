@@ -105,7 +105,7 @@ public record BookingPrincipal
 
   public required string UserId { get; init; }
 
-  public required DateTime CreatedAt { get; init; }
+  public required DateTimeOffset CreatedAt { get; init; }
 
   public required BookingRecord Record { get; init; }
 
@@ -201,7 +201,7 @@ public record BookingStatus
   // duplicate-passport rejection); stamped once by the data layer and never
   // moved, so the recovery retry window is measured from it (read-only for
   // callers; null for rows parked before the column existed)
-  public DateTime? FirstRecoveringAt { get; init; }
+  public DateTimeOffset? FirstRecoveringAt { get; init; }
 }
 
 public record BookingRecord

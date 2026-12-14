@@ -37,18 +37,27 @@ public class WithdrawalSettingsPolicyTests
     var refunds = new FakeRefundRepository();
     var wallet = new FakeWalletRepository();
     var txn = new FakeTransactionRepository();
+    var repo = new FakeWithdrawalRepository();
+    var refundGateway = new UnusedRefundGateway();
+    var transactionManager = new PassThroughTransactionManager();
+    var generator = new TransactionGenerator();
+    var pool = new RefundablePoolReader(refunds, refundGateway);
     var service = new WithdrawalService(
-      new FakeWithdrawalRepository(),
+      repo,
       wallet,
       txn,
-      new TransactionGenerator(),
+      generator,
       new UnusedWithdrawalStorage(),
-      new PassThroughTransactionManager(),
+      transactionManager,
       new FourPercentFeeCalculator(),
       new UnusedPayoutGateway(),
       refunds,
-      new UnusedRefundGateway(),
-      settingsRepo
+      refundGateway,
+      settingsRepo,
+      pool,
+      new WithdrawalMethodPolicy(settingsRepo, pool),
+      new CardRefundApprover(repo, refunds, refundGateway, pool, transactionManager),
+      new WithdrawalReserve(wallet, txn, generator)
     );
     return new Harness
     {
