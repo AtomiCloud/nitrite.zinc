@@ -41,7 +41,7 @@ public static class BookingMapper
       p.Record.Direction.ToRes(),
       p.Record.Passenger.ToRes(),
       p.CreatedAt.ToUtc(),
-      p.Status.CompletedAt,
+      p.Status.CompletedAt.ToUtc(),
       p.Complete.Ticket,
       p.Complete.TicketNumber,
       p.Complete.BookingNumber,
@@ -292,7 +292,7 @@ public static class BookingMapper
     new(id, r.Amount, r.Currency);
 
   public static KtmbCostMissingRes ToRes(this BookingKtmbCostMissing m) =>
-    new(m.Id, m.BookingNo, m.TicketNo, m.CompletedAt);
+    new(m.Id, m.BookingNo, m.TicketNo, m.CompletedAt.ToUtc());
 
   // KTMB MYR -> SGD FX rate
   public static KtmbFxRateRowRes ToRes(this KtmbFxRateChange c) =>
@@ -374,7 +374,7 @@ public static class BookingMapper
       // reverter cron) need no clock agreement with zinc
       BuyingBefore =
         query.StuckForMinutes != null
-          ? DateTime.UtcNow.AddMinutes(-query.StuckForMinutes.Value)
+          ? DateTimeOffset.UtcNow.AddMinutes(-query.StuckForMinutes.Value)
           : null,
       MissingTicket = query.MissingTicket,
       Sort = query.SortBy?.ToBookingSort(),

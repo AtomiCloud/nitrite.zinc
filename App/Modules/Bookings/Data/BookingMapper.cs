@@ -33,7 +33,7 @@ public static class BookingMapper
     new()
     {
       Status = (BookStatus)data.Status,
-      CompletedAt = data.CompletedAt,
+      CompletedAt = data.CompletedAt.ToInstant(),
       LastBuyingAt = data.LastBuyingAt.ToInstant(),
       FirstRecoveringAt = data.FirstRecoveringAt.ToInstant(),
     };
@@ -146,7 +146,7 @@ public static class BookingMapper
     if (status.Status == BookStatus.Recovering && data.FirstRecoveringAt == null)
       data.FirstRecoveringAt = DateTime.UtcNow;
     data.Status = (byte)status.Status;
-    data.CompletedAt = status.CompletedAt;
+    data.CompletedAt = status.CompletedAt.ToUtc();
     return data;
   }
 }

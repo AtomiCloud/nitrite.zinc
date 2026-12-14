@@ -186,7 +186,7 @@ public class BookingTimestampUtcTests
       p.Record.Direction.ToRes(),
       p.Record.Passenger.ToRes(),
       data.CreatedAt,
-      p.Status.CompletedAt,
+      data.CompletedAt,
       p.Complete.Ticket,
       p.Complete.TicketNumber,
       p.Complete.BookingNumber,

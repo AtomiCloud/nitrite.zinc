@@ -530,7 +530,7 @@ public class BookingService(
                   new BookingStatus
                   {
                     Status = BookStatus.Completed,
-                    CompletedAt = DateTime.UtcNow,
+                    CompletedAt = this.Clock.GetUtcNow(),
                   },
                   null,
                   new BookingComplete
@@ -618,7 +618,7 @@ public class BookingService(
                   new BookingStatus
                   {
                     Status = BookStatus.Completed,
-                    CompletedAt = DateTime.UtcNow,
+                    CompletedAt = this.Clock.GetUtcNow(),
                   },
                   null,
                   new BookingComplete
@@ -929,7 +929,7 @@ public class BookingService(
               repo.Update(
                 userId,
                 id,
-                new BookingStatus { Status = BookStatus.Cancelled, CompletedAt = DateTime.UtcNow },
+                new BookingStatus { Status = BookStatus.Cancelled, CompletedAt = this.Clock.GetUtcNow() },
                 null,
                 null
               )
@@ -1028,7 +1028,7 @@ public class BookingService(
               repo.Update(
                 null,
                 id,
-                new BookingStatus { Status = BookStatus.Duplicate, CompletedAt = DateTime.UtcNow },
+                new BookingStatus { Status = BookStatus.Duplicate, CompletedAt = this.Clock.GetUtcNow() },
                 null,
                 null
               )
@@ -1130,7 +1130,7 @@ public class BookingService(
               repo.Update(
                 userId,
                 id,
-                new BookingStatus { Status = BookStatus.Terminated, CompletedAt = DateTime.UtcNow },
+                new BookingStatus { Status = BookStatus.Terminated, CompletedAt = this.Clock.GetUtcNow() },
                 null,
                 null
               )
@@ -1209,7 +1209,7 @@ public class BookingService(
               repo.Update(
                 null,
                 id,
-                new BookingStatus { Status = BookStatus.Refunded, CompletedAt = DateTime.UtcNow },
+                new BookingStatus { Status = BookStatus.Refunded, CompletedAt = this.Clock.GetUtcNow() },
                 null,
                 null
               )

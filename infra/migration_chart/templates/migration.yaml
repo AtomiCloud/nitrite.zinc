@@ -33,6 +33,12 @@ spec:
             preStop:
               exec:
                 command: ["sleep", "{{ .Values.preStopSleepSeconds }}"]
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -f '{{ $.Values.readyFile }}'"]
+            {{- omit . "exec" | toYaml | nindent 12 }}
+          {{- end }}
           {{- if .Values.envFromSecret }}
           envFrom:
             - secretRef:
@@ -55,7 +61,11 @@ spec:
               value: {{ .Values.aspNetEnv }}
             - name: LANDSCAPE
               value: {{ .Values.serviceTree.landscape }}
+            - name: MIGRATION_READY_FILE
+              value: {{ .Values.readyFile | quote }}
           volumeMounts:
+            - mountPath: /tmp
+              name: tmp-volume
             - mountPath: "{{ .Values.configMountPath }}/settings.yaml"
               name: config-volume
               subPath: settings.yaml
@@ -65,6 +75,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
+        - name: tmp-volume
+          emptyDir:
+            sizeLimit: 64Mi
         - name: config-volume
           configMap:
             name: {{ include "dotnet-migration.fullname-with-suffix" (dict "arg" "config" "root" .) }}

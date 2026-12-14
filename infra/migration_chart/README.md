@@ -24,6 +24,12 @@ A Chart to migrate .NET Microservice
 | podAnnotations | object | `{}` |  |
 | podSecurityContext | object | `{}` |  |
 | preStopSleepSeconds | int | `3` | preStop sleep, the same as the API (diene-corpus cache-and-drain §2) |
+| readinessProbe.failureThreshold | int | `3` |  |
+| readinessProbe.initialDelaySeconds | int | `2` |  |
+| readinessProbe.periodSeconds | int | `3` |  |
+| readinessProbe.successThreshold | int | `1` |  |
+| readinessProbe.timeoutSeconds | int | `3` |  |
+| readyFile | string | `"/tmp/migration-ready"` | Readiness signal of the Job (diene-corpus cache-and-drain §2 "Readiness probe"). A Job has no traffic, so Ready means "the migration run is live and can still take SIGTERM": the app writes this file once its SIGTERM handler is registered and removes it first thing on SIGTERM. The exec probe below tests the same file; its other fields are the probe timings. |
 | resources | object | `{}` |  |
 | securityContext | object | `{}` |  |
 | serviceAccount.annotations | object | `{}` |  |

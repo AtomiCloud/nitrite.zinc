@@ -70,7 +70,7 @@ public record BookingSearch
 
   // only bookings whose last entry into Buying is older than this; lets the
   // reverter cron list stuck-Buying bookings without racing live purchases
-  public DateTime? BuyingBefore { get; init; }
+  public DateTimeOffset? BuyingBefore { get; init; }
 
   // true = only Completed bookings with no ticket file reference (Ticket is
   // NULL) — the ticket-repair worklist; DB-level filter only, storage is
@@ -184,14 +184,14 @@ public record BookingKtmbCostMissing
 
   public required string TicketNo { get; init; }
 
-  public required DateTime CompletedAt { get; init; }
+  public required DateTimeOffset CompletedAt { get; init; }
 }
 
 public record BookingStatus
 {
   public required BookStatus Status { get; init; } = BookStatus.Pending;
 
-  public required DateTime? CompletedAt { get; init; } = null;
+  public required DateTimeOffset? CompletedAt { get; init; } = null;
 
   // when the booking last entered Buying; stamped by the data layer on the
   // Pending -> Buying transition (read-only for callers)
