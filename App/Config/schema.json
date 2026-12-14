@@ -1316,9 +1316,51 @@
       "properties": {
         "Airwallex": {
           "$ref": "#/definitions/Payment/definitions/AirwallexOption"
+        },
+        "Card": {
+          "$ref": "#/definitions/Payment/definitions/CardOption"
+        },
+        "Wallet": {
+          "$ref": "#/definitions/Payment/definitions/WalletOption"
         }
       },
       "definitions": {
+        "CardOption": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "Enabled": {
+              "type": "boolean"
+            },
+            "AuthTimeoutSeconds": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 120.0,
+              "minimum": 1.0
+            },
+            "ReactivationsPerCard": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100.0,
+              "minimum": 0.0
+            }
+          }
+        },
+        "WalletOption": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "TopUpEnabled": {
+              "type": "boolean"
+            },
+            "WithdrawalEnabled": {
+              "type": "boolean"
+            },
+            "PurchaseEnabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "AirwallexOption": {
           "type": "object",
           "additionalProperties": false,

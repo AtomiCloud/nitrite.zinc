@@ -2,6 +2,7 @@ using System.Net.Mime;
 using System.Text;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Payments;
 using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
@@ -33,6 +34,7 @@ public class WithdrawalController(
   IWithdrawalExporter exporter,
   IFeeCalculator feeCalculator,
   IOptionsSnapshot<WithdrawalOption> withdrawalOptions,
+  IOptions<PaymentOption> paymentOptions,
   IAuthHelper h
 ) : AtomiControllerBase(h)
 {
@@ -226,6 +228,7 @@ public class WithdrawalController(
   )
   {
     var withdrawal = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => Task.FromResult(PaymentFeatures.RequireWithdrawal(paymentOptions.Value)))
       .ThenAwait(_ =>
         createWithdrawalReqValidator.ValidateAsyncResult(req, "Invalid CreateWithdrawalReq")
       )

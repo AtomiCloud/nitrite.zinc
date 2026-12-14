@@ -1,0 +1,50 @@
+using App.Error.V1;
+using App.StartUp.Options;
+using App.Utility;
+using CSharp_Result;
+
+namespace App.Modules.Payments;
+
+// What the site may show, from Payment:Card / Payment:Wallet settings
+// (GET Payment/features). Field names are the wire contract for argon.
+public record PaymentFeaturesRes(
+  bool CardEnabled,
+  bool WalletTopUp,
+  bool WalletWithdrawal,
+  bool WalletPurchase
+);
+
+public static class PaymentFeatures
+{
+  public const string TopUp = "wallet.topUp";
+  public const string Withdrawal = "wallet.withdrawal";
+  public const string Purchase = "wallet.purchase";
+  public const string Card = "card";
+
+  public static PaymentFeaturesRes ToRes(this PaymentOption o) =>
+    new(
+      o.Card.Enabled,
+      o.Wallet.TopUpEnabled,
+      o.Wallet.WithdrawalEnabled,
+      o.Wallet.PurchaseEnabled
+    );
+
+  // A switched-off feature is a 404 "Feature disabled" (EntityNotFound maps to
+  // 404), the same as a route that does not exist
+  public static Result<Unit> Require(bool enabled, string feature) =>
+    enabled
+      ? new Unit().ToResult()
+      : new EntityNotFound("Feature disabled", typeof(PaymentOption), feature).ToException();
+
+  public static Task<Result<Unit>> RequireAsync(bool enabled, string feature) =>
+    Task.FromResult(Require(enabled, feature));
+
+  public static Result<Unit> RequireTopUp(PaymentOption o) => Require(o.Wallet.TopUpEnabled, TopUp);
+
+  public static Result<Unit> RequireWithdrawal(PaymentOption o) =>
+    Require(o.Wallet.WithdrawalEnabled, Withdrawal);
+
+  // wallet purchase is for admins (assisted purchases) whatever the flag says
+  public static Result<Unit> RequireWalletPurchase(PaymentOption o, bool isAdmin) =>
+    Require(isAdmin || o.Wallet.PurchaseEnabled, Purchase);
+}

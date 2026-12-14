@@ -642,6 +642,7 @@ public class WithdrawalExporterTests
       exporter,
       null!,
       null!,
+      Microsoft.Extensions.Options.Options.Create(new App.StartUp.Options.PaymentOption()),
       new FakeAuthHelper(roles ?? [AuthRoles.Owner])
     )
     {

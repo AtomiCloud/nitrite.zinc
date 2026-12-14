@@ -203,6 +203,14 @@ HttpClient:
 Payment:
   Airwallex:
     BaseAddress: https://api.airwallex.com
+  Card:
+    Enabled: true # card setup + card checkout
+    AuthTimeoutSeconds: 10 # whole create+confirm inside Booking buying/{id}
+    ReactivationsPerCard: 1 # times "I have updated my card" may revive one card after a decline
+  Wallet:
+    TopUpEnabled: false # POST Payment/{walletId}
+    WithdrawalEnabled: false # POST Withdrawal/{userId}
+    PurchaseEnabled: false # paymentMethod=wallet on purchase, for non-admins
 
 Terminator:
   QueueName: terminator

@@ -4,6 +4,7 @@ using System.Text.Json;
 using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments.Airwallex;
+using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
@@ -14,6 +15,7 @@ using Domain.Payment;
 using Domain.Wallet;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace App.Modules.Payments.API.V1;
 
@@ -27,6 +29,7 @@ public class PaymentController(
   SearchPaymentQueryValidator searchPaymentQueryValidator,
   CreatePaymentReqValidator createPaymentReqValidator,
   AirwallexWebhookService webhookService,
+  IOptions<PaymentOption> paymentOptions,
   IAuthHelper authHelper
 ) : AtomiControllerBase(authHelper)
 {
@@ -127,8 +130,10 @@ public class PaymentController(
     [FromBody] CreatePaymentReq req
   )
   {
-    var p = await createPaymentReqValidator
-      .ValidateAsyncResult(req, "Invalid CreatePaymentReq")
+    var p = await Task.FromResult(PaymentFeatures.RequireTopUp(paymentOptions.Value))
+      .ThenAwait(_ =>
+        createPaymentReqValidator.ValidateAsyncResult(req, "Invalid CreatePaymentReq")
+      )
       .ThenAwait(r =>
         walletService
           .Get(walletId, userId)
@@ -139,6 +144,10 @@ public class PaymentController(
 
     return this.ReturnResult(p);
   }
+
+  // which payment features the site may show; anonymous, nothing secret
+  [HttpGet("features")]
+  public ActionResult<PaymentFeaturesRes> Features() => this.Ok(paymentOptions.Value.ToRes());
 
   [HttpPost("webhook")]
   public async Task<ActionResult> Webhook(AirwallexEvent evt)

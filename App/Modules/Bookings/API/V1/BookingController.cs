@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Payments;
 using App.Modules.Timings.API.V1;
 using App.StartUp.Options;
 using App.StartUp.Registry;
@@ -48,6 +49,7 @@ public class BookingController(
   IBookingImageEnricher enrich,
   ITimingRepository timingRepo,
   IScheduleRepository scheduleRepo,
+  IOptions<PaymentOption> paymentOptions,
   IAuthHelper helper
 ) : AtomiControllerBase(helper)
 {
@@ -732,6 +734,15 @@ public class BookingController(
   )
   {
     var p = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
+      // CARD-V1: with the wallet switched off, only admins may still pay from it
+      .ThenAwait(_ =>
+        Task.FromResult(
+          PaymentFeatures.RequireWalletPurchase(
+            paymentOptions.Value,
+            helper.HasAll(this.HttpContext.User, AuthRoles.Field, AuthRoles.Admin)
+          )
+        )
+      )
       .ThenAwait(_ =>
         createBookingReqValidator.ValidateAsyncResult(
           req.Normalize(),
