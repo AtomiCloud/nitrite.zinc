@@ -16,7 +16,7 @@ public class ErrorPortalOption
   public bool EnableExceptionResponse { get; set; } = false;
 
   // landscapes that run as local workloads: plain http is allowed only here
-  public static readonly string[] LocalLandscapes = ["local", "lapras"];
+  public static readonly string[] LocalLandscapes = LandscapePolicy.Local;
 
   // https only (http in a local landscape); an origin and nothing else: the
   // original text must already BE the canonical origin (+ optional one "/"), so

@@ -114,25 +114,34 @@ public class AirwallexEndpointPolicyTests
   private static PaymentOption Payment(string address, bool enabled = true, bool live = false) =>
     new() { Airwallex = { Enabled = enabled, AllowLive = live, BaseAddress = address } };
 
-  public static TheoryData<string, string, bool, bool, bool> Cases =>
+  public static TheoryData<string, string, bool, bool, string, bool> Cases =>
     new()
     {
-      // payment address, client address, enabled, allowLive, ok
-      { "https://api-demo.airwallex.com", "https://api-demo.airwallex.com", true, false, true },
-      { "http://127.0.0.1:9988", "http://127.0.0.1:9988", true, false, true },
-      { "https://api.airwallex.com", "https://api.airwallex.com", true, false, false },
-      { "https://api.airwallex.com", "https://api.airwallex.com", true, true, true },
+      // payment address, client address, enabled, allowLive, landscape, ok
+      { "https://api-demo.airwallex.com", "https://api-demo.airwallex.com", true, false, "pichu", true },
+      { "http://127.0.0.1:9988", "http://127.0.0.1:9988", true, false, "local", true },
+      // a loopback fixture is a local-landscape transport only
+      { "http://127.0.0.1:9988", "http://127.0.0.1:9988", true, false, "pikachu", false },
+      // look-alike hosts and plain http to the sandbox are not the sandbox
+      { "https://api-demo.airwallex.com.evil.test", "https://api-demo.airwallex.com.evil.test", true, false, "pichu", false },
+      { "http://api-demo.airwallex.com", "http://api-demo.airwallex.com", true, false, "pichu", false },
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, false, "raichu", false },
+      // AllowLive only counts in a serving landscape
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, true, "raichu", true },
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, true, "pichu", false },
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, true, "local", false },
       // the option says sandbox but the client the adapters call is live
-      { "https://api-demo.airwallex.com", "https://api.airwallex.com", true, false, false },
+      { "https://api-demo.airwallex.com", "https://api.airwallex.com", true, false, "pichu", false },
       // provider absent: nothing is called, so nothing to police
-      { "https://api.airwallex.com", "https://api.airwallex.com", false, false, true },
+      { "https://api.airwallex.com", "https://api.airwallex.com", false, false, "pichu", true },
     };
 
   [Theory]
   [MemberData(nameof(Cases))]
-  public void Effective_endpoint_is_policed(string pay, string client, bool enabled, bool live, bool ok)
+  public void Effective_endpoint_is_policed(
+    string pay, string client, bool enabled, bool live, string landscape, bool ok)
   {
-    (AirwallexEndpointPolicy.Violation(Payment(pay, enabled, live), Clients(client)) is null)
+    (AirwallexEndpointPolicy.Violation(Payment(pay, enabled, live), Clients(client), landscape) is null)
       .Should()
       .Be(ok);
   }

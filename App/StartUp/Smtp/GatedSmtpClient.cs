@@ -13,7 +13,7 @@ public class GatedSmtpClient(
 {
   public string Mailbox => inner.Mailbox;
 
-  public Task<Result<Unit>> SendAsync(
+  public Task<Result<DeliveryOutcome>> SendAsync(
     SmtpEmailMessage email,
     CancellationToken cancellationToken = default
   )
@@ -25,7 +25,7 @@ public class GatedSmtpClient(
         inner.Mailbox,
         email.Subject
       );
-      return Task.FromResult(new Result<Unit>(new Unit()));
+      return Task.FromResult(new Result<DeliveryOutcome>(DeliveryOutcome.Suppressed));
     }
     return inner.SendAsync(email, cancellationToken);
   }

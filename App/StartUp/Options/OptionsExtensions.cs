@@ -152,8 +152,8 @@ public static class OptionsExtensions
     // Payment Configuration
     services
       .RegisterOption<PaymentOption>(PaymentOption.Key)
-      .Validate<IOptions<Dictionary<string, HttpClientOption>>>(
-        (p, http) => AirwallexEndpointPolicy.Violation(p, http.Value) is null,
+      .Validate<IOptions<Dictionary<string, HttpClientOption>>, IOptions<AppOption>>(
+        (p, http, app) => AirwallexEndpointPolicy.Violation(p, http.Value, app.Value.Landscape) is null,
         "Payment:Airwallex endpoint must match HttpClient:Airwallex and be sandbox/local (see AirwallexEndpointPolicy)"
       );
 
@@ -168,7 +168,12 @@ public static class OptionsExtensions
     services.RegisterOption<WithdrawalOption>(WithdrawalOption.Key);
 
     // Notification effects are default-deny (ZINC-N03)
-    services.RegisterOption<NotificationOption>(NotificationOption.Key);
+    services
+      .RegisterOption<NotificationOption>(NotificationOption.Key)
+      .Validate<IOptions<AppOption>>(
+        (n, app) => NotificationPolicy.Violation(n, app.Value.Landscape) is null,
+        "Notification binding is not allowed for this landscape (see NotificationPolicy)"
+      );
 
     // Register SMTP Options
     services

@@ -12,6 +12,7 @@ using App.StartUp.Options.Auth;
 using App.StartUp.Options.Logging;
 using App.StartUp.Options.Metrics;
 using App.StartUp.Options.Traces;
+using App.StartUp.Registry;
 using App.StartUp.Services;
 using App.StartUp.Services.Swagger;
 using App.Utility;
@@ -142,6 +143,14 @@ public class Server(
     // bounded fail-open breaker for accelerator reads (MAIN cache only; the STREAM
     // cache is durable signalling and stays on its own dependency)
     services.AddSingleton<CacheBreaker>();
+    services.AddSingleton<IAcceleratorStore>(sp =>
+      new RedisAcceleratorStore(
+        sp.GetRequiredService<IOptionsMonitor<Dictionary<string, CacheOption>>>().CurrentValue[
+          Caches.Main
+        ]
+      )
+    );
+    services.AddSingleton<IAcceleratorCache, AcceleratorCache>();
 
     // Block Storage Configuration
     services
@@ -343,14 +352,16 @@ public class Server(
       webapp.Services.GetRequiredService<DrainState>(),
       DrainTimings.Default,
       webapp.StopAsync,
-      () =>
+      async () =>
       {
-        NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate
-        return Task.CompletedTask;
+        // Npgsql pools are process-global, owned only by this process's DbContexts
+        NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate (offloaded by Close)
+        await Task.CompletedTask;
       },
       async () =>
       {
-        // close the cache multiplexers explicitly, then the host
+        // owned cache clients first (accelerator, then the durable-signal pool), then the host
+        (webapp.Services.GetService<IAcceleratorStore>() as IDisposable)?.Dispose();
         webapp.Services.GetService<IRedisConnectionPoolManager>()?.Dispose();
         await webapp.DisposeAsync();
       }

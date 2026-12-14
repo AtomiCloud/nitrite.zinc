@@ -321,7 +321,7 @@ public class BookingController(
     return this.ReturnResult(x);
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpGet("refund")]
   public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ListRefunds()
   {
@@ -332,7 +332,7 @@ public class BookingController(
     return this.ReturnResult(x);
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovering/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Recovering(Guid id)
   {
@@ -350,7 +350,7 @@ public class BookingController(
   // Recovery:MaxWindowMinutes since its first duplicate-passport rejection, or
   // departure within Recovery:MinDepartureLeadMinutes) — the recoverer then
   // ends it via duplicate/.
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recover-revert/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> RecoverRevert(Guid id)
   {
@@ -367,7 +367,7 @@ public class BookingController(
   // recovery window or departure lead ran out as Duplicate (full refund), so
   // none waits in Pending for the post-departure refund. tin's recoverer calls
   // this on every drain tick; idempotent, returns the bookings it ended.
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovery-expire")]
   public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery()
   {
@@ -404,7 +404,7 @@ public class BookingController(
   }
 
   // tin's answer to a queued KTMB check; the first answer wins
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("ktmb-check/{checkId:guid}/result")]
   public async Task<ActionResult<BookingKtmbCheckRes>> RecordKtmbCheck(
     Guid checkId,
@@ -421,7 +421,7 @@ public class BookingController(
     );
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("duplicate/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Duplicate(Guid id)
   {
@@ -432,7 +432,7 @@ public class BookingController(
     );
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("manual-intervention/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> ManualIntervention(Guid id)
   {
@@ -443,7 +443,7 @@ public class BookingController(
     );
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpGet("reserve/{Direction}/{Date}/{Time}")]
   public async Task<ActionResult<BookingPrincipalRes>> Reserve(
     [FromRoute] ReserveBookingQuery query
@@ -558,7 +558,7 @@ public class BookingController(
   // Record the actual KTMB-paid cost of an already-Completed booking after
   // the fact (the tin backfill). Idempotent: once recorded, the stored
   // values are returned as-is and never overwritten.
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("{id:guid}/ktmb-cost")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("{id:guid}/ktmb-cost")]
   public async Task<ActionResult<BookingKtmbCostRes>> RecordKtmbCost(
     Guid id,
     [FromBody] SetBookingKtmbCostReq req,
@@ -598,7 +598,7 @@ public class BookingController(
   // Complete a RequireManualIntervention booking with an admin-supplied ticket
   // but WITHOUT collecting the money — the held BookingReserve is left untouched
   // for manual settlement later.
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpPost("complete-no-collect/{id:guid}")]
   [Consumes(MediaTypeNames.Multipart.FormData)]
   public async Task<ActionResult<BookingPrincipalRes>> CompleteNoCollect(
@@ -625,7 +625,7 @@ public class BookingController(
   // ticket file reference (dangling-ref repair) and backfill missing booking/
   // ticket numbers. No money moves and no status change; conflicting non-null
   // identifiers are rejected.
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("ticket/{id:guid}")]
   [Consumes(MediaTypeNames.Multipart.FormData)]
   public async Task<ActionResult<BookingPrincipalRes>> AttachTicket(
@@ -651,7 +651,7 @@ public class BookingController(
   // Cheap single-booking probe of the ticket reference: hasRef = the booking
   // carries a ticket key, refValid = that key resolves to a real object in
   // block storage. Surfaces dangling references without serving the object.
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpGet("ticket-health/{id:guid}")]
   public async Task<ActionResult<BookingTicketHealthRes>> TicketHealth(Guid id)
   {
@@ -681,7 +681,7 @@ public class BookingController(
     return this.ReturnResult(x);
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("buying/{id:guid}")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("buying/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id)
   {
     var x = await service
@@ -713,7 +713,7 @@ public class BookingController(
     );
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("refund/{id:guid}")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refund/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Refund(Guid id)
   {
     var x = await service

@@ -16,20 +16,18 @@ public interface IGatewayAuthenticator
 }
 
 public class AirwallexAuthenticator(
-  IRedisClientFactory factory,
   IHttpClientFactory httpClientsFactory,
   IEncryptor encryptor,
   IMemoryCache localCache,
   ILogger<AirwallexAuthenticator> logger,
   IOptions<PaymentOption> o,
-  CacheBreaker breaker
+  IAcceleratorCache accelerator
 ) : IGatewayAuthenticator
 {
   private const string AirWallexKey = "airwallex_auth_token";
 
   // one provider login at a time per pod, however many callers miss together
   private static readonly SemaphoreSlim SingleFlight = new(1, 1);
-  private IRedisDatabase Redis => factory.GetRedisClient(Caches.Main).Db0;
   private HttpClient HttpClient => httpClientsFactory.CreateClient(HttpClients.Airwallex);
 
   private async Task<Result<(string, DateTime)>> getToken()
@@ -87,10 +85,7 @@ public class AirwallexAuthenticator(
     if (token is null || token.Expiry <= DateTime.Now)
     {
       // bounded, fail-open read: a slow or dead cache is a miss (-> refresh)
-      token = await breaker.Run(
-        () => this.Redis.GetAsync<AuthenticatorToken>(AirWallexKey),
-        (AuthenticatorToken?)null
-      );
+      token = await accelerator.Get<AuthenticatorToken>(AirWallexKey);
       if (token is null || token.Expiry <= DateTime.Now)
         return ((string, DateTime)?)null;
       localCache.Set(AirWallexKey, token);
@@ -107,7 +102,9 @@ public class AirwallexAuthenticator(
     var model = new AuthenticatorToken(tokenCipher, expiry);
     localCache.Set(AirWallexKey, model);
     // best effort: failing to write the accelerator never fails the login
-    await breaker.Run(async () => await this.Redis.AddAsync(AirWallexKey, model), false);
+    var ttl = expiry - DateTime.Now;
+    if (ttl > TimeSpan.Zero)
+      await accelerator.Fill(AirWallexKey, model, ttl);
     return new Unit();
   }
 
