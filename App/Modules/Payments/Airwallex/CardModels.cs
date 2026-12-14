@@ -167,6 +167,21 @@ public record AirwallexCancelCardIntentReq
   public string? CancellationReason { get; init; }
 }
 
+// Why an attempt failed. Per the Airwallex docs the attempt carries
+// failure_details; the exact inner shape is confirmed in the sandbox run (WP11),
+// so unknown fields are tolerated and kept raw in Details.
+public record AirwallexFailureDetails
+{
+  [JsonPropertyName("code")]
+  public string? Code { get; init; }
+
+  [JsonPropertyName("message")]
+  public string? Message { get; init; }
+
+  [JsonPropertyName("details")]
+  public global::System.Text.Json.JsonElement? Details { get; init; }
+}
+
 public record AirwallexCardAttemptRes
 {
   [JsonPropertyName("id")]
@@ -175,13 +190,14 @@ public record AirwallexCardAttemptRes
   [JsonPropertyName("status")]
   public string? Status { get; init; }
 
-  // where the decline code lives is unverified (CARD-V1 section 10 q4); the
-  // fake puts it here
+  [JsonPropertyName("failure_details")]
+  public AirwallexFailureDetails? FailureDetails { get; init; }
+
   [JsonPropertyName("failure_code")]
   public string? FailureCode { get; init; }
 
-  [JsonPropertyName("failure_message")]
-  public string? FailureMessage { get; init; }
+  // the decline reason however the gateway chose to report it
+  public string? DeclineCode => this.FailureDetails?.Code ?? this.FailureCode;
 }
 
 public record AirwallexCardIntentRes

@@ -51,6 +51,32 @@ public class AirwallexCardClientTests
     public Task<Result<string>> GetToken() => Task.FromResult("tok".ToResult());
   }
 
+  private sealed class SlowAuthenticator : IGatewayAuthenticator
+  {
+    public async Task<Result<string>> GetToken()
+    {
+      await Task.Delay(TimeSpan.FromSeconds(30));
+      return "tok".ToResult();
+    }
+  }
+
+  private sealed class FailingAuthenticator(bool throws) : IGatewayAuthenticator
+  {
+    public Task<Result<string>> GetToken() =>
+      throws
+        ? throw new InvalidOperationException("redis down")
+        : Task.FromResult((Result<string>)new HttpRequestException("login 401"));
+  }
+
+  private static AirWallexClient ClientWith(StubHandler h, IGatewayAuthenticator a) =>
+    new(new StubFactory(h), a, NullLogger<AirWallexClient>.Instance);
+
+  private static StubHandler Script(params Func<HttpRequestMessage, HttpResponseMessage>[] steps)
+  {
+    var n = 0;
+    return new StubHandler(r => steps[Math.Min(n++, steps.Length - 1)](r));
+  }
+
   private static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
     new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
@@ -233,7 +259,7 @@ public class AirwallexCardClientTests
   {
     var h = new StubHandler(_ =>
       Json(
-        """{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","latest_payment_attempt":{"id":"att_1","status":"FAILED","failure_code":"do_not_honor"}}"""
+        """{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","latest_payment_attempt":{"id":"att_1","status":"FAILED","failure_details":{"code":"issuer_declined","details":{"x":1}}}}"""
       )
     );
     var r = await Client(h)
@@ -248,7 +274,7 @@ public class AirwallexCardClientTests
       );
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault()!.Status.Should().Be("REQUIRES_PAYMENT_METHOD");
-    r.SuccessOrDefault()!.LatestPaymentAttempt!.FailureCode.Should().Be("do_not_honor");
+    r.SuccessOrDefault()!.LatestPaymentAttempt!.DeclineCode.Should().Be("issuer_declined");
   }
 
   [Fact]
@@ -397,6 +423,219 @@ public class AirwallexCardClientTests
     ex.InnerException.Should().BeAssignableTo<OperationCanceledException>();
   }
 
+  // ---- replay / invalid-status reconciliation (same request id, then GET) ----
+
+  private const string Intent =
+    """{"id":"int_1","amount":12.5,"captured_amount":12.5,"currency":"SGD","status":"SUCCEEDED"}""";
+
+  [Fact]
+  public async Task Capture_duplicate_request_is_reconciled_by_get_and_keeps_the_request_id()
+  {
+    var h = Script(
+      _ => Json("""{"code":"duplicate_request","message":"dup"}""", HttpStatusCode.BadRequest),
+      _ => Json(Intent)
+    );
+    var r = await Client(h)
+      .CaptureCardIntent(
+        "int_1",
+        new AirwallexCaptureCardIntentReq { RequestId = "ssk_c1", Amount = 12.5m }
+      );
+    r.IsSuccess().Should().BeTrue();
+    r.SuccessOrDefault()!.Status.Should().Be("SUCCEEDED");
+    h.Requests.Should().HaveCount(2);
+    h.Requests[0].Body.Should().Contain("ssk_c1");
+    h.Requests[1].Method.Should().Be(HttpMethod.Get);
+    h.Requests[1].PathAndQuery.Should().Be("/api/v1/pa/payment_intents/int_1");
+  }
+
+  [Fact]
+  public async Task Capture_invalid_status_after_an_earlier_capture_is_success_not_a_failure()
+  {
+    var h = Script(
+      _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
+      _ => Json(Intent)
+    );
+    var r = await Client(h)
+      .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "ssk_c1" });
+    r.SuccessOrDefault()!.CapturedAmount.Should().Be(12.5m);
+  }
+
+  [Fact]
+  public async Task Capture_invalid_status_that_a_get_cannot_settle_stays_ambiguous()
+  {
+    var h = Script(
+      _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
+      _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"CANCELLED"}""")
+    );
+    var ex = Failure(
+      await Client(h)
+        .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "k" })
+    );
+    ex.Ambiguous.Should().BeTrue();
+    ex.IsReplay.Should().BeTrue();
+    ex.Code.Should().Be("invalid_status_for_operation");
+  }
+
+  [Fact]
+  public async Task Cancel_that_finds_the_intent_already_cancelled_succeeds()
+  {
+    var h = Script(
+      _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
+      _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"CANCELLED"}""")
+    );
+    var r = await Client(h)
+      .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" });
+    r.SuccessOrDefault()!.Status.Should().Be("CANCELLED");
+  }
+
+  [Fact]
+  public async Task Confirm_duplicate_returns_the_state_the_first_confirm_produced()
+  {
+    var h = Script(
+      _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
+      _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_CAPTURE"}""")
+    );
+    var r = await Client(h)
+      .ConfirmCardIntent(
+        "int_1",
+        new AirwallexConfirmCardIntentReq
+        {
+          RequestId = "x",
+          PaymentConsentId = "c",
+          ReturnUrl = "https://e.test/r",
+        }
+      );
+    r.SuccessOrDefault()!.Status.Should().Be("REQUIRES_CAPTURE");
+    h.Requests[0].Body.Should().Contain("\"request_id\":\"x\"");
+  }
+
+  [Fact]
+  public async Task Create_intent_duplicate_request_finds_it_by_merchant_order_id()
+  {
+    var h = Script(
+      _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
+      _ =>
+        Json(
+          """{"items":[{"id":"int_7","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","merchant_order_id":"ssa_c1"}]}"""
+        )
+    );
+    var r = await Client(h)
+      .CreateCardIntent(
+        new AirwallexCreateCardIntentReq
+        {
+          RequestId = "ssa_c1",
+          Amount = 12.5m,
+          Currency = "SGD",
+          CustomerId = "cus_1",
+          MerchantOrderId = "ssa_c1",
+        }
+      );
+    r.SuccessOrDefault()!.Id.Should().Be("int_7");
+    h.Requests[1].PathAndQuery.Should().Be("/api/v1/pa/payment_intents?merchant_order_id=ssa_c1");
+  }
+
+  [Fact]
+  public async Task Create_customer_duplicate_returns_the_existing_customer()
+  {
+    var h = Script(
+      _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
+      _ => Json("""{"items":[{"id":"cus_5","merchant_customer_id":"sub-5"}]}""")
+    );
+    var r = await Client(h)
+      .CreateCustomer(
+        new AirwallexCreateCustomerReq { RequestId = "r", MerchantCustomerId = "sub-5" }
+      );
+    r.SuccessOrDefault()!.Id.Should().Be("cus_5");
+  }
+
+  [Fact]
+  public async Task Disable_consent_that_is_already_disabled_succeeds()
+  {
+    var h = Script(
+      _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
+      _ => Json("""{"id":"cst_1","status":"DISABLED"}""")
+    );
+    var r = await Client(h).DisablePaymentConsent("cst_1", "ssd");
+    r.SuccessOrDefault()!.Status.Should().Be("DISABLED");
+  }
+
+  [Fact]
+  public async Task A_plain_validation_error_is_not_reconciled()
+  {
+    var h = Script(_ => Json("""{"code":"validation_error"}""", HttpStatusCode.BadRequest));
+    var ex = Failure(
+      await Client(h)
+        .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "k" })
+    );
+    ex.Ambiguous.Should().BeFalse();
+    h.Requests.Should().HaveCount(1);
+  }
+
+  [Fact]
+  public async Task A_400_issuer_declined_is_a_definitive_decline()
+  {
+    var h = Script(_ =>
+      Json("""{"code":"issuer_declined","message":"no"}""", HttpStatusCode.BadRequest)
+    );
+    var ex = Failure(
+      await Client(h)
+        .ConfirmCardIntent(
+          "int_1",
+          new AirwallexConfirmCardIntentReq
+          {
+            RequestId = "x",
+            PaymentConsentId = "c",
+            ReturnUrl = "https://e.test/r",
+          }
+        )
+    );
+    ex.IsDecline.Should().BeTrue();
+    ex.Ambiguous.Should().BeFalse();
+    ex.NotSent.Should().BeFalse();
+  }
+
+  // ---- token acquisition shares the deadline and is normalised ----
+
+  [Fact]
+  public async Task A_cold_cache_auth_that_hangs_hits_the_deadline_and_is_not_sent()
+  {
+    using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+    var h = new StubHandler(_ => Json("{}"));
+    var ex = Failure(
+      await ClientWith(h, new SlowAuthenticator())
+        .ConfirmCardIntent(
+          "int_1",
+          new AirwallexConfirmCardIntentReq
+          {
+            RequestId = "x",
+            PaymentConsentId = "c",
+            ReturnUrl = "https://e.test/r",
+          },
+          cts.Token
+        )
+    );
+    ex.NotSent.Should().BeTrue();
+    ex.Ambiguous.Should().BeFalse();
+    ex.IsDecline.Should().BeFalse();
+    h.Requests.Should().BeEmpty();
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task An_auth_failure_is_a_normalised_not_sent_failure_not_a_throw(bool throws)
+  {
+    var h = new StubHandler(_ => Json("{}"));
+    var ex = Failure(
+      await ClientWith(h, new FailingAuthenticator(throws))
+        .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" })
+    );
+    ex.NotSent.Should().BeTrue();
+    ex.Code.Should().Be("auth_failed");
+    ex.IsDecline.Should().BeFalse();
+    h.Requests.Should().BeEmpty();
+  }
+
   // ---- against the real fake server (skipped unless FAKE_AIRWALLEX_URL is set) ----
 
   [Fact]
@@ -469,11 +708,63 @@ public class AirwallexCardClientTests
     ).SuccessOrDefault()!;
     cap.Status.Should().Be("SUCCEEDED");
     (await client.GetCardIntent(intent.Id)).SuccessOrDefault()!.CapturedAmount.Should().Be(20m);
+    // a capture retried under a NEW request id is rejected as invalid-status;
+    // the client reconciles via GET and reports the captured intent
+    var recapture = (
+      await client.CaptureCardIntent(
+        intent.Id,
+        new AirwallexCaptureCardIntentReq { RequestId = "ssk2_" + uniq, Amount = 20m }
+      )
+    ).SuccessOrDefault()!;
+    recapture.Status.Should().Be("SUCCEEDED");
+    // cancel of a captured intent cannot be reconciled to CANCELLED: ambiguous
     var again = await client.CancelCardIntent(
       intent.Id,
       new AirwallexCancelCardIntentReq { RequestId = "ssv_" + uniq }
     );
-    Failure(again).Ambiguous.Should().BeFalse();
+    Failure(again).IsReplay.Should().BeTrue();
+
+    // 9995 is an HTTP 400 issuer_declined, 0002 a 200 with failure_details
+    foreach (var (last4, asHttpError) in new[] { ("9995", true), ("0002", false) })
+    {
+      var cres = await http.PostAsync(
+        "_fake/cards",
+        new StringContent(
+          $$"""{"customerId":"{{cust.Id}}","last4":"{{last4}}"}""",
+          Encoding.UTF8,
+          "application/json"
+        )
+      );
+      var cid = JsonDocument
+        .Parse(await cres.Content.ReadAsStringAsync())
+        .RootElement.GetProperty("id")
+        .GetString()!;
+      var i2 = (
+        await client.CreateCardIntent(
+          new AirwallexCreateCardIntentReq
+          {
+            RequestId = "ssa_" + uniq + last4,
+            Amount = 5m,
+            Currency = "SGD",
+            CustomerId = cust.Id,
+            MerchantOrderId = "ssa_" + uniq + last4,
+          }
+        )
+      ).SuccessOrDefault()!;
+      var res = await client.ConfirmCardIntent(
+        i2.Id,
+        new AirwallexConfirmCardIntentReq
+        {
+          RequestId = "ssa_" + uniq + last4 + "c",
+          PaymentConsentId = cid,
+          ReturnUrl = "https://example.test/r",
+        }
+      );
+      if (asHttpError)
+        Failure(res).IsDecline.Should().BeTrue();
+      else
+        res.SuccessOrDefault()!.LatestPaymentAttempt!.DeclineCode.Should().Be("issuer_declined");
+    }
   }
 
   private sealed class FixedFactory(HttpClient c) : IHttpClientFactory

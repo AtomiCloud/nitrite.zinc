@@ -2,7 +2,7 @@
 //
 //   bun scripts/fake-airwallex/server.ts
 //
-// Env: FAKE_AIRWALLEX_PORT (9988), FAKE_AIRWALLEX_WEBHOOK_KEY (x, must equal
+// Env: FAKE_AIRWALLEX_PORT (9988), FAKE_AIRWALLEX_WEBHOOK_KEY (local-fake-webhook-key, must equal
 // Payment:Airwallex:WebhookKey), FAKE_AIRWALLEX_ZINC_WEBHOOK_URL
 // (http://localhost:5000/api/v1/Payment/webhook), FAKE_AIRWALLEX_SLOW_MS (15000).
 //
@@ -40,8 +40,6 @@ export function startFake(opts: FakeOptions) {
   const consents = new Map<string, Json>();
   const intents = new Map<string, Json>();
   const refunds = new Map<string, Json>();
-  // idempotency: "<kind>:<request_id>" -> stored response body
-  const idem = new Map<string, Json>();
   const log: Json[] = [];
 
   const reply = (status: number, body: unknown) =>
@@ -94,17 +92,23 @@ export function startFake(opts: FakeOptions) {
     }
   }
 
-  // memoise a response per (kind, request_id): the real gateway returns the
-  // first result for a repeated request_id
+  // Memoise per (kind, request_id) BEFORE running, so a concurrent request with
+  // the same id awaits the first one's result instead of running it again.
+  const inflight = new Map<string, Promise<{ status: number; body: unknown }>>();
   async function once(kind: string, body: Json, run: () => Promise<Response> | Response) {
     const rid = body?.request_id;
     if (!rid) return run();
     const key = `${kind}:${rid}`;
-    const hit = idem.get(key);
-    if (hit) return reply(hit.status, hit.body);
-    const res = await run();
-    idem.set(key, { status: res.status, body: await res.clone().json() });
-    return res;
+    let p = inflight.get(key);
+    if (!p) {
+      p = (async () => {
+        const res = await run();
+        return { status: res.status, body: await res.clone().json() };
+      })();
+      inflight.set(key, p);
+    }
+    const r = await p;
+    return reply(r.status, r.body);
   }
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -214,18 +218,26 @@ export function startFake(opts: FakeOptions) {
         i.payment_consent_id = c.id;
         const last4 = c.payment_method.card.last4 as string;
         if (last4 === "0119") await sleep(opts.slowMs);
-        const attempt = (status: string, failure_code?: string) => ({
+        const attempt = (status: string, code?: string) => ({
           id: uid("att"),
           status,
           amount: i.amount,
-          ...(failure_code ? { failure_code } : {}),
+          ...(code
+            ? { failure_details: { code, message: code.replace(/_/g, " "), details: {} } }
+            : {}),
           created_at: now(),
         });
         const autoCapture = body.payment_method_options?.card?.auto_capture !== false;
-        if (last4 === "0002" || last4 === "9995") {
-          const code = last4 === "0002" ? "do_not_honor" : "insufficient_funds";
+        if (last4 === "0002") {
+          // contract A: 200, intent back to REQUIRES_PAYMENT_METHOD, failed attempt
           i.status = "REQUIRES_PAYMENT_METHOD";
-          i.latest_payment_attempt = attempt("FAILED", code);
+          i.latest_payment_attempt = attempt("FAILED", "issuer_declined");
+        } else if (last4 === "9995") {
+          // contract B: the decline is an HTTP 400 error; the attempt is still recorded
+          i.status = "REQUIRES_PAYMENT_METHOD";
+          i.latest_payment_attempt = attempt("FAILED", "issuer_declined");
+          i.updated_at = now();
+          return err(400, "issuer_declined", "The issuer declined the payment (insufficient funds)");
         } else if (last4 === "3220") {
           i.status = "REQUIRES_CUSTOMER_ACTION";
           i.latest_payment_attempt = attempt("AUTHENTICATION_REDIRECTED");
@@ -346,7 +358,7 @@ export function startFake(opts: FakeOptions) {
     }
     if (m === "GET" && p === "/_fake/log") return reply(200, log);
     if (m === "POST" && p === "/_fake/reset") {
-      for (const mp of [customers, consents, intents, refunds, idem]) mp.clear();
+      for (const mp of [customers, consents, intents, refunds, inflight]) mp.clear();
       log.length = 0;
       return reply(200, {});
     }
@@ -384,7 +396,7 @@ export function startFake(opts: FakeOptions) {
 if (import.meta.main) {
   const opts: FakeOptions = {
     port: Number(process.env.FAKE_AIRWALLEX_PORT ?? 9988),
-    webhookKey: process.env.FAKE_AIRWALLEX_WEBHOOK_KEY ?? "x",
+    webhookKey: process.env.FAKE_AIRWALLEX_WEBHOOK_KEY ?? "local-fake-webhook-key",
     zincWebhookUrl:
       process.env.FAKE_AIRWALLEX_ZINC_WEBHOOK_URL ?? "http://localhost:5000/api/v1/Payment/webhook",
     slowMs: Number(process.env.FAKE_AIRWALLEX_SLOW_MS ?? 15000),

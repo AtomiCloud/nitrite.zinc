@@ -120,16 +120,23 @@ describe("outcomes by last4", () => {
     const c = await s.confirm();
     expect(c.body.status).toBe("SUCCEEDED");
   });
-  test.each([
-    ["0002", "do_not_honor"],
-    ["9995", "insufficient_funds"],
-  ])("%s declines with %s", async (last4, code) => {
-    const s = await setup(last4);
+  test("0002 declines as a 200 with a failed attempt carrying failure_details", async () => {
+    const s = await setup("0002");
     const c = await s.confirm();
     expect(c.status).toBe(200);
     expect(c.body.status).toBe("REQUIRES_PAYMENT_METHOD");
     expect(c.body.latest_payment_attempt.status).toBe("FAILED");
-    expect(c.body.latest_payment_attempt.failure_code).toBe(code);
+    expect(c.body.latest_payment_attempt.failure_details.code).toBe("issuer_declined");
+    expect(c.body.latest_payment_attempt.failure_code).toBeUndefined();
+  });
+  test("9995 declines as HTTP 400 issuer_declined and records the failed attempt", async () => {
+    const s = await setup("9995");
+    const c = await s.confirm();
+    expect(c.status).toBe(400);
+    expect(c.body.code).toBe("issuer_declined");
+    const got = await get(`/api/v1/pa/payment_intents/${s.intent.id}`);
+    expect(got.body.status).toBe("REQUIRES_PAYMENT_METHOD");
+    expect(got.body.latest_payment_attempt.status).toBe("FAILED");
   });
   test("3220 needs customer action", async () => {
     const s = await setup("3220");
@@ -148,6 +155,30 @@ describe("outcomes by last4", () => {
     const cap = await post(`/api/v1/pa/payment_intents/${s.intent.id}/capture`, { request_id: "k341" });
     expect(cap.status).toBe(400);
     expect((await get(`/api/v1/pa/payment_intents/${s.intent.id}`)).body.status).toBe("REQUIRES_CAPTURE");
+  });
+});
+
+describe("idempotency under concurrency", () => {
+  test("two concurrent confirms with one request_id run the slow confirm once", async () => {
+    const s = await setup("0119");
+    const t = Date.now();
+    const [a, b] = await Promise.all([s.confirm(), s.confirm()]);
+    // slowMs is 300: one execution, not two back to back
+    expect(Date.now() - t).toBeLessThan(550);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(b.body.latest_payment_attempt.id).toBe(a.body.latest_payment_attempt.id);
+  });
+  test("concurrent creates with one request_id yield one intent", async () => {
+    const cust = (await post("/api/v1/pa/customers/create", { request_id: "cc", merchant_customer_id: "conc" })).body;
+    const mk = () =>
+      post("/api/v1/pa/payment_intents/create", {
+        request_id: "same-id", amount: 5, currency: "SGD", customer_id: cust.id, merchant_order_id: "ssa_conc",
+      });
+    const [a, b] = await Promise.all([mk(), mk()]);
+    expect(a.body.id).toBe(b.body.id);
+    const list = await get("/api/v1/pa/payment_intents?merchant_order_id=ssa_conc");
+    expect(list.body.items).toHaveLength(1);
   });
 });
 
