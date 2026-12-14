@@ -49,17 +49,19 @@ public static class Utils
   public static async Task<Result<Unit>> TryFor(
     this int timeout,
     Func<int, Task<bool>> tryAction,
-    Func<Exception> timeoutAction
+    Func<Exception> timeoutAction,
+    CancellationToken cancellationToken = default
   )
   {
     var tries = 0;
     var done = false;
     while (!done)
     {
+      cancellationToken.ThrowIfCancellationRequested();
       if (tries > timeout)
         return timeoutAction.Invoke();
       done = await tryAction.Invoke(tries);
-      await Task.Delay(1000);
+      await Task.Delay(1000, cancellationToken);
       tries++;
     }
 

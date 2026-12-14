@@ -13,6 +13,13 @@ appSettings:
 annotations: {}
 
 backoffLimit: 4
+
+# -- Seconds the kubelet waits after SIGTERM before SIGKILL; the same budget as the API
+# (diene-corpus cache-and-drain §2). The job cancels its migration on SIGTERM.
+terminationGracePeriodSeconds: 18
+# -- preStop sleep, the same as the API (diene-corpus cache-and-drain §2)
+preStopSleepSeconds: 3
+
 configMountPath: /app/App/Config/settings.yaml
 
 image:

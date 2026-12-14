@@ -19,8 +19,8 @@ using CSharp_Result;
 using FluentValidation;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using StackExchange.Redis.Extensions.Core.Abstractions;
 using OpenTelemetry.Resources;
+using StackExchange.Redis.Extensions.Core.Abstractions;
 using Utils = App.Utility.Utils;
 
 namespace App.StartUp;
@@ -184,11 +184,32 @@ public class Server(
 
   private async Task StartMigration(WebApplication app)
   {
+    // Job shutdown contract (diene-corpus cache-and-drain.md §2): SIGTERM cancels the
+    // running migration (Npgsql cancels the command, Postgres rolls the migration back),
+    // the DB pool is closed (Postgres Terminate) and the Job pod exits with 143.
+    using var cancel = new CancellationTokenSource();
+    using var sigterm = PosixSignalRegistration.Create(
+      PosixSignal.SIGTERM,
+      ctx =>
+      {
+        ctx.Cancel = true;
+        cancel.Cancel();
+      }
+    );
+    using var sigint = PosixSignalRegistration.Create(
+      PosixSignal.SIGINT,
+      ctx =>
+      {
+        ctx.Cancel = true;
+        cancel.Cancel();
+      }
+    );
+
     var m1 = app.Services.GetService<DatabaseMigrator>();
     var m2 = app.Services.GetService<BlockStorageMigrator>();
 
-    var t1 = m1?.Migrate();
-    var t2 = m2?.Migrate();
+    var t1 = m1?.Migrate(cancel.Token);
+    var t2 = m2?.Migrate(cancel.Token);
     if (t1 is null || t2 is null)
     {
       var ex = new ApplicationException("Migrators not found");
@@ -201,7 +222,26 @@ public class Server(
       throw ex;
     }
 
-    var all = await Task.WhenAll(t1, t2);
+    Result<IEnumerable<Unit>>[] all;
+    try
+    {
+      all = await Task.WhenAll(t1, t2);
+    }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+    {
+      all = [];
+    }
+    finally
+    {
+      NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate
+    }
+
+    if (cancel.IsCancellationRequested)
+    {
+      app.Logger.LogWarning("Migration cancelled by SIGTERM");
+      Environment.ExitCode = MigrationExitCodes.Sigterm;
+      return;
+    }
 
     var a = all.ToResultOfSeq().Then(x => x.SelectMany(m => m), Errors.MapAll);
     if (a.IsSuccess())

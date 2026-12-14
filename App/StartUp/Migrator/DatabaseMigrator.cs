@@ -13,15 +13,21 @@ public class DatabaseMigrator(
   ILogger<DatabaseMigrator> logger
 )
 {
-  public async Task<Result<IEnumerable<Unit>>> Migrate()
+  public async Task<Result<IEnumerable<Unit>>> Migrate(
+    CancellationToken cancellationToken = default
+  )
   {
     var results = await db
-      .CurrentValue.Select(x => this.MigrateDatabase(x.Key, x.Value))
+      .CurrentValue.Select(x => this.MigrateDatabase(x.Key, x.Value, cancellationToken))
       .AwaitAll();
     return results.ToResultOfSeq();
   }
 
-  private async Task<Result<Unit>> MigrateDatabase(string key, DatabaseOption o)
+  private async Task<Result<Unit>> MigrateDatabase(
+    string key,
+    DatabaseOption o,
+    CancellationToken cancellationToken
+  )
   {
     if (!o.AutoMigrate)
     {
@@ -53,7 +59,7 @@ public class DatabaseMigrator(
             );
             try
             {
-              var canConnect = await dbContext.Database.CanConnectAsync();
+              var canConnect = await dbContext.Database.CanConnectAsync(cancellationToken);
               if (canConnect)
               {
                 logger.LogInformation("Successfully contacted database '{Database}'", key);
@@ -64,7 +70,7 @@ public class DatabaseMigrator(
               logger.LogInformation("Waiting for new attempt for '{Database}'...", key);
               return canConnect;
             }
-            catch (Exception e)
+            catch (Exception e) when (!cancellationToken.IsCancellationRequested)
             {
               logger.LogError(e, "Cannot Connect '{Database}': {Message}", key, e.Message);
               logger.LogInformation("Waiting for new attempt for '{Database}'...", key);
@@ -76,16 +82,22 @@ public class DatabaseMigrator(
             var ex = new ApplicationException("Failed to contact DB");
             logger.LogCritical(ex, "Failed to contact DB '{Key}'", key);
             return ex;
-          }
+          },
+          cancellationToken
         )
         .ThenAwait(async _ =>
         {
           try
           {
             logger.LogInformation("Attempting to migrate database '{Database}'", key);
-            await dbContext.Database.MigrateAsync();
+            await dbContext.Database.MigrateAsync(cancellationToken);
             logger.LogInformation("Successfully migrated database '{Database}'", key);
             return (Result<Unit>)new Unit();
+          }
+          catch (Exception e) when (cancellationToken.IsCancellationRequested)
+          {
+            logger.LogWarning("Migration of database '{Database}' cancelled", key);
+            return (Result<Unit>)e;
           }
           catch (Exception e)
           {
@@ -93,6 +105,11 @@ public class DatabaseMigrator(
             return (Result<Unit>)e;
           }
         });
+    }
+    catch (Exception e) when (cancellationToken.IsCancellationRequested)
+    {
+      logger.LogWarning("Database migration cancelled: {DatabaseName}", key);
+      return e;
     }
     catch (Exception e)
     {
