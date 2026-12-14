@@ -6,7 +6,7 @@ using Domain.Exceptions;
 
 namespace App.Modules.Payments.Airwallex;
 
-public class AirWallexClient(
+public partial class AirWallexClient(
   IHttpClientFactory factory,
   IGatewayAuthenticator authenticator,
   ILogger<AirWallexClient> logger

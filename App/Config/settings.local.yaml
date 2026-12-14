@@ -37,14 +37,16 @@ Auth:
   Settings:
     Issuer: http://localhost:3001/oidc
     RequireHttpsMetadata: false
+# Run it with: bun scripts/fake-airwallex/server.ts (nothing listens = connection
+# refused, as before). The fake never contacts the real gateway.
 # Local verification never contacts a real payment gateway or SMTP service.
 HttpClient:
   Airwallex:
-    BaseAddress: http://127.0.0.1:9
-    Timeout: 1
+    BaseAddress: http://127.0.0.1:9988
+    Timeout: 30
 Payment:
   Airwallex:
-    BaseAddress: http://127.0.0.1:9
+    BaseAddress: http://127.0.0.1:9988
     ClientId: local-only
     ApiKey: local-only
     WebhookKey: local-fake-webhook-key
