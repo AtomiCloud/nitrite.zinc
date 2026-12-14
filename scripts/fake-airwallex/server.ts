@@ -222,6 +222,7 @@ export function startFake(opts: FakeOptions) {
           id: uid("att"),
           status,
           amount: i.amount,
+          currency: i.currency,
           ...(code
             ? { failure_details: { code, message: code.replace(/_/g, " "), details: {} } }
             : {}),
@@ -345,6 +346,7 @@ export function startFake(opts: FakeOptions) {
           },
         },
         three_ds_result: "AUTHENTICATED",
+        metadata: body.metadata ?? {},
         created_at: now(),
         updated_at: now(),
       };

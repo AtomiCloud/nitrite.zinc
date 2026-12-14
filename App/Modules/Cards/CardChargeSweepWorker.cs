@@ -1,0 +1,44 @@
+using Domain.Card;
+
+namespace App.Modules.Cards;
+
+// Crash safety for card authorisations: a charge left in Authorizing (the process died
+// between the gateway call and recording the result) is promoted to Unknown, so it keeps
+// the booking out of the queue and the WP6 reconciler can settle it against the gateway.
+public class CardChargeSweepWorker(
+  IServiceScopeFactory scopeFactory,
+  TimeProvider clock,
+  ILogger<CardChargeSweepWorker> logger
+) : BackgroundService
+{
+  public static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+  {
+    await Task.Yield();
+    using var timer = new PeriodicTimer(Interval);
+    do
+    {
+      try
+      {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var charges = scope.ServiceProvider.GetRequiredService<ICardChargeRepository>();
+        var settings = scope.ServiceProvider.GetRequiredService<CardSettings>();
+        // well past the gateway deadline, so a live request is never promoted
+        var cutoff = clock.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(settings.AuthTimeoutSeconds * 3 + 60);
+        var n = await charges.PromoteStaleAuthorizing(cutoff);
+        if (n.IsSuccess() && n.SuccessOrDefault() > 0)
+          logger.LogWarning("{Count} stale Authorizing card charge(s) marked Unknown", n.SuccessOrDefault());
+        // then settle every Unknown / orphaned hold against the gateway: a FINAL state, not a guess
+        var reconciler = scope.ServiceProvider.GetRequiredService<CardChargeReconciler>();
+        var rep = await reconciler.Run(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2));
+        if (rep.Voided > 0)
+          logger.LogWarning("{Count} unresolved card hold(s) released", rep.Voided);
+      }
+      catch (Exception e) when (e is not OperationCanceledException)
+      {
+        logger.LogError(e, "Card charge sweep failed; retrying next tick");
+      }
+    } while (await timer.WaitForNextTickAsync(stoppingToken));
+  }
+}

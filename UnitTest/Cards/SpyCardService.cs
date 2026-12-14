@@ -15,7 +15,10 @@ public sealed class SpyCardService : ICardService
     return Task.FromResult(this.OnConsent?.Invoke(consentId) ?? new Unit().ToResult());
   }
 
-  public Task<Result<SavedCard?>> GetCurrent(string userId) => throw new NotImplementedException();
+  public SavedCard? Current;
+
+  public Task<Result<SavedCard?>> GetCurrent(string userId) =>
+    Task.FromResult(this.Current.ToResult());
 
   public Task<Result<CardSetup>> Setup(string userId) => throw new NotImplementedException();
 
@@ -32,6 +35,9 @@ public sealed class SpyCardService : ICardService
   public string CreateReactivationToken(SavedCard card) => throw new NotImplementedException();
 
   public bool CanReactivate(SavedCard card) => throw new NotImplementedException();
+
+  public Task<Result<SavedCard>> EligibleForPurchase(string userId, DateOnly tripDate) =>
+    Task.FromResult(CardEligibility.Check(this.Current, tripDate));
 
   public Task<int> DrainConsentDisables(int limit) => Task.FromResult(0);
 }

@@ -93,6 +93,8 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
           CardFailureKind.Conflict => HttpStatusCode.Conflict,
           CardFailureKind.Invalid => HttpStatusCode.BadRequest,
           CardFailureKind.TooManyRequests => HttpStatusCode.TooManyRequests,
+          CardFailureKind.PaymentRequired => HttpStatusCode.PaymentRequired,
+          CardFailureKind.Unprocessable => HttpStatusCode.UnprocessableEntity,
           CardFailureKind.Unauthenticated => HttpStatusCode.Unauthorized,
           _ => HttpStatusCode.ServiceUnavailable,
         },

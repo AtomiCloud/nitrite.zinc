@@ -71,6 +71,11 @@ namespace App.Migrations
                     b.Property<DateTime?>("LastBuyingAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<byte>("PaymentMethod")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((byte)0);
+
                     b.Property<DateTime?>("PrioritizedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -95,6 +100,9 @@ namespace App.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("smallint")
                         .HasDefaultValue((byte)0);
+
+                    b.Property<Guid?>("SubmissionId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Ticket")
                         .HasMaxLength(128)
@@ -137,6 +145,8 @@ namespace App.Migrations
                         });
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SubmissionId");
 
                     b.HasIndex("TransactionId");
 
@@ -332,6 +342,117 @@ namespace App.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("PrioritySettings");
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.TicketDeletionJobData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DoneAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DoneAt");
+
+                    b.HasIndex("ObjectKey")
+                        .IsUnique();
+
+                    b.ToTable("TicketDeletionJobs");
+                });
+
+            modelBuilder.Entity("App.Modules.Cards.Data.CardChargeData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("CapturedAmount")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeclineCode")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("DeclineEmailSentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeclineMessage")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("IntentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ReconcileAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SavedCardId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte>("State")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_CardCharges_BookingId_Live")
+                        .HasFilter("\"State\" IN (0, 1, 3, 5, 6)");
+
+                    b.HasIndex("IntentId")
+                        .IsUnique();
+
+                    b.HasIndex("SavedCardId");
+
+                    b.HasIndex("State", "NextAttemptAt");
+
+                    b.HasIndex("UserId", "DeclineEmailSentAt");
+
+                    b.ToTable("CardCharges");
                 });
 
             modelBuilder.Entity("App.Modules.Cards.Data.CardConsentData", b =>
@@ -1663,6 +1784,25 @@ namespace App.Migrations
                     b.Navigation("FreeTarget");
 
                     b.Navigation("Policies");
+                });
+
+            modelBuilder.Entity("App.Modules.Cards.Data.CardChargeData", b =>
+                {
+                    b.HasOne("App.Modules.Bookings.Data.BookingData", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("App.Modules.Cards.Data.SavedCardData", "SavedCard")
+                        .WithMany()
+                        .HasForeignKey("SavedCardId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
+
+                    b.Navigation("SavedCard");
                 });
 
             modelBuilder.Entity("App.Modules.Cards.Data.PaymentCustomerData", b =>

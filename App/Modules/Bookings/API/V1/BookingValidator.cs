@@ -25,6 +25,10 @@ public class CreateBookingReqValidator : AbstractValidator<CreateBookingReq>
     this.RuleFor(x => x.Time).NotNull().TimeValid();
     this.RuleFor(x => x.Direction).NotNull().TrainDirectionValid();
     this.RuleFor(x => x.Passenger).NotNull().SetValidator(new BookingPassengerReqValidator());
+    // omitted = wallet (legacy clients); anything else must be an explicit known method
+    this.RuleFor(x => x.PaymentMethod)
+      .Must(x => x == null || PaymentMethods.IsKnown(x))
+      .WithMessage("PaymentMethod must be 'wallet' or 'card' when provided");
     // null = legacy (raichu) argon client without the quote flow; when the
     // quote is present it must be the canonical token Cost/summary returned
     this.RuleFor(x => x.ExpectedCost)
@@ -399,4 +403,14 @@ public class BookingKtmbCheckResultReqValidator : AbstractValidator<BookingKtmbC
     this.RuleFor(x => x.KtmbBookingNo).MaximumLength(128);
     this.RuleFor(x => x.KtmbTicketNo).MaximumLength(128);
   }
+}
+
+public static class PaymentMethods
+{
+  public static bool IsKnown(string? s) =>
+    string.Equals(s, "wallet", StringComparison.OrdinalIgnoreCase)
+    || string.Equals(s, "card", StringComparison.OrdinalIgnoreCase);
+
+  public static PaymentMethod Parse(string? s) =>
+    string.Equals(s, "card", StringComparison.OrdinalIgnoreCase) ? PaymentMethod.Card : PaymentMethod.Wallet;
 }

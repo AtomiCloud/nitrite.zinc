@@ -17,7 +17,7 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
   {
     try
     {
-      logger.LogInformation("Searching for Passenger with '{@Search}'", search);
+      logger.LogInformation("Searching for Passenger under user {UserId}", search.UserId);
 
       var query = db.Passengers.AsQueryable();
       if (!string.IsNullOrWhiteSpace(search.UserId))
@@ -32,7 +32,7 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed search for Passenger with {@Search}", search);
+      logger.LogError(e, "Failed search for Passenger under user {UserId}", search.UserId);
       return e;
     }
   }
@@ -68,7 +68,7 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
   {
     try
     {
-      logger.LogInformation("Creating Passenger: {@Record}", record.ToJson());
+      logger.LogInformation("Creating Passenger under User '{UserId}'", userId);
 
       var data = new PassengerData { UserId = userId };
       data.UpdateData(record);
@@ -81,9 +81,8 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     {
       logger.LogError(
         e,
-        "Failed to create Passenger under User '{UserId}': {@Record} due to conflict with existing record",
-        userId,
-        record.ToJson()
+        "Failed to create Passenger under User '{UserId}' due to conflict with existing record",
+        userId
       );
 
       return new EntityConflict(
@@ -95,9 +94,8 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     {
       logger.LogError(
         e,
-        "Failed to create Passenger under User '{UserId}': {@Record}",
-        userId,
-        record.ToJson()
+        "Failed to create Passenger under User '{UserId}'",
+        userId
       );
       return e;
     }
@@ -108,10 +106,9 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     try
     {
       logger.LogInformation(
-        "Updating Passenger '{Id}' under User '{UserId}' with: {@Record}",
+        "Updating Passenger '{Id}' under User '{UserId}'",
         id,
-        userId,
-        v2.ToJson()
+        userId
       );
       var v1 = await db
         .Passengers.Where(x => x.Id == id && (userId == null || x.UserId == userId))
@@ -130,10 +127,9 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     {
       logger.LogError(
         e,
-        "Failed to create Passenger '{Id}' under User '{UserId}': {@Record} due to conflict with existing record",
+        "Failed to create Passenger '{Id}' under User '{UserId}' due to conflict with existing record",
         id,
-        userId,
-        v2.ToJson()
+        userId
       );
       return new EntityConflict(
         $"Failed to create Passenger '{id}' under User '{userId}' due to conflicting with existing record",
@@ -144,10 +140,9 @@ public class PassengerRepository(MainDbContext db, ILogger<PassengerRepository> 
     {
       logger.LogError(
         e,
-        "Failed to create Passenger '{Id}' under User '{UserId}': {@Record}",
+        "Failed to update Passenger '{Id}' under User '{UserId}'",
         id,
-        userId,
-        v2.ToJson()
+        userId
       );
       return e;
     }

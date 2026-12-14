@@ -99,6 +99,14 @@ public record Booking
   public required WalletPrincipal Wallet { get; init; }
 }
 
+// how the booking is paid (CARD-V1 section 2.4). Stored as a byte, default 0 = Wallet so
+// every pre-card row keeps its meaning.
+public enum PaymentMethod : byte
+{
+  Wallet = 0,
+  Card = 1,
+}
+
 public record BookingPrincipal
 {
   public required Guid Id { get; init; }
@@ -116,6 +124,10 @@ public record BookingPrincipal
   // priority bookings jump to the front of their timeslot's purchase queue
   // (defaults keep pre-priority construction sites valid)
   public bool Priority { get; init; }
+
+  // Wallet (default) or Card; a card booking never moves wallet money and is
+  // charged only when a seat is secured (CARD-V1)
+  public PaymentMethod PaymentMethod { get; init; } = PaymentMethod.Wallet;
 
   // snapshot of the fee charged when the booking was prioritized; refunded
   // to Usable when the booking ends Refunded or Cancelled

@@ -60,6 +60,7 @@ public static class BookingMapper
       Status = data.ToStatus(),
       Complete = data.ToComplete(),
       Priority = data.Priority,
+      PaymentMethod = (PaymentMethod)data.PaymentMethod,
       PriorityFee = data.PriorityFee,
       RecoveryRetries = data.RecoveryRetries,
     };

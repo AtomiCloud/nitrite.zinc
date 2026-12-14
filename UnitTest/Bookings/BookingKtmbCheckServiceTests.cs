@@ -318,7 +318,7 @@ public class BookingKtmbCheckServiceTests
       string userId,
       Guid transactionId,
       BookingRecord record,
-      BookingPriceBreakdown? breakdown = null
+      BookingPriceBreakdown? breakdown = null, PaymentMethod paymentMethod = PaymentMethod.Wallet
     ) => throw Mutation();
 
     public Task<Result<BookingPrincipal?>> Prioritize(

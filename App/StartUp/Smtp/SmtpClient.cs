@@ -34,16 +34,18 @@ public class NativeSmtpClient(
 
       message.To.Add(email.To);
       
-      logger.LogInformation("Sending email via {Mailbox} to {To} with subject '{Subject}'", this.Mailbox, email.To, email.Subject);
+      logger.LogInformation("Sending email via {Mailbox}", this.Mailbox);
       await client.SendMailAsync(message, cancellationToken);
-      logger.LogInformation("Email sent successfully via {Mailbox} to {To}", this.Mailbox, email.To);
+      logger.LogInformation("Email sent successfully via {Mailbox}", this.Mailbox);
       
       return DeliveryOutcome.Delivered;
     }
     catch (Exception ex)
     {
-      logger.LogError(ex, "Failed to send email via {Mailbox} to {To} with subject '{Subject}'", this.Mailbox, email.To, email.Subject);
-      throw;
+      // never log or rethrow the raw exception: its message echoes the recipient address
+      var safe = EmailSendException.From(ex);
+      logger.LogError("Failed to send email via {Mailbox}: {ErrorType} {StatusCode}", this.Mailbox, safe.ErrorType, safe.StatusCode);
+      throw safe;
     }
   }
 }

@@ -109,6 +109,13 @@ public class CardOption
 
   // 3DS outcomes that count as success in strict mode; anything else (or nothing) = not verified
   public string[] ThreeDsSuccessValues { get; set; } = ["AUTHENTICATED", "SUCCESS", "SUCCEEDED", "PASSED", "Y"];
+  // ROLLOUT GATE for CARD BOOKINGS, separate from Enabled (saving a card): stays false until
+  // capture/void (WP6), refunds (WP7) and the tin seat hand-off (WP8) are live
+  public bool BookingsEnabled { get; set; } = false;
+
+  // at most one card-declined email per user per this many hours
+  [Range(1, 168)]
+  public int DeclineEmailWindowHours { get; set; } = 6;
 }
 
 // Wallet features, kept in code but hidden behind flags (CARD-V1 section 2.2).

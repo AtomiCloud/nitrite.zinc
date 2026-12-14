@@ -557,7 +557,7 @@ public class BookingRecoveryWindowTests
       string userId,
       Guid transactionId,
       BookingRecord record,
-      BookingPriceBreakdown? breakdown = null
+      BookingPriceBreakdown? breakdown = null, PaymentMethod paymentMethod = PaymentMethod.Wallet
     ) => throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> Reserve(

@@ -271,12 +271,25 @@ public static class DomainServices
         TokenValidDays = c.EmailTokenValidDays,
         StrictConsentChecks = c.StrictConsentChecks,
         ThreeDsSuccessValues = c.ThreeDsSuccessValues.Select(x => x.Trim().ToUpperInvariant()).ToArray(),
+        AuthTimeoutSeconds = c.AuthTimeoutSeconds,
+        DeclineEmailWindowHours = c.DeclineEmailWindowHours,
       };
     });
     s.AddScoped<CardTokenSigner>();
     s.AddScoped<ICardService, CardService>().AutoTrace<ICardService>();
     if (enablePaymentWorkers)
       s.AddHostedService<CardConsentWorker>();
+    s.AddScoped<ICardChargeRepository, CardChargeRepository>().AutoTrace<ICardChargeRepository>();
+    s.AddScoped<ICardPaymentGateway, AirwallexCardPaymentGateway>().AutoTrace<ICardPaymentGateway>();
+    s.AddScoped<ICardNotificationService, CardNotificationService>().AutoTrace<ICardNotificationService>();
+    s.AddScoped<ICardBuyer, CardBuyer>().AutoTrace<ICardBuyer>();
+    s.AddScoped<ICardWipeGuard, CardWipeGuard>();
+    s.AddScoped<CardChargeReconciler>();
+    s.AddScoped<ITicketDeletionJobs, TicketDeletionJobs>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<TicketDeletionWorker>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<CardChargeSweepWorker>();
 
     s.AddScoped<AirWallexClient>();
     s.AddScoped<AirwallexEventAdapter>();

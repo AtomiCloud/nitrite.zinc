@@ -61,10 +61,13 @@ public class UserWipeServiceTests
     User? user,
     string[]? ticketKeys = null,
     WithdrawStatus[]? inFlight = null,
-    bool storageFails = false
+    bool storageFails = false,
+    Domain.Card.ICardWipeGuard? guard = null,
+    ITicketDeletionJobs? jobs = null,
+    List<string>? sharedCalls = null
   )
   {
-    var calls = new List<string>();
+    var calls = sharedCalls ?? new List<string>();
     var users = new FakeUserRepository(user, calls);
     var passengers = new FakePassengerRepository(calls);
     var bookings = new FakeBookingRepository(ticketKeys ?? [], calls);
@@ -76,12 +79,61 @@ public class UserWipeServiceTests
       bookings,
       storage,
       withdrawals,
-      new PassThroughTransactionManager()
+      new PassThroughTransactionManager(),
+      guard,
+      jobs
     );
     return (service, users, passengers, bookings, storage, withdrawals, calls);
   }
 
   // ---- guard refusals -----------------------------------------------------
+
+  private sealed class StubCardGuard(Result<Unit> answer, List<string>? calls = null) : Domain.Card.ICardWipeGuard
+  {
+    public int Calls;
+    public int EarlyCalls;
+
+    public Task<Result<Unit>> EnsureSettled(string userId)
+    {
+      this.EarlyCalls++;
+      return Task.FromResult(answer);
+    }
+
+    public Task<Result<Unit>> SettleForWipe(string userId)
+    {
+      this.Calls++;
+      return Task.FromResult(answer);
+    }
+  }
+
+  [Fact]
+  public async Task Wipe_is_refused_while_card_activity_is_unsettled_and_touches_nothing()
+  {
+    var refuse = new InvalidUserWipeOperationException("card", UserId, "card_activity_unsettled");
+    var guard = new StubCardGuard(refuse);
+    var (service, users, passengers, bookings, storage, _, _) = Make(UserWith(), guard: guard);
+
+    var result = await service.Wipe(UserId, AdminId);
+
+    result.FailureOrDefault().Should().BeOfType<InvalidUserWipeOperationException>().Which.Reason.Should().Be("card_activity_unsettled");
+    users.WipeCalls.Should().BeEmpty();
+    passengers.DeletedUsers.Should().BeEmpty();
+    bookings.WipedUsers.Should().BeEmpty();
+    storage.RemovedKeys.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Wipe_retires_the_card_side_before_erasing_personal_data()
+  {
+    var guard = new StubCardGuard(new Unit());
+    var (service, _, _, bookings, _, _, _) = Make(UserWith(), guard: guard);
+
+    var result = await service.Wipe(UserId, AdminId);
+
+    result.IsSuccess().Should().BeTrue();
+    guard.Calls.Should().Be(1);
+    bookings.WipedUsers.Should().ContainSingle();
+  }
 
   [Fact]
   public async Task Wipe_of_unknown_user_returns_null_and_touches_nothing()
@@ -214,35 +266,81 @@ public class UserWipeServiceTests
     users.WipeCalls.Should().Equal((UserId, AdminId));
   }
 
-  [Fact]
-  public async Task Wipe_removes_ticket_blobs_before_any_db_scrub()
+  private sealed class FakeJobs(List<string> calls, bool drainFails = false) : ITicketDeletionJobs
   {
-    var (service, _, _, _, _, _, calls) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"]);
+    public List<string> Keys { get; } = [];
+
+    public Task<Result<Unit>> Enqueue(string[] keys)
+    {
+      calls.Add("jobs.Enqueue");
+      this.Keys.AddRange(keys);
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
+    public Task<int> Drain(int limit)
+    {
+      calls.Add("jobs.Drain");
+      return Task.FromResult(drainFails ? 0 : this.Keys.Count);
+    }
+  }
+
+  [Fact]
+  public async Task Wipe_queues_ticket_deletion_inside_the_erasure_and_drains_only_after_it_commits()
+  {
+    var c = new List<string>();
+    var jobsInCalls = new FakeJobs(c);
+    var (service, _, _, _, storage, _, _) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"], jobs: jobsInCalls, sharedCalls: c);
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsSuccess().Should().BeTrue();
+    jobsInCalls.Keys.Should().Equal("bookings/t1.pdf");
+    var enqueue = c.IndexOf("jobs.Enqueue");
+    var scrub = c.IndexOf($"bookings.WipePersonalData:{UserId}");
+    var stamp = c.IndexOf($"users.Wipe:{UserId}");
+    enqueue.Should().BeGreaterThanOrEqualTo(0);
+    enqueue.Should().BeLessThan(scrub, "the job is part of the erasure transaction");
+    c.IndexOf("jobs.Drain").Should().BeGreaterThan(stamp, "objects are only touched after the erasure committed");
+    storage.RemovedKeys.Should().BeEmpty("the job runner, not the wipe, talks to storage");
+  }
+
+  [Fact]
+  public async Task Wipe_without_a_job_queue_removes_objects_only_after_the_commit()
+  {
+    var (service, _, _, _, storage, _, calls) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"]);
 
     await service.Wipe(UserId, AdminId);
 
     var removeAt = calls.IndexOf("storage.Remove:bookings/t1.pdf");
-    removeAt.Should().BeGreaterThanOrEqualTo(0);
-    calls.IndexOf($"passengers.DeleteByUser:{UserId}").Should().BeGreaterThan(removeAt);
-    calls.IndexOf($"bookings.WipePersonalData:{UserId}").Should().BeGreaterThan(removeAt);
-    calls.IndexOf($"users.Wipe:{UserId}").Should().BeGreaterThan(removeAt);
+    removeAt.Should().BeGreaterThan(calls.IndexOf($"users.Wipe:{UserId}"));
   }
 
   [Fact]
-  public async Task Wipe_aborts_without_db_changes_when_a_blob_removal_fails()
+  public async Task A_storage_outage_after_the_commit_does_not_undo_or_fail_the_wipe()
   {
-    var (service, users, passengers, bookings, _, _, _) = Make(
-      UserWith(),
-      ticketKeys: ["bookings/t1.pdf"],
-      storageFails: true
-    );
+    var (service, users, _, bookings, _, _, _) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"], storageFails: true);
 
     var result = await service.Wipe(UserId, AdminId);
 
-    result.IsFailure().Should().BeTrue();
-    passengers.DeletedUsers.Should().BeEmpty();
-    bookings.WipedUsers.Should().BeEmpty();
-    users.WipeCalls.Should().BeEmpty();
+    result.IsSuccess().Should().BeTrue("the objects stay queued for the worker");
+    bookings.WipedUsers.Should().ContainSingle();
+    users.WipeCalls.Should().ContainSingle();
+  }
+
+  [Fact]
+  public async Task A_refused_wipe_never_queues_or_deletes_a_ticket()
+  {
+    var c = new List<string>();
+    var refuse = new InvalidUserWipeOperationException("card", UserId, "card_activity_unsettled");
+    var jobs = new FakeJobs(c);
+    var (service, _, _, _, storage, _, _) = Make(UserWith(), ticketKeys: ["bookings/t1.pdf"], guard: new StubCardGuard(refuse), jobs: jobs, sharedCalls: c);
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsFailure().Should().BeTrue();
+    jobs.Keys.Should().BeEmpty();
+    storage.RemovedKeys.Should().BeEmpty();
+    c.Should().NotContain("jobs.Drain");
   }
 
   // ---- anonymization shape ------------------------------------------------
@@ -461,7 +559,8 @@ public class UserWipeServiceTests
       string userId,
       Guid transactionId,
       BookingRecord record,
-      BookingPriceBreakdown? breakdown
+      BookingPriceBreakdown? breakdown,
+      PaymentMethod paymentMethod = PaymentMethod.Wallet
     ) => throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> Update(

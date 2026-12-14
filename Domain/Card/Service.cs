@@ -242,6 +242,14 @@ public class CardService(
     return done;
   }
 
+  public async Task<Result<SavedCard>> EligibleForPurchase(string userId, DateOnly tripDate)
+  {
+    var cur = await repo.GetCurrent(userId);
+    if (cur.IsFailure())
+      return cur.FailureOrDefault()!;
+    return CardEligibility.Check(cur.SuccessOrDefault(), tripDate);
+  }
+
   // ---- remove ----
 
   public async Task<Result<Unit>> Remove(string userId)

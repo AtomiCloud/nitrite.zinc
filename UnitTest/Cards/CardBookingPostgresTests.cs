@@ -1,0 +1,1142 @@
+using App.Modules.Bookings.Data;
+using App.Modules.Cards.Data;
+using App.Modules.Timings.Data;
+using App.Modules.Transactions.Data;
+using App.Modules.Users.Data;
+using App.Modules.Wallets.Data;
+using App.StartUp.Database;
+using App.StartUp.Options;
+using CSharp_Result;
+using Domain.Booking;
+using Domain.Card;
+using System.Transactions;
+using Domain.Passenger;
+using Domain.Timings;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace UnitTest.Cards;
+
+// CARD-V1 section 2.5 against a REAL Postgres (opt-in, see CardRepositoryPostgresTests):
+// the pickable rule in Reserve and Count, and the live-charge unique index.
+public class CardBookingPostgresTests
+{
+  private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
+
+  private sealed class Monitor(Dictionary<string, DatabaseOption> v)
+    : IOptionsMonitor<Dictionary<string, DatabaseOption>>
+  {
+    public Dictionary<string, DatabaseOption> CurrentValue => v;
+
+    public Dictionary<string, DatabaseOption> Get(string? name) => v;
+
+    public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
+  }
+
+  private sealed class NoCdc : IBookingCdcRepository
+  {
+    public Task<Result<Unit>> Add(string action) => Task.FromResult(new Unit().ToResult());
+  }
+
+  private static MainDbContext NewDb()
+  {
+    var p = Conn!
+      .Split(';', StringSplitOptions.RemoveEmptyEntries)
+      .Select(x => x.Split('=', 2))
+      .ToDictionary(x => x[0].Trim(), x => x[1].Trim(), StringComparer.OrdinalIgnoreCase);
+    return new MainDbContext(
+      new Monitor(
+        new Dictionary<string, DatabaseOption>
+        {
+          [MainDbContext.Key] = new()
+          {
+            Host = p["Host"],
+            Port = int.Parse(p["Port"]),
+            Database = p["Database"],
+            User = p["Username"],
+            Password = p["Password"],
+          },
+        }
+      ),
+      NullLoggerFactory.Instance
+    );
+  }
+
+  private static BookingRepository Bookings(MainDbContext db) =>
+    new(db, NullLogger<BookingRepository>.Instance, new NoCdc());
+
+  private static CardChargeRepository Charges(MainDbContext db) =>
+    new(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
+
+  // each test gets its own date, so slots never collide across tests or runs
+  private static readonly Random Rng = new();
+
+  private static DateOnly UniqueDate() => new DateOnly(2100, 1, 1).AddDays(Rng.Next(0, 2_500_000));
+
+  private sealed record Fixture(string UserId, Guid WalletId);
+
+  private static async Task<Fixture> NewUser(MainDbContext db)
+  {
+    await PgMigrate.Once(db);
+    var id = "u_" + Guid.NewGuid().ToString("N");
+    db.Users.Add(new UserData { Id = id, Username = id });
+    var w = new WalletData { Id = Guid.NewGuid(), UserId = id };
+    db.Wallets.Add(w);
+    await db.SaveChangesAsync();
+    return new Fixture(id, w.Id);
+  }
+
+  private static async Task<Guid> NewBooking(
+    MainDbContext db,
+    Fixture f,
+    DateOnly date,
+    PaymentMethod method,
+    DateTime? createdAt = null,
+    BookStatus status = BookStatus.Pending,
+    TrainDirection direction = TrainDirection.WToJ
+  )
+  {
+    var tx = new TransactionData
+    {
+      Id = Guid.NewGuid(),
+      CreatedAt = DateTime.UtcNow,
+      Name = "t",
+      Description = "t",
+      TransactionType = (short)(method == PaymentMethod.Card ? 16 : 0),
+      Amount = 10m,
+      From = "a",
+      To = "b",
+      WalletId = f.WalletId,
+    };
+    db.Transactions.Add(tx);
+    var b = new BookingData
+    {
+      Id = Guid.NewGuid(),
+      CreatedAt = createdAt ?? DateTime.UtcNow,
+      Status = (byte)status,
+      PaymentMethod = (byte)method,
+      Date = date,
+      Time = new TimeOnly(8, 0),
+      Direction = direction.ToData(),
+      Passenger = new BookingPassengerData
+      {
+        FullName = "Pax",
+        Gender = 0,
+        PassportExpiry = new DateOnly(2050, 1, 1),
+        PassportNumber = "P" + Guid.NewGuid().ToString("N")[..8],
+      },
+      UserId = f.UserId,
+      TransactionId = tx.Id,
+    };
+    db.Bookings.Add(b);
+    await db.SaveChangesAsync();
+    return b.Id;
+  }
+
+  private static async Task<SavedCard> ActiveCard(MainDbContext db, Fixture f)
+  {
+    var r = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    var c = (await r.CreatePending(f.UserId)).SuccessOrDefault()!;
+    await r.Activate(
+      c.Id,
+      new VerifiedCard { ConsentId = "cst_" + Guid.NewGuid().ToString("N"), Last4 = "4242", ThreeDsResult = "AUTHENTICATED" }
+    );
+    return (await r.GetById(c.Id)).SuccessOrDefault()!;
+  }
+
+  private static async Task<Guid?> Reserve(DateOnly date)
+  {
+    await using var db = NewDb();
+    return (await Bookings(db).Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0))).SuccessOrDefault()?.Id;
+  }
+
+  private static async Task<int> Count(DateOnly date)
+  {
+    await using var db = NewDb();
+    var r = await Bookings(db).Count(date, new TimeOnly(0, 0), date, TrainDirection.WToJ);
+    return r.SuccessOrDefault()!.Sum(x => x.TicketsNeeded);
+  }
+
+  [Fact]
+  public async Task MigrationAddsThePaymentMethodAndTheChargeTable()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    (await db.Database.GetAppliedMigrationsAsync()).Should().Contain(m => m.EndsWith("AddCardBookings"));
+    (await db.CardCharges.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
+  }
+
+  [Fact]
+  public async Task CreateStoresThePaymentMethodAndDefaultsToWallet()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var card = await NewBooking(db, f, date, PaymentMethod.Card);
+    var wallet = await NewBooking(db, f, date, PaymentMethod.Wallet);
+
+    var repo = Bookings(db);
+    db.ChangeTracker.Clear();
+    (await repo.Get(null, card)).SuccessOrDefault()!.Principal.PaymentMethod.Should().Be(PaymentMethod.Card);
+    (await repo.Get(null, wallet)).SuccessOrDefault()!.Principal.PaymentMethod.Should().Be(PaymentMethod.Wallet);
+
+    // the default of the column keeps every pre-card row a wallet booking
+    var raw = await db.Database.SqlQueryRaw<int>("SELECT \"PaymentMethod\"::int AS \"Value\" FROM \"Bookings\" WHERE \"Id\" = {0}", wallet).SingleAsync();
+    raw.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task AWalletBookingIsAlwaysPickable()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Wallet);
+
+    (await Reserve(date)).Should().Be(id);
+    (await Count(date)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ACardBookingIsPickableOnlyWithAnActiveCard()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Card);
+
+    // no card at all
+    (await Reserve(date)).Should().BeNull();
+    (await Count(date)).Should().Be(0, "paused card bookings must not make tin reserve seats");
+
+    // Active card
+    var card = await ActiveCard(db, f);
+    (await Reserve(date)).Should().Be(id);
+    (await Count(date)).Should().Be(1);
+
+    // declined: Invalid
+    var r = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    await r.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow);
+    (await Reserve(date)).Should().BeNull();
+    (await Count(date)).Should().Be(0);
+
+    // reactivated: back, and it kept its place
+    await r.Reactivate(card.Id, (await r.GetById(card.Id)).SuccessOrDefault()!.InvalidAt, 1);
+    (await Reserve(date)).Should().Be(id);
+
+    // removed
+    await r.RemoveCurrent(f.UserId);
+    (await Reserve(date)).Should().BeNull();
+  }
+
+  [Fact]
+  public async Task ADeclinedBookingHandsTheSeatToTheNextBookingInTheQueueAndTakesItBackWhenFixed()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var a = await NewUser(db); // first in the queue, card will be declined
+    var b = await NewUser(db); // next in the queue, healthy card
+    var date = UniqueDate();
+    var t0 = DateTime.UtcNow.AddMinutes(-10);
+    var first = await NewBooking(db, a, date, PaymentMethod.Card, t0);
+    var second = await NewBooking(db, b, date, PaymentMethod.Card, t0.AddMinutes(1));
+    var cardA = await ActiveCard(db, a);
+    await ActiveCard(db, b);
+    (await Reserve(date)).Should().Be(first);
+
+    var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    await cards.MarkInvalid(cardA.Id, "do_not_honor", DateTime.UtcNow);
+
+    (await Reserve(date)).Should().Be(second, "the seat goes to the next booking in the queue");
+
+    await cards.Reactivate(cardA.Id, (await cards.GetById(cardA.Id)).SuccessOrDefault()!.InvalidAt, 1);
+    (await Reserve(date)).Should().Be(first, "the first booking kept its place");
+  }
+
+  [Fact]
+  public async Task AllOfAUsersWaitingCardBookingsArePausedTogether()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var d1 = UniqueDate();
+    var d2 = d1.AddDays(1);
+    await NewBooking(db, f, d1, PaymentMethod.Card);
+    await NewBooking(db, f, d2, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    (await Count(d1)).Should().Be(1);
+    (await Count(d2)).Should().Be(1);
+
+    var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    await cards.MarkInvalid(card.Id, "x", DateTime.UtcNow);
+
+    (await Reserve(d1)).Should().BeNull();
+    (await Reserve(d2)).Should().BeNull();
+  }
+
+  public static TheoryData<CardChargeState, bool> AnOpenChargeMakesTheBookingUnpickableData =>
+    new()
+    {
+      { CardChargeState.Authorizing, false },
+      { CardChargeState.Unknown, false },
+      { CardChargeState.Authorized, false },
+      { CardChargeState.Declined, true },
+      { CardChargeState.Voided, true },
+    };
+
+  [Theory]
+  [MemberData(nameof(AnOpenChargeMakesTheBookingUnpickableData))]
+  public async Task AnOpenChargeMakesTheBookingUnpickable(CardChargeState state, bool pickable)
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var charges = Charges(db);
+    var c = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    if (state != CardChargeState.Authorizing)
+      (await charges.Transition(c.Id, CardChargeState.Authorizing, state)).SuccessOrDefault().Should().BeTrue();
+
+    (await Reserve(date)).Should().Be(pickable ? id : null);
+    (await Count(date)).Should().Be(pickable ? 1 : 0);
+  }
+
+  [Fact]
+  public async Task AtMostOneLiveChargePerBookingEvenUnderConcurrency()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+
+    var opened = await Task.WhenAll(
+      Enumerable
+        .Range(0, 8)
+        .Select(async _ =>
+        {
+          await using var d = NewDb();
+          return (await Charges(d).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault();
+        })
+    );
+
+    opened.Count(x => x != null).Should().Be(1, "double buying makes one charge");
+  }
+
+  [Fact]
+  public async Task ADeclinedChargeLetsTheBookingBeAuthorisedAgain()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var charges = Charges(db);
+    var first = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    await charges.Transition(first.Id, CardChargeState.Authorizing, CardChargeState.Declined, null, "do_not_honor", "no");
+
+    var second = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault();
+
+    second.Should().NotBeNull("a declined charge is not live");
+    (await charges.Get(first.Id)).SuccessOrDefault()!.DeclineCode.Should().Be("do_not_honor");
+  }
+
+  [Fact]
+  public async Task TransitionsAreGuardedSoOnlyOneConcurrentWriterWins()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    var wins = await Task.WhenAll(
+      Enumerable
+        .Range(0, 8)
+        .Select(async i =>
+        {
+          await using var d = NewDb();
+          return (await Charges(d).Transition(c.Id, CardChargeState.Authorizing, i % 2 == 0 ? CardChargeState.Authorized : CardChargeState.Declined, "int_" + c.Id.ToString("N")[..8])).SuccessOrDefault();
+        })
+    );
+
+    wins.Count(x => x).Should().Be(1);
+    // a stale `from` never changes anything
+    (await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Voided)).SuccessOrDefault().Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task TheDeclineEmailIsClaimedOncePerUserPerWindowEvenUnderConcurrency()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var card = await ActiveCard(db, f);
+    var date = UniqueDate();
+    var ids = new List<Guid>();
+    for (var i = 0; i < 5; i++)
+    {
+      var b = await NewBooking(db, f, date.AddDays(i), PaymentMethod.Card);
+      ids.Add((await Charges(db).OpenAuthorizing(b, card.Id, f.UserId, 10m)).SuccessOrDefault()!.Id);
+    }
+
+    var since = DateTime.UtcNow.AddHours(-6);
+    var claims = await Task.WhenAll(
+      ids.Select(async id =>
+      {
+        await using var d = NewDb();
+        return (await Charges(d).ClaimDeclineEmail(id, f.UserId, since)).SuccessOrDefault();
+      })
+    );
+
+    claims.Count(x => x).Should().Be(1, "at most one declined email per user per window");
+    // the same charge cannot be claimed twice, and a later window allows a new one
+    var again = await Charges(db).ClaimDeclineEmail(ids[0], f.UserId, DateTime.UtcNow.AddHours(1));
+    again.SuccessOrDefault().Should().BeFalse("the charge already carries its own send stamp or lost the claim");
+  }
+
+  [Fact]
+  public async Task AuthorizingStartsBuyingInOneGuardedTransaction()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    var intent = "int_" + Guid.NewGuid().ToString("N");
+    var res = await Charges(db).AuthorizeAndStartBuying(c.Id, id, intent);
+    res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
+    res.SuccessOrDefault().Should().BeTrue();
+
+    await using var check = NewDb();
+    var b = await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id);
+    b.Status.Should().Be((byte)BookStatus.Buying);
+    b.LastBuyingAt.Should().NotBeNull();
+    var ch = await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == c.Id);
+    ch.State.Should().Be((byte)CardChargeState.Authorized);
+    ch.IntentId.Should().Be(intent);
+  }
+
+  [Fact]
+  public async Task ACancelCommittedByAnotherContextIsNeverOverwritten()
+  {
+    if (Conn == null)
+      return;
+    await using var a = NewDb();
+    var f = await NewUser(a);
+    var id = await NewBooking(a, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(a, f);
+    var c = (await Charges(a).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    // context A has the Pending booking TRACKED, like the buyer's first read
+    (await Bookings(a).Get(null, id)).SuccessOrDefault()!.Principal.Status.Status.Should().Be(BookStatus.Pending);
+
+    // context B cancels and commits while the gateway is working
+    await using (var b = NewDb())
+      await b.Bookings.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.Cancelled));
+
+    (await Charges(a).AuthorizeAndStartBuying(c.Id, id, "int_late")).SuccessOrDefault().Should().BeFalse();
+
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Cancelled);
+    (await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == c.Id)).State
+      .Should().Be((byte)CardChargeState.Authorizing, "nothing was written: the caller voids the hold");
+  }
+
+  [Fact]
+  public async Task AChargeThatChangedMeanwhileRollsTheBookingBackToo()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Unknown);
+
+    (await Charges(db).AuthorizeAndStartBuying(c.Id, id, "int_x")).SuccessOrDefault().Should().BeFalse();
+
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
+  }
+
+  [Fact]
+  public async Task StaleAuthorizingChargesBecomeUnknownAndKeepTheBookingOutOfTheQueue()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    // the shared database also holds other tests' FRESH charges: age only this one, cut off in the past
+    var cutoff = DateTime.UtcNow.AddMinutes(-30);
+    (await Charges(db).PromoteStaleAuthorizing(cutoff)).IsSuccess().Should().BeTrue();
+    (await Charges(db).Get(c.Id)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Authorizing, "too fresh");
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '1 hour' WHERE \"Id\" = {0}", c.Id);
+    (await Charges(db).PromoteStaleAuthorizing(cutoff)).SuccessOrDefault().Should().BeGreaterThanOrEqualTo(1);
+
+    (await Charges(db).Get(c.Id)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Unknown);
+    (await Reserve(date)).Should().BeNull();
+  }
+
+  [Fact]
+  public async Task WipeIsRefusedWhileACardChargeIsUnsettled()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m);
+    Result<Unit> r;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      r = await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId);
+      // a refused wipe never completes its transaction
+    }
+
+    r.FailureOrDefault().Should().BeOfType<Domain.Exceptions.InvalidUserWipeOperationException>()
+      .Which.Reason.Should().Be("card_activity_unsettled");
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending, "refusal changes nothing");
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active, "the card removal rolled back with the refusal");
+  }
+
+  // the real erasure runs in a RepeatableRead TransactionScope (TransactionManager)
+  private static TransactionScope Wipe() =>
+    new(
+      TransactionScopeOption.RequiresNew, // the test tasks inherit the ambient transaction: each side needs its own
+      new TransactionOptions { IsolationLevel = IsolationLevel.RepeatableRead, Timeout = TimeSpan.FromSeconds(30) },
+      TransactionScopeAsyncFlowOption.Enabled
+    );
+
+  [Fact]
+  public async Task AFailedWipeChangesNothing()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var queued = await NewBooking(db, f, date, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      // the rest of the erasure fails: the scope is disposed without Complete()
+    }
+
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == queued)).Status.Should().Be((byte)BookStatus.Pending);
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == card.ConsentId)).Should().Be(0);
+    (await Reserve(date)).Should().Be(queued, "still pickable: nothing was retired");
+  }
+
+  [Fact]
+  public async Task AChargeOpenedWhileAWipeIsInFlightCannotSurviveTheWipe()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+
+    Task<Result<CardCharge?>> opener;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      // a charge opens concurrently, in the buyer's own RepeatableRead scope
+      opener = Task.Run(async () =>
+      {
+        using var s2 = Wipe();
+        await using var odb = NewDb();
+        var r = await Charges(odb).OpenAuthorizing(id, card.Id, f.UserId, 10m);
+        if (r.IsSuccess())
+          s2.Complete();
+        return r;
+      });
+      await Task.Delay(700); // the opener is now waiting on the wipe's row lock
+      scope.Complete();
+    }
+
+    var opened = await opener;
+    opened.IsFailure().Should().BeTrue("the wipe won: the charge must not exist");
+    await using var check = NewDb();
+    (await check.CardCharges.CountAsync(x => x.BookingId == id)).Should().Be(0);
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Removed);
+  }
+
+  [Fact]
+  public async Task AWipeThatRacesAChargeBeingOpenedIsRefusedAndRolledBack()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+
+    Task<Result<Unit>> wipe;
+    using (var scope = Wipe())
+    {
+      await using var odb = NewDb();
+      (await Charges(odb).OpenAuthorizing(id, card.Id, f.UserId, 10m)).IsSuccess().Should().BeTrue();
+      // the buyer's transaction is still open when the erasure starts
+      wipe = Task.Run(async () =>
+      {
+        using var s2 = Wipe();
+        await using var wdb = NewDb();
+        var r = await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId);
+        if (r.IsSuccess())
+          s2.Complete();
+        return r;
+      });
+      await Task.Delay(700);
+      scope.Complete();
+    }
+
+    (await wipe).IsFailure().Should().BeTrue("the wipe lost to a charge that committed first");
+    await using var check = NewDb();
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
+    (await check.CardCharges.CountAsync(x => x.BookingId == id)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ACardThatIsNoLongerActiveCannotBeCharged()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    await new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance).RemoveCurrent(f.UserId);
+
+    (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).IsFailure().Should().BeTrue();
+  }
+
+  // ---- the guarded Pending -> Buying write also pins price, priority fee and the card ----
+
+  public static TheoryData<string> Drifts =>
+    new()
+    {
+      { "price" },
+      { "priorityFee" },
+      { "card" },
+    };
+
+  [Theory]
+  [MemberData(nameof(Drifts))]
+  public async Task BuyingIsRefusedWhenWhatWeAuthorisedIsNoLongerWhatTheBookingCosts(string drift)
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card); // transaction amount 10
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    await using (var other = NewDb())
+      switch (drift)
+      {
+        case "price":
+          await other.Database.ExecuteSqlRawAsync("UPDATE \"Transactions\" SET \"Amount\" = 12 WHERE \"Id\" = (SELECT \"TransactionId\" FROM \"Bookings\" WHERE \"Id\" = {0})", id);
+          break;
+        case "priorityFee":
+          await other.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"PriorityFee\" = 3 WHERE \"Id\" = {0}", id);
+          break;
+        default:
+          await new CardRepository(other, TimeProvider.System, NullLogger<CardRepository>.Instance).RemoveCurrent(f.UserId);
+          break;
+      }
+
+    var r = await Charges(db).AuthorizeAndStartBuying(c.Id, id, "int_" + Guid.NewGuid().ToString("N"));
+
+    r.SuccessOrDefault().Should().BeFalse();
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
+    (await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == c.Id)).State.Should().Be((byte)CardChargeState.Authorizing);
+  }
+
+  [Fact]
+  public async Task WipeRetiresQueuedCardBookingsAndRemovesTheCardWithItsRevocation()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var queued = await NewBooking(db, f, date, PaymentMethod.Card);
+    var walletBooking = await NewBooking(db, f, date.AddDays(1), PaymentMethod.Wallet);
+    var card = await ActiveCard(db, f);
+    (await Reserve(date)).Should().Be(queued);
+    var guard = new CardWipeGuard(db, TimeProvider.System, NullLogger<CardWipeGuard>.Instance);
+
+    (await guard.SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == queued)).Status.Should().Be((byte)BookStatus.Cancelled);
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == walletBooking)).Status.Should().Be((byte)BookStatus.Pending, "the wallet path is not this guard's business");
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Removed);
+    (await check.ConsentDisableJobs.AsNoTracking().CountAsync(j => j.ConsentId == card.ConsentId)).Should().Be(1);
+    (await Reserve(date)).Should().BeNull("no pickable card booking is left behind");
+  }
+
+  [Fact]
+  public async Task UnresolvedChargesAreListedWithTheirBookingStatusAndSettleToFinalStates()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Unknown, "int_" + Guid.NewGuid().ToString("N"));
+
+    var listed = (await Charges(db).ListUnresolved(DateTime.UtcNow.AddMinutes(5), 10000)).SuccessOrDefault()!;
+
+    listed.Should().Contain(x => x.Charge.Id == c.Id && x.BookingStatus == BookStatus.Pending);
+    (await Charges(db).ListUnresolved(DateTime.UtcNow.AddHours(-1), 10000)).SuccessOrDefault()!.Should().NotContain(x => x.Charge.Id == c.Id);
+    (await Charges(db).Transition(c.Id, CardChargeState.Unknown, CardChargeState.Voided)).SuccessOrDefault().Should().BeTrue();
+    (await Charges(db).ListUnresolved(DateTime.UtcNow.AddMinutes(5), 10000)).SuccessOrDefault()!.Should().NotContain(x => x.Charge.Id == c.Id);
+  }
+
+  [Fact]
+  public async Task CaptureOwnedHoldsNeverStarveTheReconcilerPage()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    // an old Authorized hold of a booking that is Buying (the capture path owns it)...
+    var owned = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card, status: BookStatus.Buying);
+    var card = await ActiveCard(db, f);
+    var oc = (await Charges(db).OpenAuthorizing(owned, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    await Charges(db).Transition(oc.Id, CardChargeState.Authorizing, CardChargeState.Authorized, "int_" + Guid.NewGuid().ToString("N"));
+    // ...must not hide a LATER unresolved one when the page is tiny
+    var f2 = await NewUser(db);
+    var stuck = await NewBooking(db, f2, UniqueDate(), PaymentMethod.Card);
+    var card2 = await ActiveCard(db, f2);
+    var sc = (await Charges(db).OpenAuthorizing(stuck, card2.Id, f2.UserId, 10m)).SuccessOrDefault()!;
+    await Charges(db).Transition(sc.Id, CardChargeState.Authorizing, CardChargeState.Unknown, "int_" + Guid.NewGuid().ToString("N"));
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '2 hours' WHERE \"Id\" IN ({0}, {1})", oc.Id, sc.Id);
+
+    var all = (await Charges(db).ListUnresolved(DateTime.UtcNow.AddHours(-1), 100000)).SuccessOrDefault()!;
+
+    all.Should().NotContain(x => x.Charge.Id == oc.Id, "capture-owned holds are filtered before the limit");
+    all.Should().Contain(x => x.Charge.Id == sc.Id);
+  }
+
+  [Fact]
+  public async Task AChargeThatBacksOffIsNotListedAgainUntilItsTimeComes()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+    await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Unknown, "int_" + Guid.NewGuid().ToString("N"));
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '2 hours' WHERE \"Id\" = {0}", c.Id);
+    var cutoff = DateTime.UtcNow.AddHours(-1);
+    (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().Contain(x => x.Charge.Id == c.Id);
+
+    await Charges(db).Backoff(c.Id);
+
+    (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().NotContain(x => x.Charge.Id == c.Id);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"Id\" = {0}", c.Id);
+    (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().Contain(x => x.Charge.Id == c.Id);
+  }
+
+  [Fact]
+  public async Task ASetupStartedWhileAWipeIsInFlightCannotSurviveIt()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var card = await ActiveCard(db, f);
+
+    Task<Result<SavedCard?>> setup;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      setup = Task.Run(async () =>
+      {
+        await using var sdb = NewDb();
+        return await new CardRepository(sdb, TimeProvider.System, NullLogger<CardRepository>.Instance)
+          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"));
+      });
+      await Task.Delay(700); // the setup is waiting on the erasure's user-row lock
+      scope.Complete();
+    }
+
+    (await setup).IsFailure().Should().BeTrue("a wiped account cannot start a card setup");
+    await using var check = NewDb();
+    (await check.SavedCards.CountAsync(x => x.UserId == f.UserId && x.Status == 0)).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task AWipeRacingASetupThatCommittedFirstFailsAndRollsBack()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var card = await ActiveCard(db, f);
+
+    Task<Result<Unit>> wipe;
+    var setupRepoDb = NewDb();
+    // the setup's transaction commits while the erasure already holds its snapshot
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      await wdb.Database.ExecuteSqlRawAsync("SELECT 1");
+      using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+        (await new CardRepository(setupRepoDb, TimeProvider.System, NullLogger<CardRepository>.Instance)
+          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).IsSuccess().Should().BeTrue();
+      wipe = Task.FromResult(await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId));
+    }
+
+    (await wipe).IsFailure().Should().BeTrue("the erasure's snapshot predates the setup: it must fail, not miss it");
+    await using var check = NewDb();
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
+    await setupRepoDb.DisposeAsync();
+  }
+
+  [Fact]
+  public async Task TicketDeletionJobsAreQueuedWithTheCommitAndRetriedUntilTheStorageConfirms()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    var key = "bookings/" + Guid.NewGuid().ToString("N") + ".pdf";
+
+    // rolled back with the erasure: nothing queued, nothing removed
+    using (var scope = Wipe())
+    {
+      await using var jdb = NewDb();
+      var inTx = new App.Modules.Bookings.Data.TicketDeletionJobs(jdb, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+      (await inTx.Enqueue([key])).IsSuccess().Should().BeTrue();
+    }
+    await using var check = NewDb();
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == key)).Should().Be(0);
+
+    // committed: queued; a storage outage keeps it, the next drain removes it
+    (await jobs.Enqueue([key, key])).IsSuccess().Should().BeTrue();
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == key)).Should().Be(1, "idempotent per key");
+    storage.Down = true;
+    await jobs.Drain(100000);
+    storage.Removed.Should().NotContain(key);
+    (await check.TicketDeletionJobs.AsNoTracking().SingleAsync(j => j.ObjectKey == key)).DoneAt.Should().BeNull();
+    storage.Down = false;
+    // the back-off elapses
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" = {0}", key);
+    await jobs.Drain(100000);
+    storage.Removed.Should().Contain(key);
+    (await check.TicketDeletionJobs.AsNoTracking().SingleAsync(j => j.ObjectKey == key)).DoneAt.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task PersistentlyFailingTicketDeletionsBackOffAndNeverBlockNewerJobs()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    var bad = Enumerable.Range(0, 3).Select(_ => "bookings/bad-" + Guid.NewGuid().ToString("N") + ".pdf").ToArray();
+    foreach (var b in bad)
+      storage.FailKeys.Add(b);
+    await jobs.Enqueue(bad);
+    // the failing ones are the OLDEST
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"CreatedAt\" = NOW() - interval '1 day' WHERE \"ObjectKey\" LIKE 'bookings/bad-%' AND \"DoneAt\" IS NULL");
+    var fresh = "bookings/fresh-" + Guid.NewGuid().ToString("N") + ".pdf";
+    await jobs.Enqueue([fresh]);
+
+    // a page as big as the failing set: they fail, back off ...
+    await jobs.Drain(3);
+    storage.Removed.Should().NotContain(fresh, "the failing jobs filled the first page");
+    // ... so the NEXT pass reaches the newer job instead of retrying the same failures
+    for (var pass = 0; pass < 20 && !storage.Removed.Contains(fresh); pass++)
+      await jobs.Drain(3);
+    storage.Removed.Should().Contain(fresh);
+    await using var check = NewDb();
+    (await check.TicketDeletionJobs.AsNoTracking().Where(j => bad.Contains(j.ObjectKey)).AllAsync(j => j.DoneAt == null && j.NextAttemptAt > DateTime.UtcNow)).Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task ABookingCannotBeCreatedForAWipedUserNorCommitAlongsideAWipe()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var card = await ActiveCard(db, f);
+    var seed = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var record = (await Bookings(db).Get(null, seed)).SuccessOrDefault()!;
+    var tx = new TransactionData { Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, Name = "t", Description = "t", TransactionType = 16, Amount = 10m, From = "a", To = "b", WalletId = f.WalletId };
+    db.Transactions.Add(tx);
+    await db.SaveChangesAsync();
+
+    Task<Result<Domain.Booking.BookingPrincipal>> create;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      create = Task.Run(async () =>
+      {
+        await using var cdb = NewDb();
+        return await Bookings(cdb).Create(f.UserId, tx.Id, record.Principal.Record, null, PaymentMethod.Card);
+      });
+      await Task.Delay(700); // the purchase is waiting on the erasure's user-row lock
+      scope.Complete();
+    }
+
+    (await create).IsFailure().Should().BeTrue("no booking with passenger data may be created after a wipe");
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(x => x.TransactionId == tx.Id)).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task WipeRevokesEveryConsentTheUserEverPutOnASetupIncludingOnesStillPending()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var card = await ActiveCard(db, f); // consent 1: activated
+    // a second setup whose consent Airwallex verified but zinc never activated: only its id was remembered
+    var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    var pending = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var strayConsent = "cst_" + Guid.NewGuid().ToString("N");
+    await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = strayConsent, SetupId = pending.Id, Verdict = ConsentVerdict.Pending });
+
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      scope.Complete();
+    }
+
+    await using var check = NewDb();
+    var queued = await check.ConsentDisableJobs.AsNoTracking().Select(j => j.ConsentId).ToListAsync();
+    queued.Should().Contain(card.ConsentId!).And.Contain(strayConsent);
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status.Should().Be((byte)SavedCardStatus.Failed);
+  }
+
+  [Fact]
+  public async Task WipeScrubsTheLedgerByWhatTheRowsAreNotByMatchingNames()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Wallet);
+    // a ONE-character name, and a booking snapshot that no longer matches the ledger text
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Passenger_FullName\" = 'X' WHERE \"Id\" = {0}", id);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Transactions\" SET \"Description\" = 'Purchased for ''Somebody Else'' ok' WHERE \"WalletId\" = {0}", f.WalletId);
+    foreach (var t in new[] { 15, 16 })
+      await db.Database.ExecuteSqlRawAsync(
+        "INSERT INTO \"Transactions\" (\"Id\",\"CreatedAt\",\"Name\",\"Description\",\"TransactionType\",\"Amount\",\"From\",\"To\",\"WalletId\") VALUES ({0}, NOW(), 'n', 'fee for ''Somebody Else''', {1}, 1, 'a', 'b', {2})",
+        Guid.NewGuid(), t, f.WalletId);
+    var deposit = Guid.NewGuid();
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO \"Transactions\" (\"Id\",\"CreatedAt\",\"Name\",\"Description\",\"TransactionType\",\"Amount\",\"From\",\"To\",\"WalletId\") VALUES ({0}, NOW(), 'n', 'top up', 5, 1, 'a', 'b', {1})",
+      deposit, f.WalletId);
+    var other = await NewUser(db);
+    await NewBooking(db, other, UniqueDate(), PaymentMethod.Wallet);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Transactions\" SET \"Description\" = 'Purchased for ''Keep Me'' ok' WHERE \"WalletId\" = {0}", other.WalletId);
+
+    await Bookings(db).WipePersonalData(f.UserId);
+
+    await using var check = NewDb();
+    var mine = await check.Transactions.AsNoTracking().Where(t => t.WalletId == f.WalletId && t.Id != deposit).Select(t => t.Description).ToListAsync();
+    mine.Should().OnlyContain(d => !d.Contains("Somebody") && d.Contains("erased"));
+    (await check.Transactions.AsNoTracking().SingleAsync(t => t.Id == deposit)).Description.Should().Be("top up");
+    (await check.Transactions.AsNoTracking().Where(t => t.WalletId == other.WalletId).Select(t => t.Description).SingleAsync()).Should().Contain("Keep Me");
+  }
+
+  [Fact]
+  public async Task AWebhookRacingTheRealWipeIsRevokedAndNoCardSurvives()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var consent = "cst_" + Guid.NewGuid().ToString("N");
+
+    Task<Result<ConsentResolution>> hook;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      hook = Task.Run(async () =>
+      {
+        using var _own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        await using var hdb = NewDb();
+        return await new CardRepository(hdb, TimeProvider.System, NullLogger<CardRepository>.Instance)
+          .ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = consent, SetupRef = setup.SetupRef, Verdict = ConsentVerdict.Verified, Card = new VerifiedCard { ConsentId = consent } });
+      });
+      await Task.Delay(700);
+      hook.IsCompleted.Should().BeFalse();
+      scope.Complete();
+    }
+
+    (await hook).SuccessOrDefault()!.Outcome.Should().Be(ConsentOutcome.UserGone);
+    await using var check = NewDb();
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1);
+    (await check.SavedCards.CountAsync(x => x.UserId == f.UserId && (x.Status == 1 || x.Status == 2))).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task WipeRevokesEveryConsentSeenOnTheSetupNotJustTheLastOne()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var ids = new[] { "cst_" + Guid.NewGuid().ToString("N"), "cst_" + Guid.NewGuid().ToString("N") };
+    foreach (var id in ids)
+      await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = id, SetupRef = setup.SetupRef, Verdict = ConsentVerdict.Pending, ReadAt = DateTime.UtcNow });
+
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      scope.Complete();
+    }
+
+    await using var check = NewDb();
+    (await check.ConsentDisableJobs.Where(j => ids.Contains(j.ConsentId)).CountAsync()).Should().Be(2);
+  }
+
+  [Fact]
+  public async Task ADisabledConsentMakesTheCardInvalidAndPausesItsBookings()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var date = UniqueDate();
+    var id = await NewBooking(db, f, date, PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    (await Reserve(date)).Should().Be(id);
+    var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+
+    var res = await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = card.ConsentId!, Verdict = ConsentVerdict.Rejected, Disabled = true, ReadAt = DateTime.UtcNow });
+
+    res.SuccessOrDefault()!.Outcome.Should().Be(ConsentOutcome.Disabled);
+    (await Reserve(date)).Should().BeNull("the card is Invalid: its bookings are paused");
+  }
+
+  [Fact]
+  public async Task AHoldCannotBeAdoptedWhileTheCardIsBeingInvalidatedUnderTheUserLock()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    Task<Result<bool>> adopt;
+    await using (var conn = new Npgsql.NpgsqlConnection(Conn))
+    {
+      await conn.OpenAsync();
+      await using var tx = await conn.BeginTransactionAsync();
+      // the disabled-consent handler holds the user lock and has made the card Invalid, uncommitted
+      await using (var cmd = new Npgsql.NpgsqlCommand("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = @u; UPDATE \"SavedCards\" SET \"Status\" = 2 WHERE \"Id\" = @c", conn, tx))
+      {
+        cmd.Parameters.AddWithValue("u", f.UserId);
+        cmd.Parameters.AddWithValue("c", card.Id);
+        await cmd.ExecuteNonQueryAsync();
+      }
+      adopt = Task.Run(async () =>
+      {
+        await using var adb = NewDb();
+        return await Charges(adb).AuthorizeAndStartBuying(c.Id, id, "int_" + Guid.NewGuid().ToString("N"));
+      });
+      await Task.Delay(700);
+      adopt.IsCompleted.Should().BeFalse("adoption waits for the user lock");
+      await tx.CommitAsync();
+    }
+
+    (await adopt).SuccessOrDefault().Should().BeFalse("the card is no longer Active once the lock is released");
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
+  }
+
+  private sealed class FlakyStorage : IBookingStorage
+  {
+    public bool Down;
+    public readonly HashSet<string> FailKeys = [];
+    public readonly List<string> Removed = [];
+
+    public Task<Result<Unit>> Remove(string key)
+    {
+      if (this.Down || this.FailKeys.Contains(key))
+        return Task.FromResult((Result<Unit>)new InvalidOperationException("storage down"));
+      this.Removed.Add(key);
+      return Task.FromResult(new Unit().ToResult());
+    }
+
+    public Task<Result<string>> Save(Stream stream) => throw new NotImplementedException();
+
+    public Task<Result<string>> Get(string key) => throw new NotImplementedException();
+
+    public Task<Result<bool>> Exists(string key) => throw new NotImplementedException();
+  }
+}

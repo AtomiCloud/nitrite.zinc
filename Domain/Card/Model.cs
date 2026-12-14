@@ -1,3 +1,5 @@
+using CSharp_Result;
+
 namespace Domain.Card;
 
 // CARD-V1 section 1: a saved card's life. One CURRENT card per user (Active or
@@ -177,6 +179,12 @@ public enum CardFailureKind
   TooManyRequests,
   Unauthenticated,
   Unavailable,
+
+  // 402: the card was declined (tin: hand the seat to the next booking)
+  PaymentRequired,
+
+  // 422: the request is well formed but cannot be done (e.g. no active card)
+  Unprocessable,
 }
 
 // A card operation the caller must be told about (mapped to 404/409/400/429/401/503).
@@ -209,6 +217,24 @@ public static class CardCodes
 
   public const string UserUnavailable = "user_unavailable";
   public const string GatewayUnavailable = "gateway_unavailable";
+
+  // booking buying (CARD-V1 section 2.5)
+  public const string CardDeclined = "card_declined";
+  public const string CardAuthUnknown = "card_auth_unknown";
+  public const string Stale = "stale";
+  public const string CardRequired = "card_required";
+  public const string CardExpiresBeforeTrip = "card_expires_before_trip";
+}
+
+public static class CardExpiry
+{
+  // a card is good through the LAST day of its expiry month; a trip in a later month cannot be charged
+  public static bool ExpiresBefore(SavedCard card, DateOnly travel)
+  {
+    if (card.ExpYear is not { } y || card.ExpMonth is not { } m)
+      return false;
+    return travel.Year > y || (travel.Year == y && travel.Month > m);
+  }
 }
 
 public enum ConsentVerdict
@@ -256,5 +282,26 @@ public static class ConsentVerification
     if (!string.Equals(v.MerchantTriggerReason?.Trim(), "unscheduled", StringComparison.OrdinalIgnoreCase))
       return ConsentVerdict.Rejected;
     return ConsentVerdict.Verified;
+  }
+}
+
+// The purchase-eligibility rule of a card booking, one place (CardService and tests share it)
+public static class CardEligibility
+{
+  public static Result<SavedCard> Check(SavedCard? card, DateOnly tripDate)
+  {
+    if (card is not { Status: SavedCardStatus.Active })
+      return new CardOperationException(
+        CardFailureKind.Unprocessable,
+        CardCodes.CardRequired,
+        "Save a card before booking with a card"
+      );
+    if (CardExpiry.ExpiresBefore(card, tripDate))
+      return new CardOperationException(
+        CardFailureKind.Unprocessable,
+        CardCodes.CardExpiresBeforeTrip,
+        "Your card expires before this trip"
+      );
+    return card;
   }
 }

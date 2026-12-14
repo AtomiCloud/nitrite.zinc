@@ -24,6 +24,10 @@ public interface ICardService
   // retries the pending consent revocations; returns how many reached the gateway
   Task<int> DrainConsentDisables(int limit);
 
+  // The ONE purchase-eligibility rule for a card booking: the user has an ACTIVE saved card
+  // (422 card_required) that does not expire before the trip (422 card_expires_before_trip).
+  Task<Result<SavedCard>> EligibleForPurchase(string userId, DateOnly tripDate);
+
   // what the email-link landing page may show for a token (changes nothing)
   Task<Result<SavedCard>> PeekToken(string token);
 

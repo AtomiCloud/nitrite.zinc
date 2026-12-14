@@ -24,7 +24,9 @@ public class UserWipeService(
   IBookingRepository bookingRepo,
   IBookingStorage bookingStorage,
   IWithdrawalRepository withdrawalRepo,
-  ITransactionManager transaction
+  ITransactionManager transaction,
+  Domain.Card.ICardWipeGuard? cardGuard = null,
+  ITicketDeletionJobs? ticketJobs = null
 ) : IUserWipeService
 {
   // payout states that still move money — the user must be fully paid out
@@ -78,32 +80,46 @@ public class UserWipeService(
     if (inFlight.IsFailure())
       return inFlight.FailureOrDefault();
 
-    // blob objects go FIRST: MinIO cannot join the DB transaction, and this
-    // order is retryable in both directions — if a removal fails the DB is
-    // untouched and the wipe can be re-run; if the DB transaction fails the
-    // dangling Ticket references are re-collected and re-removed (Remove is
-    // idempotent) on the next attempt. The reverse order could commit the
-    // wipe stamp and then fail, leaving PII ticket PDFs in storage with no
-    // retry path (re-wipe is refused).
-    var removed = await bookingRepo
-      .ListTicketKeys(userId)
-      .ThenAwait(keys => this.RemoveTickets(keys));
-    if (removed.IsFailure())
-      return removed.FailureOrDefault();
+    // card money: early read-only refusal (before any blob is removed). The authoritative,
+    // race-free check + card retirement run INSIDE the erasure transaction below.
+    if (cardGuard != null)
+    {
+      var early = await cardGuard.EnsureSettled(userId);
+      if (early.IsFailure())
+        return early.FailureOrDefault();
+    }
 
-    return await transaction
+    // Nothing is deleted from object storage until the erasure has COMMITTED. The ticket keys are
+    // read inside the erasure transaction and written there as a durable deletion job (so a
+    // refused / failed / rolled-back wipe never touches an object, and a committed one always
+    // gets its objects removed, retried by a worker until the storage confirms).
+    var keys = Array.Empty<string>();
+    var wiped = await transaction
       .Start(() =>
-        passengerRepo
-          .DeleteByUser(userId)
+        (cardGuard?.SettleForWipe(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
+          .ThenAwait(_ => bookingRepo.ListTicketKeys(userId))
+          .ThenAwait(k =>
+          {
+            keys = k;
+            return ticketJobs?.Enqueue(k) ?? Task.FromResult(new Result<Unit>(new Unit()));
+          })
+          .ThenAwait(_ => passengerRepo.DeleteByUser(userId))
           .ThenAwait(_ => bookingRepo.WipePersonalData(userId))
           .ThenAwait(_ => userRepo.Wipe(userId, wipedById))
           // the row was read above; vanishing mid-transaction is a hard fault
           .NullToError(userId)
-      )
-      .Then(
-        p => (UserWipe?)new UserWipe { Id = p.Id, WipedAt = p.WipedAt!.Value },
-        Errors.MapAll
       );
+    if (wiped.IsFailure())
+      return wiped.FailureOrDefault()!;
+
+    // committed: now (best effort) remove the objects; whatever fails here is retried by the worker
+    if (ticketJobs != null)
+      await ticketJobs.Drain(Math.Max(keys.Length, 1));
+    else
+      await this.RemoveTickets(keys);
+
+    var p = wiped.SuccessOrDefault()!;
+    return (UserWipe?)new UserWipe { Id = p.Id, WipedAt = p.WipedAt!.Value };
   }
 
   private async Task<Result<Unit>> GuardNoInFlightWithdrawals(string userId)

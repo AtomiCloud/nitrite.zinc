@@ -11,7 +11,8 @@ public record PaymentFeaturesRes(
   bool CardEnabled,
   bool WalletTopUp,
   bool WalletWithdrawal,
-  bool WalletPurchase
+  bool WalletPurchase,
+  bool CardBookings = false
 );
 
 public static class PaymentFeatures
@@ -20,13 +21,15 @@ public static class PaymentFeatures
   public const string Withdrawal = "wallet.withdrawal";
   public const string Purchase = "wallet.purchase";
   public const string Card = "card";
+  public const string CardBookings = "card.bookings";
 
   public static PaymentFeaturesRes ToRes(this PaymentOption o) =>
     new(
       o.Card.Enabled,
       o.Wallet.TopUpEnabled,
       o.Wallet.WithdrawalEnabled,
-      o.Wallet.PurchaseEnabled
+      o.Wallet.PurchaseEnabled,
+      o.Card.Enabled && o.Card.BookingsEnabled
     );
 
   // A switched-off feature is a 404 "Feature disabled" (EntityNotFound maps to

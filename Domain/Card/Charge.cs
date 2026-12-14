@@ -1,0 +1,194 @@
+using CSharp_Result;
+using Domain.Booking;
+
+namespace Domain.Card;
+
+// CARD-V1 section 1: one row per authorisation attempt of a card booking
+public enum CardChargeState : byte
+{
+  Authorizing = 0,
+  Authorized = 1,
+  Declined = 2,
+  Unknown = 3,
+  Voided = 4,
+  Capturing = 5,
+  Captured = 6,
+  CaptureFailed = 7,
+  Refunded = 8,
+}
+
+public record CardCharge
+{
+  public required Guid Id { get; init; }
+  public required Guid BookingId { get; init; }
+  public required Guid SavedCardId { get; init; }
+  public required string UserId { get; init; }
+
+  // the booking's frozen total (price + priority fee), SGD
+  public required decimal Amount { get; init; }
+  public string? IntentId { get; init; }
+  public required CardChargeState State { get; init; }
+  public string? DeclineCode { get; init; }
+  public string? DeclineMessage { get; init; }
+  public decimal CapturedAmount { get; init; }
+  public DateTime? DeclineEmailSentAt { get; init; }
+  public required DateTime CreatedAt { get; init; }
+  public required DateTime UpdatedAt { get; init; }
+
+  // gateway request / merchant order id of the authorisation (CARD-V1 section 2.5)
+  public string OrderId => $"ssa_{this.Id:N}";
+}
+
+public static class CardChargeStates
+{
+  // the states in which a booking is NOT pickable and may not be authorised again
+  public static readonly CardChargeState[] Open =
+  [
+    CardChargeState.Authorizing,
+    CardChargeState.Unknown,
+    CardChargeState.Authorized,
+  ];
+
+  // at most one row per booking in these states (unique partial index)
+  public static readonly CardChargeState[] Live =
+  [
+    CardChargeState.Authorizing,
+    CardChargeState.Unknown,
+    CardChargeState.Authorized,
+    CardChargeState.Capturing,
+    CardChargeState.Captured,
+  ];
+}
+
+public interface ICardChargeRepository
+{
+  // inserts an Authorizing charge; null when the booking already has a live one
+  Task<Result<CardCharge?>> OpenAuthorizing(
+    Guid bookingId,
+    Guid savedCardId,
+    string userId,
+    decimal amount
+  );
+
+  Task<Result<CardCharge?>> Get(Guid id);
+
+  // the booking's charge that is live right now, if any
+  Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId);
+
+  // guarded: moves the charge only while it is in `from`; false = it was not
+  Task<Result<bool>> Transition(
+    Guid id,
+    CardChargeState from,
+    CardChargeState to,
+    string? intentId = null,
+    string? declineCode = null,
+    string? declineMessage = null
+  );
+
+  // ONE database transaction: the booking goes Pending -> Buying (guarded on the CURRENT
+  // database state: still Pending, no ticket captured, card booking) AND the charge goes
+  // Authorizing -> Authorized. false = either guard lost (e.g. a concurrent cancel won)
+  // and NOTHING was written: the caller must void the gateway hold.
+  Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId);
+
+  // Charges that need a final answer: Unknown ones, and Authorized holds whose booking is NOT
+  // buying / bought (those belong to the capture path and are filtered out BEFORE the limit).
+  // Only rows older than `olderThan` and whose back-off (NextAttemptAt) is due; oldest-due first.
+  Task<Result<IReadOnlyList<UnresolvedCharge>>> ListUnresolved(DateTime olderThan, int limit);
+
+  // could not be settled this time: retry later (exponential, capped), so it cannot starve the rest
+  Task<Result<Unit>> Backoff(Guid chargeId);
+
+  // crash safety: a charge stuck in Authorizing since before `cutoff` (the process died
+  // between the gateway call and the result) becomes Unknown, for reconciliation. Returns how many.
+  Task<Result<int>> PromoteStaleAuthorizing(DateTime cutoff);
+
+  // at most one declined email per user per window: claims the send for this
+  // charge in ONE guarded statement; false = one was sent recently (or already claimed)
+  Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since);
+}
+
+public record CardAuthRequest
+{
+  public required string ChargeOrderId { get; init; }
+  public required string CustomerId { get; init; }
+  public required string ConsentId { get; init; }
+  public required decimal Amount { get; init; }
+  public required Guid BookingId { get; init; }
+  public required Guid ChargeId { get; init; }
+  public required string UserId { get; init; }
+  public required TimeSpan Timeout { get; init; }
+}
+
+public enum CardAuthKind
+{
+  // REQUIRES_CAPTURE for the full amount
+  Authorized,
+
+  // the issuer / gateway said no (hard decline, soft decline, partial)
+  Declined,
+
+  // timeout / 5xx / unclear: the gateway may have acted
+  Unknown,
+
+  // we never reached the gateway, or it rejected our request outright: nothing authorised
+  NotSent,
+}
+
+public record CardAuthOutcome
+{
+  public required CardAuthKind Kind { get; init; }
+  public string? IntentId { get; init; }
+  public string? Code { get; init; }
+  public string? Message { get; init; }
+
+  // true when an authorisation may exist at the gateway and must be cancelled
+  public bool MustVoid { get; init; }
+}
+
+// the gateway as card buying sees it
+public interface ICardPaymentGateway
+{
+  // create + confirm the intent with the saved consent (merchant-initiated,
+  // auto_capture=false) inside request.Timeout; never throws
+  Task<CardAuthOutcome> Authorize(CardAuthRequest request);
+
+  // cancel an authorisation ("ssv_{chargeId}"); true when the gateway confirms it is cancelled
+  Task<bool> Void(Guid chargeId, string intentId);
+
+  // what the gateway says about an intent; null = the gateway has no such intent
+  Task<Result<GatewayIntent?>> Inspect(string intentId);
+
+  // for a charge whose intent id was never recorded: look it up by our order id
+  Task<Result<GatewayIntent?>> FindByOrder(string chargeOrderId);
+
+  // for a charge the gateway has NO record of: re-issue the (idempotent) create with the same request
+  // id, then cancel it, and return true only when the intent is CONFIRMED cancelled. An empty lookup
+  // alone is never proof that nothing is held.
+  Task<bool> SettleOrder(CardCharge charge, string customerId);
+}
+
+// "I have updated my card" email content
+public record CardDeclinedNotice
+{
+  public required Booking.Booking Booking { get; init; }
+  public required SavedCard Card { get; init; }
+
+  // null when this card already used its one reactivation (D2): the email then
+  // carries only "Add a new card"
+  public string? ReactivationToken { get; init; }
+
+  // never print the bearer token
+  protected virtual bool PrintMembers(global::System.Text.StringBuilder builder)
+  {
+    builder.Append("BookingId = ").Append(this.Booking.Principal.Id);
+    builder.Append(", CardId = ").Append(this.Card.Id);
+    builder.Append(", HasReactivationToken = ").Append(this.ReactivationToken != null);
+    return true;
+  }
+}
+
+public interface ICardNotificationService
+{
+  Task<Result<Unit>> NotifyCardDeclined(CardDeclinedNotice notice);
+}

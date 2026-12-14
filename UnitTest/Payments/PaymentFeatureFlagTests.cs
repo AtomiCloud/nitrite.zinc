@@ -38,11 +38,13 @@ public class PaymentFeatureFlagTests
     bool topUp = false,
     bool withdrawal = false,
     bool purchase = false,
-    bool card = true
+    bool card = true,
+    bool? cardBookings = null
   ) =>
     new()
     {
-      Card = new CardOption { Enabled = card },
+      // card bookings follow the card flag unless a test says otherwise
+      Card = new CardOption { Enabled = card, BookingsEnabled = cardBookings ?? card },
       Wallet = new WalletOption
       {
         TopUpEnabled = topUp,
@@ -239,7 +241,7 @@ public class PaymentFeatureFlagTests
     );
     json.Should()
       .Be(
-        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false}"
+        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":false}"
       );
   }
 
@@ -266,7 +268,7 @@ public class PaymentFeatureFlagTests
     res.Result.Should()
       .BeOfType<OkObjectResult>()
       .Which.Value.Should()
-      .Be(new PaymentFeaturesRes(true, true, false, false));
+      .Be(new PaymentFeaturesRes(true, true, false, false, true));
   }
 
   [Fact]
@@ -348,8 +350,101 @@ public class PaymentFeatureFlagTests
       ),
       "u1"
     );
-    var res = await ctl.Purchase("u1", null!);
+    var res = await ctl.Purchase("u1", null!, null!);
     AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.Purchase);
+  }
+
+  // ---- CARD-V1 WP5: purchase with paymentMethod = card ----
+
+  private static BookingController BookingCtl(PaymentOption o) =>
+    WithContext(
+      new BookingController(
+        null!, null!, new CreateBookingReqValidator(), null!, null!, null!, null!, null!, null!, null!, null!,
+        null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
+        Options.Create(o),
+        new StubAuth(false)
+      ),
+      "u1"
+    );
+
+  private static CreateBookingReq CardReq() =>
+    new(
+      "03-01-2027",
+      "08:00:00",
+      "WToJ",
+      new BookingPassengerReq("Test User", "M", "01-01-2040", "A1234567"),
+      null,
+      "card"
+    );
+
+  [Fact]
+  public async Task Card_purchase_is_404_when_card_BOOKINGS_are_not_rolled_out_even_if_cards_can_be_saved()
+  {
+    var ctl = BookingCtl(Opt(card: true, cardBookings: false));
+    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService());
+    AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.CardBookings);
+  }
+
+  [Fact]
+  public async Task An_unknown_payment_method_is_a_400_never_the_wallet_path()
+  {
+    var ctl = BookingCtl(Opt(card: true, purchase: true));
+    var req = CardReq() with { PaymentMethod = "bitcoin" };
+    var res = await ctl.Purchase("u1", req, new UnitTest.Cards.SpyCardService());
+    (res.Result as StatusCodeResult)!.StatusCode.Should().Be(400);
+  }
+
+  [Fact]
+  public void Features_report_card_bookings_only_when_both_flags_are_on()
+  {
+    new PaymentOption { Card = new CardOption { Enabled = true } }.ToRes().CardBookings.Should().BeFalse();
+    new PaymentOption { Card = new CardOption { Enabled = true, BookingsEnabled = true } }
+      .ToRes()
+      .CardBookings.Should()
+      .BeTrue();
+  }
+
+  [Fact]
+  public async Task Card_purchase_is_404_when_the_card_flag_is_off()
+  {
+    var ctl = BookingCtl(Opt(card: false, purchase: true));
+    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService());
+    AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.Card);
+  }
+
+  [Fact]
+  public async Task Card_purchase_ignores_the_wallet_purchase_flag_and_needs_an_active_card()
+  {
+    // wallet purchase is OFF for non-admins, card is ON: the wallet flag must not 404 a card booking
+    var ctl = BookingCtl(Opt(card: true, purchase: false));
+    var cards = new UnitTest.Cards.SpyCardService { Current = null };
+
+    var res = await ctl.Purchase("u1", CardReq(), cards);
+
+    (res.Result as StatusCodeResult)!.StatusCode.Should().Be(422);
+    ctl.HttpContext.Items["DomainProblemContext"].Should().BeOfType<CardProblem>().Which.Code.Should().Be("card_required");
+  }
+
+  [Fact]
+  public async Task Card_purchase_with_a_declined_card_is_422_until_the_card_is_fixed()
+  {
+    var ctl = BookingCtl(Opt(card: true));
+    var now = DateTime.UtcNow;
+    var cards = new UnitTest.Cards.SpyCardService
+    {
+      Current = new Domain.Card.SavedCard
+      {
+        Id = Guid.NewGuid(),
+        UserId = "u1",
+        Status = Domain.Card.SavedCardStatus.Invalid,
+        CreatedAt = now,
+        UpdatedAt = now,
+      },
+    };
+
+    var res = await ctl.Purchase("u1", CardReq(), cards);
+
+    (res.Result as StatusCodeResult)!.StatusCode.Should().Be(422);
   }
 
   // ---- priority upgrade (a wallet debit) ----
