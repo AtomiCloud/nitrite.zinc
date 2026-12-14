@@ -1,0 +1,292 @@
+using App.Modules.Payments.Airwallex;
+using App.StartUp.Options;
+using Domain.Card;
+using Microsoft.Extensions.Options;
+
+namespace App.Modules.Cards.Data;
+
+// ICardPaymentGateway over Airwallex (CARD-V1 section 2.5): create the intent,
+// confirm it with the saved consent, auto_capture=false, ALL inside one
+// deadline. Never throws: every outcome is classified so Buying can tell a
+// decline (402) from an unknown outcome (409).
+public class AirwallexCardPaymentGateway(
+  AirWallexClient client,
+  IOptionsMonitor<BrandOptions> brand,
+  ILogger<AirwallexCardPaymentGateway> logger
+) : ICardPaymentGateway
+{
+  internal const string Currency = "SGD";
+
+  public async Task<CardAuthOutcome> Authorize(CardAuthRequest r)
+  {
+    try
+    {
+      using var cts = new CancellationTokenSource(r.Timeout);
+
+      var created = await client.CreateCardIntent(
+        new AirwallexCreateCardIntentReq
+        {
+          RequestId = r.ChargeOrderId,
+          Amount = r.Amount,
+          Currency = Currency,
+          CustomerId = r.CustomerId,
+          MerchantOrderId = r.ChargeOrderId,
+          Metadata = new Dictionary<string, string>
+          {
+            ["kind"] = "seat_auth",
+            ["booking_id"] = r.BookingId.ToString(),
+            ["user_id"] = r.UserId,
+            ["charge_id"] = r.ChargeId.ToString(),
+          },
+        },
+        cts.Token
+      );
+      if (created.IsFailure())
+        return Classify(created.FailureOrDefault(), null);
+      var intent = created.SuccessOrDefault()!;
+
+      var confirmed = await client.ConfirmCardIntent(
+        intent.Id,
+        new AirwallexConfirmCardIntentReq
+        {
+          RequestId = $"ssf_{r.ChargeId:N}",
+          PaymentConsentId = r.ConsentId,
+          CustomerId = r.CustomerId,
+          ReturnUrl = brand.CurrentValue.SiteUrl,
+          PaymentMethodOptions = new AirwallexCardPaymentMethodOptions
+          {
+            Card = new AirwallexCardOptions { AutoCapture = false },
+          },
+        },
+        cts.Token
+      );
+      if (confirmed.IsFailure())
+        return Classify(confirmed.FailureOrDefault(), intent.Id);
+
+      return Read(confirmed.SuccessOrDefault()!, intent, r);
+    }
+    catch (Exception e)
+    {
+      // anything unexpected AFTER we may have reached the gateway is "unknown"
+      logger.LogError(e, "Card authorisation {Order} failed unexpectedly", r.ChargeOrderId);
+      return new CardAuthOutcome { Kind = CardAuthKind.Unknown, Message = e.Message };
+    }
+  }
+
+  private CardAuthOutcome Classify(Exception? e, string? intentId)
+  {
+    if (e is AirwallexCardApiException a)
+    {
+      // never reached the gateway: nothing to reconcile
+      if (a.NotSent)
+        return new CardAuthOutcome { Kind = CardAuthKind.NotSent, Code = a.Code, Message = a.GatewayMessage };
+      // a decline delivered as an HTTP error
+      if (a.IsDecline)
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Declined,
+          IntentId = intentId,
+          Code = a.Code,
+          Message = a.GatewayMessage,
+        };
+      // timeout / transport / 5xx: the gateway may have acted
+      if (a.Ambiguous)
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Unknown,
+          IntentId = intentId,
+          Code = a.Code,
+          Message = a.GatewayMessage,
+        };
+      // a definitive rejection of OUR request (not a card decline): nothing was authorised
+      logger.LogError(e, "Airwallex rejected the card authorisation request");
+      return new CardAuthOutcome
+      {
+        Kind = CardAuthKind.NotSent,
+        IntentId = intentId,
+        Code = a.Code,
+        Message = a.GatewayMessage,
+        MustVoid = intentId != null,
+      };
+    }
+    return new CardAuthOutcome { Kind = CardAuthKind.Unknown, IntentId = intentId, Message = e?.Message };
+  }
+
+  // CARD-V1 section 2.5 table
+  // The response is validated against what WE asked for (amount, currency, intent id, order
+  // id), never against itself: anything that does not match is not a clean authorisation.
+  internal static CardAuthOutcome Read(AirwallexCardIntentRes i, AirwallexCardIntentRes created, CardAuthRequest r)
+  {
+    var amount = r.Amount;
+    var attempt = i.LatestPaymentAttempt;
+    var code = attempt?.DeclineCode;
+    var msg = attempt?.FailureDetails?.Message;
+    switch (i.Status)
+    {
+      case "REQUIRES_CAPTURE":
+        // a response about some OTHER intent / order is never trusted: reconcile it
+        if (
+          (!string.IsNullOrEmpty(i.Id) && i.Id != created.Id)
+          || (i.MerchantOrderId != null && i.MerchantOrderId != r.ChargeOrderId)
+        )
+          return new CardAuthOutcome
+          {
+            Kind = CardAuthKind.Unknown,
+            IntentId = created.Id,
+            Code = "intent_mismatch",
+            Message = "confirm response does not match the intent we created",
+          };
+        // the attempt must SAY what it authorised. Silence is not consent: never fall back to the
+        // order amount, never grant Buying; the reconciler settles it against the gateway.
+        if (attempt?.Amount == null || string.IsNullOrWhiteSpace(attempt.Currency))
+          return new CardAuthOutcome
+          {
+            Kind = CardAuthKind.Unknown,
+            IntentId = created.Id,
+            Code = "attempt_unverified",
+            Message = "the payment attempt does not state the authorised amount/currency",
+          };
+        var authorised = attempt.Amount.Value;
+        var currency = attempt.Currency;
+        if (
+          i.Amount == amount
+          && authorised == amount
+          && string.Equals(i.Currency, Currency, StringComparison.OrdinalIgnoreCase)
+          && string.Equals(currency, Currency, StringComparison.OrdinalIgnoreCase)
+          && i.CapturedAmount == 0m
+        )
+          return new CardAuthOutcome { Kind = CardAuthKind.Authorized, IntentId = i.Id };
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Declined,
+          IntentId = i.Id,
+          Code = "partial_authorization",
+          Message = $"authorised {authorised} {currency} of {amount} {Currency}",
+          MustVoid = true,
+        };
+      case "REQUIRES_CUSTOMER_ACTION":
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Declined,
+          IntentId = i.Id,
+          Code = code ?? "authentication_required",
+          Message = msg,
+          MustVoid = true,
+        };
+      case "PENDING_REVIEW":
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Declined,
+          IntentId = i.Id,
+          Code = code ?? "pending_review",
+          Message = msg,
+          MustVoid = true,
+        };
+      case "REQUIRES_PAYMENT_METHOD":
+      case "CANCELLED":
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Declined,
+          IntentId = i.Id,
+          Code = code ?? "declined",
+          Message = msg,
+        };
+      default:
+        // SUCCEEDED (we never auto-capture) or anything new: do not guess
+        return new CardAuthOutcome
+        {
+          Kind = CardAuthKind.Unknown,
+          IntentId = i.Id,
+          Code = i.Status,
+          MustVoid = false,
+        };
+    }
+  }
+
+  private static GatewayIntent ToIntent(AirwallexCardIntentRes i) =>
+    new()
+    {
+      IntentId = i.Id,
+      Amount = i.Amount,
+      CapturedAmount = i.CapturedAmount,
+      State = i.Status switch
+      {
+        "REQUIRES_CAPTURE" => GatewayIntentState.RequiresCapture,
+        "CANCELLED" => GatewayIntentState.Cancelled,
+        "SUCCEEDED" => GatewayIntentState.Succeeded,
+        "REQUIRES_PAYMENT_METHOD" or "REQUIRES_CUSTOMER_ACTION" or "PENDING_REVIEW" or "PENDING" => GatewayIntentState.Open,
+        _ => GatewayIntentState.Other,
+      },
+    };
+
+  public async Task<CSharp_Result.Result<GatewayIntent?>> Inspect(string intentId)
+  {
+    var r = await client.GetCardIntent(intentId);
+    if (r.IsFailure())
+      return r.FailureOrDefault()!;
+    return new CSharp_Result.Result<GatewayIntent?>(r.SuccessOrDefault() is { } i ? ToIntent(i) : null);
+  }
+
+  public async Task<CSharp_Result.Result<GatewayIntent?>> FindByOrder(string chargeOrderId)
+  {
+    var r = await client.ListCardIntentsByMerchantOrderId(chargeOrderId);
+    if (r.IsFailure())
+      return r.FailureOrDefault()!;
+    var first = r.SuccessOrDefault()!.Items.FirstOrDefault(x => x.MerchantOrderId == chargeOrderId);
+    return new CSharp_Result.Result<GatewayIntent?>(first == null ? null : ToIntent(first));
+  }
+
+  public async Task<bool> SettleOrder(CardCharge charge, string customerId)
+  {
+    try
+    {
+      // same request id => the gateway returns the intent that already exists, or makes the one that
+      // never did. Either way we then cancel it and require the gateway to say CANCELLED.
+      var made = await client.CreateCardIntent(
+        new AirwallexCreateCardIntentReq
+        {
+          RequestId = charge.OrderId,
+          Amount = charge.Amount,
+          Currency = Currency,
+          CustomerId = customerId,
+          MerchantOrderId = charge.OrderId,
+        }
+      );
+      if (made.IsFailure())
+        return false;
+      return await this.Void(charge.Id, made.SuccessOrDefault()!.Id);
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Could not settle order {Order}", charge.OrderId);
+      return false;
+    }
+  }
+
+  public async Task<bool> Void(Guid chargeId, string intentId)
+  {
+    try
+    {
+      var r = await client.CancelCardIntent(
+        intentId,
+        new AirwallexCancelCardIntentReq
+        {
+          RequestId = $"ssv_{chargeId:N}",
+          CancellationReason = "seat not bought",
+        }
+      );
+      if (r.IsFailure())
+        logger.LogError(r.FailureOrDefault(), "Could not cancel intent {IntentId}", intentId);
+      // a 2xx is NOT proof: the intent itself must say CANCELLED (the response, else a fresh read)
+      if (r.IsSuccess() && r.SuccessOrDefault()!.Status == "CANCELLED")
+        return true;
+      var again = await client.GetCardIntent(intentId);
+      return again.IsSuccess() && again.SuccessOrDefault()?.Status == "CANCELLED";
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Could not cancel intent {IntentId}", intentId);
+      return false;
+    }
+  }
+}

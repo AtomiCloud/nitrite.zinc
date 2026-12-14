@@ -48,7 +48,8 @@ public static class BookingMapper
       p.Status.Status.ToRes(),
       p.Priority,
       p.RecoveryRetries,
-      p.Status.FirstRecoveringAt.ToUtc()
+      p.Status.FirstRecoveringAt.ToUtc(),
+      p.PaymentMethod == PaymentMethod.Card ? "card" : "wallet"
     );
   }
 

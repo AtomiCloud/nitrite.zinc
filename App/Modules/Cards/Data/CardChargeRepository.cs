@@ -1,0 +1,363 @@
+using App.StartUp.Database;
+using CSharp_Result;
+using Domain.Card;
+using EntityFramework.Exceptions.Common;
+using Microsoft.EntityFrameworkCore;
+
+namespace App.Modules.Cards.Data;
+
+public class CardChargeRepository(
+  MainDbContext db,
+  TimeProvider clock,
+  ILogger<CardChargeRepository> logger
+) : ICardChargeRepository
+{
+  private DateTime Now => clock.GetUtcNow().UtcDateTime;
+
+  private static readonly byte[] Live = CardChargeStates.Live.Select(x => (byte)x).ToArray();
+
+  public async Task<Result<CardCharge?>> OpenAuthorizing(
+    Guid bookingId,
+    Guid savedCardId,
+    string userId,
+    decimal amount
+  )
+  {
+    try
+    {
+      var now = this.Now;
+      // Touch the card row we are about to charge. A wipe of this user updates the SAME row in its
+      // own transaction, so the two cannot both commit; and a card that is no longer Active (removed,
+      // declined, wiped) refuses the charge.
+      // the per-user guard shared with erasure (the user row), then the card row
+      var live = await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0} AND \"WipedAt\" IS NULL",
+        userId
+      );
+      if (live != 1)
+        return new CardOperationException(
+          CardFailureKind.Conflict,
+          CardCodes.UserUnavailable,
+          "This account is no longer available"
+        );
+      var touched = await db
+        .SavedCards.Where(x => x.Id == savedCardId && x.UserId == userId && x.Status == 1)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.UpdatedAt, now));
+      if (touched != 1)
+        return new CardOperationException(
+          CardFailureKind.Conflict,
+          CardCodes.Stale,
+          "The booking's card is not usable any more"
+        );
+      var row = new CardChargeData
+      {
+        Id = Guid.NewGuid(),
+        BookingId = bookingId,
+        SavedCardId = savedCardId,
+        UserId = userId,
+        Amount = amount,
+        State = (byte)CardChargeState.Authorizing,
+        CreatedAt = now,
+        UpdatedAt = now,
+      };
+      db.CardCharges.Add(row);
+      await db.SaveChangesAsync();
+      return row.ToDomain();
+    }
+    catch (Exception e) when (IsUnique(e))
+    {
+      // a live charge already exists for this booking: that is the guard working
+      db.ChangeTracker.Clear();
+      return (CardCharge?)null;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to open a card charge for booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return e;
+    }
+  }
+
+  private static bool IsUnique(Exception e) =>
+    e is UniqueConstraintException
+    || e.GetBaseException() is Npgsql.PostgresException { SqlState: "23505" };
+
+  public async Task<Result<CardCharge?>> Get(Guid id)
+  {
+    try
+    {
+      return (await db.CardCharges.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id))?.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read card charge {ChargeId}", id);
+      return e;
+    }
+  }
+
+  public async Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId)
+  {
+    try
+    {
+      return (
+        await db
+          .CardCharges.AsNoTracking()
+          .FirstOrDefaultAsync(x => x.BookingId == bookingId && Live.Contains(x.State))
+      )?.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read the live charge of booking {BookingId}", bookingId);
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> Transition(
+    Guid id,
+    CardChargeState from,
+    CardChargeState to,
+    string? intentId = null,
+    string? declineCode = null,
+    string? declineMessage = null
+  )
+  {
+    try
+    {
+      var now = this.Now;
+      var f = (byte)from;
+      var t = (byte)to;
+      var code = declineCode is { Length: > 128 } ? declineCode[..128] : declineCode;
+      var msg = declineMessage is { Length: > 512 } ? declineMessage[..512] : declineMessage;
+      // ONE guarded statement: only the caller that sees `from` wins
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == f)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, t)
+            .SetProperty(x => x.IntentId, x => intentId ?? x.IntentId)
+            .SetProperty(x => x.DeclineCode, x => code ?? x.DeclineCode)
+            .SetProperty(x => x.DeclineMessage, x => msg ?? x.DeclineMessage)
+            .SetProperty(x => x.UpdatedAt, now)
+        );
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to move card charge {ChargeId} {From}->{To}", id, from, to);
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId)
+  {
+    try
+    {
+      var now = this.Now;
+      await using var tx = await db.Database.BeginTransactionAsync();
+      // the per-user guard FIRST (shared with erasure and every card/consent decision): the card and
+      // the user are re-read under it, so a disabled consent or a wipe cannot slip in between
+      var live = await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0}) AND \"WipedAt\" IS NULL",
+        bookingId
+      );
+      if (live != 1)
+      {
+        await tx.RollbackAsync();
+        return false;
+      }
+      // the hold we are about to adopt, read in the same transaction
+      var charge = await db
+        .CardCharges.AsNoTracking()
+        .FirstOrDefaultAsync(x =>
+          x.Id == chargeId && x.BookingId == bookingId && x.State == (byte)CardChargeState.Authorizing
+        );
+      if (charge == null)
+      {
+        await tx.RollbackAsync();
+        return false;
+      }
+      var amount = charge.Amount;
+      var savedCardId = charge.SavedCardId;
+      var active = (byte)1;
+      // guarded on the CURRENT rows in the database (never a tracked/stale copy): still Pending, no
+      // ticket, and what we authorised is STILL what the booking costs (price + priority fee) on the
+      // very card the booking will be charged to
+      var moved = await db
+        .Bookings.Where(x =>
+          x.Id == bookingId
+          && x.Status == (byte)Domain.Booking.BookStatus.Pending
+          && x.BookingNo == null
+          && x.PaymentMethod == (byte)Domain.Booking.PaymentMethod.Card
+          && db.Transactions.Where(t => t.Id == x.TransactionId).Select(t => t.Amount).FirstOrDefault()
+            + (x.PriorityFee ?? 0m)
+            == amount
+          && db.SavedCards.Any(c => c.Id == savedCardId && c.UserId == x.UserId && c.Status == active)
+        )
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.Status, (byte)Domain.Booking.BookStatus.Buying)
+            .SetProperty(x => x.CompletedAt, (DateTime?)null)
+            .SetProperty(x => x.LastBuyingAt, now)
+        );
+      if (moved != 1)
+      {
+        await tx.RollbackAsync();
+        return false;
+      }
+      var a = (byte)CardChargeState.Authorizing;
+      var b = (byte)CardChargeState.Authorized;
+      var charged = await db
+        .CardCharges.Where(x => x.Id == chargeId && x.BookingId == bookingId && x.State == a)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, b).SetProperty(x => x.IntentId, intentId).SetProperty(x => x.UpdatedAt, now)
+        );
+      if (charged != 1)
+      {
+        await tx.RollbackAsync();
+        return false;
+      }
+      await tx.CommitAsync();
+      db.ChangeTracker.Clear();
+      return true;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to authorise charge {ChargeId} and start buying {BookingId}", chargeId, bookingId);
+      db.ChangeTracker.Clear();
+      return e;
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<UnresolvedCharge>>> ListUnresolved(DateTime olderThan, int limit)
+  {
+    try
+    {
+      var unknown = (byte)CardChargeState.Unknown;
+      var authorized = (byte)CardChargeState.Authorized;
+      var buying = (byte)Domain.Booking.BookStatus.Buying;
+      var completed = (byte)Domain.Booking.BookStatus.Completed;
+      var recovering = (byte)Domain.Booking.BookStatus.Recovering;
+      var now = this.Now;
+      // the capture-owned holds are filtered out HERE, before the limit, so they can never fill the page
+      var rows = await (
+        from c in db.CardCharges.AsNoTracking()
+        join b in db.Bookings.AsNoTracking() on c.BookingId equals b.Id
+        where
+          c.UpdatedAt < olderThan
+          && (c.NextAttemptAt == null || c.NextAttemptAt <= now)
+          && (
+            c.State == unknown
+            || (c.State == authorized && b.Status != buying && b.Status != completed && b.Status != recovering)
+          )
+        orderby c.NextAttemptAt ?? c.UpdatedAt
+        select new { c, b.Status }
+      )
+        .Take(limit)
+        .ToListAsync();
+      IReadOnlyList<UnresolvedCharge> list = rows.Select(x => new UnresolvedCharge
+        {
+          Charge = x.c.ToDomain(),
+          BookingStatus = (Domain.Booking.BookStatus)x.Status,
+        })
+        .ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list unresolved card charges");
+      return e;
+    }
+  }
+
+  public async Task<Result<Unit>> Backoff(Guid chargeId)
+  {
+    try
+    {
+      var now = this.Now;
+      var c = await db.CardCharges.AsNoTracking().FirstOrDefaultAsync(x => x.Id == chargeId);
+      if (c == null)
+        return new Unit();
+      var minutes = Math.Min(Math.Pow(2, Math.Min(c.ReconcileAttempts + 1, 10)), 60);
+      var next = now.AddMinutes(minutes);
+      await db
+        .CardCharges.Where(x => x.Id == chargeId)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.ReconcileAttempts, x => x.ReconcileAttempts + 1).SetProperty(x => x.NextAttemptAt, next)
+        );
+      return new Unit();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to back off charge {ChargeId}", chargeId);
+      return e;
+    }
+  }
+
+  public async Task<Result<int>> PromoteStaleAuthorizing(DateTime cutoff)
+  {
+    try
+    {
+      var now = this.Now;
+      var a = (byte)CardChargeState.Authorizing;
+      var u = (byte)CardChargeState.Unknown;
+      return await db
+        .CardCharges.Where(x => x.State == a && x.UpdatedAt < cutoff)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, u).SetProperty(x => x.UpdatedAt, now));
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to promote stale Authorizing charges");
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
+  {
+    try
+    {
+      var now = this.Now;
+      // concurrent claims for DIFFERENT charges of one user must not both pass the
+      // "nobody sent recently" check (READ COMMITTED): serialise them per user
+      await using var tx = await db.Database.BeginTransactionAsync();
+      await db.Database.ExecuteSqlRawAsync(
+        "SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))",
+        userId
+      );
+      var n = await db
+        .CardCharges.Where(x =>
+          x.Id == chargeId
+          && x.DeclineEmailSentAt == null
+          && !db.CardCharges.Any(o =>
+            o.UserId == userId && o.DeclineEmailSentAt != null && o.DeclineEmailSentAt >= since
+          )
+        )
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.DeclineEmailSentAt, now));
+      await tx.CommitAsync();
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to claim the decline email of charge {ChargeId}", chargeId);
+      return e;
+    }
+  }
+}
+
+public static class CardChargeMapper
+{
+  public static CardCharge ToDomain(this CardChargeData d) =>
+    new()
+    {
+      Id = d.Id,
+      BookingId = d.BookingId,
+      SavedCardId = d.SavedCardId,
+      UserId = d.UserId,
+      Amount = d.Amount,
+      IntentId = d.IntentId,
+      State = (CardChargeState)d.State,
+      DeclineCode = d.DeclineCode,
+      DeclineMessage = d.DeclineMessage,
+      CapturedAmount = d.CapturedAmount,
+      DeclineEmailSentAt = d.DeclineEmailSentAt is { } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null,
+      CreatedAt = DateTime.SpecifyKind(d.CreatedAt, DateTimeKind.Utc),
+      UpdatedAt = DateTime.SpecifyKind(d.UpdatedAt, DateTimeKind.Utc),
+    };
+}

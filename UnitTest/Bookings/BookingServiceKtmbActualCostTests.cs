@@ -526,7 +526,8 @@ public class BookingServiceKtmbActualCostTests
       string userId,
       Guid transactionId,
       BookingRecord record,
-      BookingPriceBreakdown? breakdown
+      BookingPriceBreakdown? breakdown,
+      PaymentMethod paymentMethod = PaymentMethod.Wallet
     ) => throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> Reserve(

@@ -1361,6 +1361,15 @@
               "items": {
                 "type": "string"
               }
+            },
+            "BookingsEnabled": {
+              "type": "boolean"
+            },
+            "DeclineEmailWindowHours": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 168.0,
+              "minimum": 1.0
             }
           }
         },

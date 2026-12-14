@@ -120,7 +120,10 @@ public record CreateBookingReq(
   // pricing changed after the customer opened confirmation. Optional for one
   // release: old (raichu) argon clients don't send the quote yet — tighten to
   // required after raichu argon ships it.
-  string? ExpectedCost
+  string? ExpectedCost,
+  // "wallet" (default) or "card" (CARD-V1): a card booking charges the user's saved
+  // card only when a seat is secured; nothing is charged at booking time
+  string? PaymentMethod = null
 );
 
 public record UpdateBookingReq(
@@ -156,7 +159,9 @@ public record BookingPrincipalRes(
   int RecoveryRetries,
   // when the booking was first parked in Recovering (its first
   // duplicate-passport rejection) — the recovery window's start; null if never
-  DateTime? FirstRecoveringAt
+  DateTime? FirstRecoveringAt,
+  // "wallet" or "card"
+  string PaymentMethod = "wallet"
 );
 
 public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);

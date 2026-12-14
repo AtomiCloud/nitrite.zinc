@@ -206,6 +206,16 @@ public record AirwallexCardAttemptRes
   [JsonPropertyName("failure_code")]
   public string? FailureCode { get; init; }
 
+  // what the attempt actually authorised (field names per the payment_attempt object; confirmed in the WP11 sandbox)
+  [JsonPropertyName("amount")]
+  public decimal? Amount { get; init; }
+
+  [JsonPropertyName("captured_amount")]
+  public decimal? CapturedAmount { get; init; }
+
+  [JsonPropertyName("currency")]
+  public string? Currency { get; init; }
+
   // the decline reason however the gateway chose to report it
   public string? DeclineCode => this.FailureDetails?.Code ?? this.FailureCode;
 }

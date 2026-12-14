@@ -1,0 +1,362 @@
+using System.Reflection;
+using CSharp_Result;
+using Domain;
+using Domain.Booking;
+using Domain.Card;
+using Domain.Passenger;
+using Domain.Timings;
+using Domain.Transaction;
+using Domain.User;
+using Domain.Wallet;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace UnitTest.Cards;
+
+// IBookingRepository stub: only Get / Update are used by card buying; any other
+// call fails the test loudly.
+public class BookingRepoProxy : DispatchProxy
+{
+  public Booking? Booking;
+  public int UpdateCalls;
+  public BookStatus? LastStatus;
+  public Action? OnGet;
+  public bool GetFails;
+
+  protected override object? Invoke(MethodInfo? m, object?[]? args)
+  {
+    switch (m!.Name)
+    {
+      case "Get":
+        this.OnGet?.Invoke();
+        if (this.GetFails)
+          return Task.FromResult((Result<Booking?>)new InvalidOperationException("db down"));
+        return Task.FromResult(new Result<Booking?>(this.Booking));
+      case "Update":
+        this.UpdateCalls++;
+        var status = (BookingStatus?)args![2];
+        this.LastStatus = status?.Status;
+        if (this.Booking != null && status != null)
+          this.Booking = this.Booking with
+          {
+            Principal = this.Booking.Principal with { Status = status },
+          };
+        return Task.FromResult(new Result<BookingPrincipal?>(this.Booking?.Principal));
+      default:
+        throw new NotImplementedException(m.Name);
+    }
+  }
+
+  public static BookingRepoProxy Make(Booking? booking, out IBookingRepository repo)
+  {
+    repo = DispatchProxy.Create<IBookingRepository, BookingRepoProxy>();
+    var p = (BookingRepoProxy)(object)repo;
+    p.Booking = booking;
+    return p;
+  }
+}
+
+public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
+{
+  public readonly List<CardCharge> Charges = [];
+
+  private static bool Live(CardCharge c) => CardChargeStates.Live.Contains(c.State);
+
+  private void Put(CardCharge c)
+  {
+    var i = this.Charges.FindIndex(x => x.Id == c.Id);
+    this.Charges[i] = c;
+  }
+
+  public Task<Result<CardCharge?>> OpenAuthorizing(Guid bookingId, Guid savedCardId, string userId, decimal amount)
+  {
+    if (this.Charges.Any(c => c.BookingId == bookingId && Live(c)))
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var now = clock.GetUtcNow().UtcDateTime;
+    var c = new CardCharge
+    {
+      Id = Guid.NewGuid(),
+      BookingId = bookingId,
+      SavedCardId = savedCardId,
+      UserId = userId,
+      Amount = amount,
+      State = CardChargeState.Authorizing,
+      CreatedAt = now,
+      UpdatedAt = now,
+    };
+    this.Charges.Add(c);
+    return Task.FromResult(c.ToResult());
+  }
+
+  public Task<Result<CardCharge?>> Get(Guid id) =>
+    Task.FromResult(this.Charges.FirstOrDefault(x => x.Id == id).ToResult());
+
+  public Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId) =>
+    Task.FromResult(this.Charges.FirstOrDefault(x => x.BookingId == bookingId && Live(x)).ToResult());
+
+  public Task<Result<bool>> Transition(Guid id, CardChargeState from, CardChargeState to, string? intentId = null, string? declineCode = null, string? declineMessage = null)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == from);
+    if (c == null)
+      return Task.FromResult(false.ToResult());
+    this.Put(
+      c with
+      {
+        State = to,
+        IntentId = intentId ?? c.IntentId,
+        DeclineCode = declineCode ?? c.DeclineCode,
+        DeclineMessage = declineMessage ?? c.DeclineMessage,
+      }
+    );
+    return Task.FromResult(true.ToResult());
+  }
+
+  // the booking the (fake) database holds: the guarded update reads THIS, never a snapshot
+  public BookingRepoProxy? Bookings;
+  public bool FailAuthorizeWrite;
+
+  public Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId)
+  {
+    if (this.FailAuthorizeWrite)
+      return Task.FromResult((Result<bool>)new InvalidOperationException("db down"));
+    var b = this.Bookings?.Booking;
+    var c = this.Charges.FirstOrDefault(x => x.Id == chargeId && x.State == CardChargeState.Authorizing);
+    if (
+      b == null
+      || c == null
+      || b.Principal.Status.Status != BookStatus.Pending
+      || b.Principal.Complete.BookingNumber != null
+    )
+      return Task.FromResult(false.ToResult());
+    this.Bookings!.Booking = b with
+    {
+      Principal = b.Principal with { Status = new BookingStatus { Status = BookStatus.Buying, CompletedAt = null } },
+    };
+    this.Put(c with { State = CardChargeState.Authorized, IntentId = intentId });
+    return Task.FromResult(true.ToResult());
+  }
+
+  public BookStatus? BookingStatusForUnresolved;
+
+  // a charge that backed off is not listed again in this fake (the real one waits NextAttemptAt)
+  public readonly Dictionary<Guid, int> Backoffs = [];
+
+  public Task<Result<Unit>> Backoff(Guid chargeId)
+  {
+    this.Backoffs[chargeId] = this.Backoffs.GetValueOrDefault(chargeId) + 1;
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<UnresolvedCharge>>> ListUnresolved(DateTime olderThan, int limit)
+  {
+    var status = this.BookingStatusForUnresolved ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending;
+    IReadOnlyList<UnresolvedCharge> l = this
+      .Charges.Where(c =>
+        c.UpdatedAt < olderThan
+        && !this.Backoffs.ContainsKey(c.Id)
+        && (c.State == CardChargeState.Unknown || (c.State == CardChargeState.Authorized && status is not (BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering)))
+      )
+      .Take(limit)
+      .Select(c => new UnresolvedCharge
+      {
+        Charge = c,
+        BookingStatus = this.BookingStatusForUnresolved ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending,
+      })
+      .ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<int>> PromoteStaleAuthorizing(DateTime cutoff)
+  {
+    var n = 0;
+    foreach (var c in this.Charges.Where(x => x.State == CardChargeState.Authorizing && x.UpdatedAt < cutoff).ToList())
+    {
+      this.Put(c with { State = CardChargeState.Unknown });
+      n++;
+    }
+    return Task.FromResult(n.ToResult());
+  }
+
+  public Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
+  {
+    var c = this.Charges.First(x => x.Id == chargeId);
+    if (c.DeclineEmailSentAt != null)
+      return Task.FromResult(false.ToResult());
+    if (this.Charges.Any(x => x.UserId == userId && x.DeclineEmailSentAt >= since))
+      return Task.FromResult(false.ToResult());
+    this.Put(c with { DeclineEmailSentAt = clock.GetUtcNow().UtcDateTime });
+    return Task.FromResult(true.ToResult());
+  }
+}
+
+public sealed class FakePayGateway : ICardPaymentGateway
+{
+  public Func<CardAuthRequest, CardAuthOutcome> Answer =
+    r => new CardAuthOutcome { Kind = CardAuthKind.Authorized, IntentId = "int_" + r.ChargeId.ToString("N") };
+
+  public readonly List<CardAuthRequest> Auths = [];
+  public readonly List<string> Voids = [];
+  public bool VoidSucceeds = true;
+  public Action? OnAuthorize;
+
+  public Task<CardAuthOutcome> Authorize(CardAuthRequest request)
+  {
+    this.Auths.Add(request);
+    this.OnAuthorize?.Invoke();
+    return Task.FromResult(this.Answer(request));
+  }
+
+  public Task<bool> Void(Guid chargeId, string intentId)
+  {
+    this.Voids.Add(intentId);
+    return Task.FromResult(this.VoidSucceeds);
+  }
+
+  // what the (fake) gateway says about intents / orders
+  public readonly Dictionary<string, GatewayIntent> Intents = [];
+  public readonly Dictionary<string, GatewayIntent> ByOrder = [];
+  public bool LookupFails;
+
+  public bool SettleSucceeds = true;
+  public readonly List<string> Settled = [];
+
+  public Task<bool> SettleOrder(CardCharge charge, string customerId)
+  {
+    this.Settled.Add(charge.OrderId);
+    return Task.FromResult(this.SettleSucceeds);
+  }
+
+  public Task<Result<GatewayIntent?>> Inspect(string intentId) =>
+    Task.FromResult(
+      this.LookupFails
+        ? new Result<GatewayIntent?>(new InvalidOperationException("gateway down"))
+        : new Result<GatewayIntent?>(this.Intents.GetValueOrDefault(intentId))
+    );
+
+  public Task<Result<GatewayIntent?>> FindByOrder(string chargeOrderId) =>
+    Task.FromResult(
+      this.LookupFails
+        ? new Result<GatewayIntent?>(new InvalidOperationException("gateway down"))
+        : new Result<GatewayIntent?>(this.ByOrder.GetValueOrDefault(chargeOrderId))
+    );
+}
+
+public sealed class FakeNotifications : ICardNotificationService
+{
+  public readonly List<CardDeclinedNotice> Sent = [];
+  public bool Throws;
+
+  public Task<Result<Unit>> NotifyCardDeclined(CardDeclinedNotice notice)
+  {
+    if (this.Throws)
+      throw new InvalidOperationException("smtp down");
+    this.Sent.Add(notice);
+    return Task.FromResult(new Unit().ToResult());
+  }
+}
+
+public sealed class PassThroughTx : ITransactionManager
+{
+  public Task<Result<T>> Start<T>(Func<Task<Result<T>>> func) => func();
+}
+
+public sealed class BuyingHarness
+{
+  public readonly CardHarness Cards = new();
+  public readonly FakeChargeRepo Charges;
+  public readonly FakePayGateway Gateway = new();
+  public readonly FakeNotifications Mail = new();
+  public readonly BookingRepoProxy Bookings;
+  public readonly CardBuyer Buyer;
+  public readonly SavedCard Card;
+  public readonly Booking Booking;
+
+  public BuyingHarness(
+    BookStatus status = BookStatus.Pending,
+    decimal price = 26.0m,
+    decimal? priorityFee = null,
+    Func<CardSettings, CardSettings>? tweak = null,
+    string? bookingNumber = null
+  )
+  {
+    this.Charges = new FakeChargeRepo(this.Cards.Clock);
+    this.Cards.Repo.Customers["user-1"] = "cus_user-1";
+    this.Card = this.Cards.Repo.Seed("user-1", SavedCardStatus.Active, "cst_1");
+    this.Booking = MakeBooking(status, price, priorityFee, bookingNumber);
+    this.Bookings = BookingRepoProxy.Make(this.Booking, out var repo);
+    this.Charges.Bookings = this.Bookings;
+    var settings = tweak?.Invoke(this.Cards.Settings) ?? this.Cards.Settings;
+    var service = new CardService(
+      this.Cards.Repo,
+      this.Cards.Gateway,
+      this.Cards.Signer,
+      settings,
+      this.Cards.Clock,
+      NullLogger<CardService>.Instance
+    );
+    this.Buyer = new CardBuyer(
+      repo,
+      new PassThroughTx(),
+      this.Cards.Repo,
+      this.Charges,
+      this.Gateway,
+      this.Mail,
+      service,
+      settings,
+      this.Cards.Clock,
+      NullLogger<CardBuyer>.Instance
+    );
+    this.Service = service;
+  }
+
+  public CardService Service { get; }
+
+  public static Booking MakeBooking(BookStatus status, decimal price, decimal? priorityFee, string? bookingNumber = null) =>
+    new()
+    {
+      Principal = new BookingPrincipal
+      {
+        Id = Guid.NewGuid(),
+        UserId = "user-1",
+        CreatedAt = DateTime.UtcNow,
+        PaymentMethod = PaymentMethod.Card,
+        Priority = priorityFee != null,
+        PriorityFee = priorityFee,
+        Record = new BookingRecord
+        {
+          Date = new DateOnly(2027, 1, 3),
+          Time = new TimeOnly(8, 0),
+          Direction = TrainDirection.WToJ,
+          Passenger = new PassengerRecord
+          {
+            FullName = "Test Passenger",
+            Gender = PassengerGender.M,
+            PassportExpiry = new DateOnly(2030, 1, 1),
+            PassportNumber = "P1234567",
+          },
+        },
+        Status = new BookingStatus { Status = status, CompletedAt = null },
+        Complete = new BookingComplete { Ticket = null, TicketNumber = null, BookingNumber = bookingNumber },
+      },
+      User = new UserPrincipal { Id = "user-1", Record = new UserRecord { Username = "tester", Email = "t@example.com" } },
+      Transaction = new TransactionPrincipal
+      {
+        Id = Guid.NewGuid(),
+        CreatedAt = DateTime.UtcNow,
+        Record = new TransactionRecord
+        {
+          Name = "CardBookingRequest",
+          Description = "card",
+          Type = TransactionType.CardBookingRequest,
+          Amount = price,
+          From = "Usable",
+          To = "BookingReserve",
+        },
+      },
+      Wallet = new WalletPrincipal
+      {
+        Id = Guid.NewGuid(),
+        UserId = "user-1",
+        Record = new WalletRecord { Usable = 0, WithdrawReserve = 0, BookingReserve = 0 },
+      },
+    };
+}

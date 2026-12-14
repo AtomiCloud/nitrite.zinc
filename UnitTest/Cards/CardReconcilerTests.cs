@@ -1,0 +1,179 @@
+using Domain.Booking;
+using Domain.Card;
+using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace UnitTest.Cards;
+
+// every Unknown / orphaned hold ends in a FINAL state decided by the gateway, never a guess
+public class CardReconcilerTests
+{
+  private static readonly DateTime Later = new(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+  private static (BuyingHarness h, CardChargeReconciler r, CardCharge c) WithCharge(
+    CardChargeState state,
+    string? intent = "int_1",
+    BookStatus booking = BookStatus.Pending
+  )
+  {
+    var h = new BuyingHarness();
+    h.Charges.BookingStatusForUnresolved = booking;
+    var made = h.Charges.OpenAuthorizing(h.Booking.Principal.Id, h.Card.Id, "user-1", 26m).Result.SuccessOrDefault()!;
+    h.Charges.Transition(made.Id, CardChargeState.Authorizing, state, intent).Wait();
+    var r = new CardChargeReconciler(h.Charges, h.Gateway, h.Cards.Repo, NullLogger<CardChargeReconciler>.Instance);
+    return (h, r, h.Charges.Charges.Single());
+  }
+
+  private static GatewayIntent Intent(GatewayIntentState s) => new() { IntentId = "int_1", State = s, Amount = 26m };
+
+  public static TheoryData<GatewayIntentState, bool, int> UnknownOutcomes =>
+    new()
+    {
+      // gateway state, did we have to cancel, voids issued
+      { GatewayIntentState.Cancelled, false, 0 },
+      { GatewayIntentState.RequiresCapture, true, 1 },
+      { GatewayIntentState.Open, true, 1 },
+    };
+
+  [Theory]
+  [MemberData(nameof(UnknownOutcomes))]
+  public async Task AnUnknownChargeBecomesVoidedOnlyOnceTheGatewayConfirmsNothingIsHeld(GatewayIntentState s, bool cancels, int voids)
+  {
+    var (h, r, c) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.Intents["int_1"] = Intent(s);
+
+    var rep = await r.Run(Later);
+
+    rep.Voided.Should().Be(1);
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Voided);
+    h.Gateway.Voids.Count.Should().Be(voids);
+    cancels.Should().Be(voids > 0);
+  }
+
+  [Fact]
+  public async Task AFailedCancelLeavesTheChargeUnknownAndLive()
+  {
+    var (h, r, _) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.Intents["int_1"] = Intent(GatewayIntentState.RequiresCapture);
+    h.Gateway.VoidSucceeds = false;
+
+    var rep = await r.Run(Later);
+
+    rep.Voided.Should().Be(0);
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+  }
+
+  [Fact]
+  public async Task AnEmptyLookupByRecordedIntentNeverReleasesTheGuard()
+  {
+    var (h, r, c) = WithCharge(CardChargeState.Unknown);
+    // the gateway answers "no such intent" for an id we recorded: that needs a human, not a void
+
+    (await r.Run(Later)).Voided.Should().Be(0);
+
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+    h.Gateway.Settled.Should().BeEmpty();
+    h.Charges.Backoffs[c.Id].Should().Be(1);
+  }
+
+  [Fact]
+  public async Task AnEmptyLookupByOrderIsOnlyReleasedAfterAConfirmedCancel()
+  {
+    var (h, r, c) = WithCharge(CardChargeState.Unknown, intent: null);
+    h.Gateway.SettleSucceeds = false;
+    (await r.Run(Later)).Voided.Should().Be(0);
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown, "no positive confirmation: still guarded");
+
+    h.Charges.Backoffs.Clear();
+    h.Gateway.SettleSucceeds = true;
+    (await r.Run(Later)).Voided.Should().Be(1);
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Voided);
+    h.Gateway.Settled.Should().Contain(c.OrderId);
+  }
+
+  [Fact]
+  public async Task AChargeTheGatewayCouldNotSettleBacksOffInsteadOfBlockingTheQueueForever()
+  {
+    var (h, r, c) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.LookupFails = true;
+
+    await r.Run(Later);
+
+    h.Charges.Backoffs[c.Id].Should().Be(1);
+    (await h.Charges.ListUnresolved(Later, 50)).SuccessOrDefault()!.Should().BeEmpty("backed off: later rows get their turn");
+  }
+
+  [Fact]
+  public async Task CaptureOwnedHoldsNeverFillThePageThatReconciliationReads()
+  {
+    var (h, _, _) = WithCharge(CardChargeState.Authorized, booking: BookStatus.Buying);
+
+    (await h.Charges.ListUnresolved(Later, 1)).SuccessOrDefault()!.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task AnIntentFoundOnlyByOrderIdIsCancelledAndTheChargeVoided()
+  {
+    var (h, r, c) = WithCharge(CardChargeState.Unknown, intent: null);
+    h.Gateway.ByOrder[c.OrderId] = Intent(GatewayIntentState.RequiresCapture);
+
+    await r.Run(Later);
+
+    h.Gateway.Voids.Should().ContainSingle();
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Voided);
+  }
+
+  [Fact]
+  public async Task AGatewayOutageChangesNothing()
+  {
+    var (h, r, _) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.LookupFails = true;
+
+    (await r.Run(Later)).Voided.Should().Be(0);
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+  }
+
+  [Fact]
+  public async Task AnIntentThatSucceededUnexpectedlyIsNeverTouchedAndNeedsAHuman()
+  {
+    var (h, r, _) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.Intents["int_1"] = Intent(GatewayIntentState.Succeeded);
+
+    (await r.Run(Later)).Voided.Should().Be(0);
+    h.Gateway.Voids.Should().BeEmpty();
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+  }
+
+  public static TheoryData<BookStatus, CardChargeState> OrphanedHolds =>
+    new()
+    {
+      { BookStatus.Cancelled, CardChargeState.Voided },
+      { BookStatus.Pending, CardChargeState.Voided },
+      { BookStatus.Terminated, CardChargeState.Voided },
+      { BookStatus.Buying, CardChargeState.Authorized },
+      { BookStatus.Completed, CardChargeState.Authorized },
+      { BookStatus.Recovering, CardChargeState.Authorized },
+    };
+
+  [Theory]
+  [MemberData(nameof(OrphanedHolds))]
+  public async Task AnAuthorizedHoldIsReleasedOnlyWhenItsBookingIsNotBuyingOrBought(BookStatus booking, CardChargeState expected)
+  {
+    var (h, r, _) = WithCharge(CardChargeState.Authorized, booking: booking);
+
+    await r.Run(Later);
+
+    h.Charges.Charges.Single().State.Should().Be(expected);
+  }
+
+  [Fact]
+  public async Task FreshChargesAreLeftAloneAndRerunsAreHarmless()
+  {
+    var (h, r, _) = WithCharge(CardChargeState.Unknown);
+    h.Gateway.Intents["int_1"] = Intent(GatewayIntentState.Cancelled);
+
+    (await r.Run(h.Cards.Clock.GetUtcNow().UtcDateTime.AddMinutes(-1))).Voided.Should().Be(0, "too fresh");
+    (await r.Run(Later)).Voided.Should().Be(1);
+    (await r.Run(Later)).Voided.Should().Be(0, "already final");
+  }
+}

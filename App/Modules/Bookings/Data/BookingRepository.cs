@@ -66,7 +66,12 @@ public class BookingRepository(
     // ticket-repair worklist: Completed bookings that carry no ticket file
     // reference. DB-level only — storage is deliberately never probed here
     if (search.MissingTicket == true)
-      query = query.Where(x => x.Status == (byte)BookStatus.Completed && x.Ticket == null);
+      query = query.Where(x =>
+        x.Status == (byte)BookStatus.Completed
+        && x.Ticket == null
+        // an erased account's bookings are never repair work: no new PDF may be attached to them
+        && !x.User.WipedAt.HasValue
+      );
 
     if (search.Recycled == true)
       query = query.Where(x => x.FirstRecoveringAt != null);
@@ -74,11 +79,15 @@ public class BookingRepository(
     return query;
   }
 
+  private static bool HasPassengerFilter(BookingSearch s) =>
+    !string.IsNullOrWhiteSpace(s.PassportNumber) || !string.IsNullOrWhiteSpace(s.PassengerName);
+
   public async Task<Result<IEnumerable<BookingPrincipal>>> Search(BookingSearch search)
   {
     try
     {
-      logger.LogInformation("Searching for Booking with '{@Search}'", search.ToJson());
+      // ids and shape only: the name / passport filters are personal data
+      logger.LogInformation("Searching for Booking (user {UserId}, status {Status}, passenger filter: {HasPassengerFilter})", search.UserId, search.Status, HasPassengerFilter(search));
       var query = ApplyFilters(db.Bookings.AsQueryable(), search);
 
       // Id tiebreaker everywhere: Skip/Take pagination needs a stable total
@@ -108,7 +117,7 @@ public class BookingRepository(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed search for Book with {@Search}", search.ToJson());
+      logger.LogError(e, "Failed search for Booking (user {UserId}, passenger filter: {HasPassengerFilter})", search.UserId, HasPassengerFilter(search));
       return e;
     }
   }
@@ -121,7 +130,7 @@ public class BookingRepository(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed counting Bookings with {@Search}", search.ToJson());
+      logger.LogError(e, "Failed counting Bookings (user {UserId}, passenger filter: {HasPassengerFilter})", search.UserId, HasPassengerFilter(search));
       return e;
     }
   }
@@ -393,16 +402,35 @@ public class BookingRepository(
     string userId,
     Guid transactionId,
     BookingRecord record,
-    BookingPriceBreakdown? breakdown
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod = PaymentMethod.Wallet
   )
   {
     try
     {
-      logger.LogInformation("Creating Booking: {@Record}", record.ToJson());
+      // ids only: the record carries passenger name and passport data
+      logger.LogInformation("Creating Booking under User '{UserId}' (transaction {TransactionId})", userId, transactionId);
 
-      var data = new BookingData { UserId = userId, TransactionId = transactionId };
+      var data = new BookingData
+      {
+        UserId = userId,
+        TransactionId = transactionId,
+        PaymentMethod = (byte)paymentMethod,
+      };
       data = data.UpdateData(record);
       data.PriceBreakdown = breakdown?.ToData();
+
+      // the per-user guard shared with erasure, in THIS transaction: a booking (with passenger data)
+      // can never be created for a wiped user, nor commit alongside a wipe
+      var live = await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0} AND \"WipedAt\" IS NULL",
+        userId
+      );
+      if (live != 1)
+        return new EntityConflict(
+          $"Failed to create Booking under User '{userId}': the account is no longer available",
+          typeof(BookingPrincipal)
+        ).ToException();
 
       var r = db.Bookings.Add(data);
       await db.SaveChangesAsync();
@@ -414,9 +442,8 @@ public class BookingRepository(
     {
       logger.LogError(
         e,
-        "Failed to create Booking under User '{UserId}': {@Record} due to conflict with existing record",
-        userId,
-        record.ToJson()
+        "Failed to create Booking under User '{UserId}' due to conflict with existing record",
+        userId
       );
 
       return new EntityConflict(
@@ -428,9 +455,8 @@ public class BookingRepository(
     {
       logger.LogError(
         e,
-        "Failed to create Booking under User '{UserId}': {@Record}",
-        userId,
-        record.ToJson()
+        "Failed to create Booking under User '{UserId}'",
+        userId
       );
       return e;
     }
@@ -447,13 +473,35 @@ public class BookingRepository(
     try
     {
       logger.LogInformation(
-        "Updating Booking '{Id}' under User '{UserId}' with: {@Record}, {@Status} and {@Complete}",
+        "Updating Booking '{Id}' under User '{UserId}' (record: {HasRecord}, status: {HasStatus}, complete: {HasComplete})",
         id,
         userId,
-        record?.ToJson() ?? "null",
-        status?.ToJson() ?? "null",
-        complete?.ToJson() ?? "null"
+        record is not null,
+        status is not null,
+        complete is not null
       );
+      // A NEW ticket reference (the PDF holds the passenger's data) is written only under the per-user
+      // guard shared with erasure: nothing may point at a PDF after the wipe, nor commit alongside it.
+      await using var own = complete?.Ticket != null && global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
+      if (complete?.Ticket != null)
+      {
+        var live = await db.Database.ExecuteSqlRawAsync(
+          "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0}) AND \"WipedAt\" IS NULL",
+          id
+        );
+        var exists = await db.Bookings.AsNoTracking().AnyAsync(x => x.Id == id);
+        if (exists && live != 1)
+          return new EntityConflict(
+            $"Failed to attach a ticket to Booking '{id}': the account is no longer available",
+            typeof(BookingPrincipal)
+          ).ToException();
+        // replacing a PDF: the OLD object is queued for deletion in this same transaction
+        var old = await db.Bookings.AsNoTracking().Where(x => x.Id == id).Select(x => x.Ticket).FirstOrDefaultAsync();
+        if (old != null && old != complete.Ticket)
+          await TicketDeletionJobs.UpsertDue(db, old, DateTime.UtcNow);
+      }
       var v1 = await db
         .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))
         .FirstOrDefaultAsync();
@@ -470,18 +518,17 @@ public class BookingRepository(
 
       var updated = db.Bookings.Update(v1);
       await db.SaveChangesAsync();
+      if (own != null)
+        await own.CommitAsync();
       return updated.Entity.ToPrincipal();
     }
     catch (UniqueConstraintException e)
     {
       logger.LogError(
         e,
-        "Failed to create Booking '{Id}' under User '{UserId}': {@Record}, {@Status} and {@Complete} due to conflict with existing record",
+        "Failed to create Booking '{Id}' under User '{UserId}' due to conflict with existing record",
         id,
-        userId,
-        record?.ToJson() ?? "null",
-        status?.ToJson() ?? "null",
-        complete?.ToJson() ?? "null"
+        userId
       );
       return new EntityConflict(
         $"Failed to create Booking '{id}' under User '{userId}' due to conflicting with existing record",
@@ -492,16 +539,28 @@ public class BookingRepository(
     {
       logger.LogError(
         e,
-        "Failed to create Passenger '{Id}' under User {UserId} '{@Record}, {@Status} and {@Complete}'",
+        "Failed to update Booking '{Id}' under User '{UserId}'",
         id,
-        userId,
-        record?.ToJson() ?? "null",
-        status?.ToJson() ?? "null",
-        complete?.ToJson() ?? "null"
+        userId
       );
       return e;
     }
   }
+
+  // CARD-V1 section 1, the ONE pickable rule used by Reserve and the demand Count:
+  //  - wallet booking: Pending (unchanged);
+  //  - card booking: Pending AND the user's current card is Active AND the
+  //    booking has no charge in Authorizing / Unknown / Authorized.
+  // A paused booking keeps its place: ordering is untouched, it is only skipped.
+  private Expression<Func<BookingData, bool>> Pickable =>
+    x =>
+      x.PaymentMethod == 0
+      || (
+        db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
+        && !db.CardCharges.Any(c =>
+          c.BookingId == x.Id && (c.State == 0 || c.State == 3 || c.State == 1)
+        )
+      );
 
   public async Task<Result<BookingPrincipal?>> Reserve(
     TrainDirection direction,
@@ -529,6 +588,7 @@ public class BookingRepository(
           && x.Time == time
           && x.Status == (int)BookStatus.Pending
         )
+        .Where(this.Pickable)
         .OrderByDescending(x => x.Priority)
         .ThenBy(x => x.PrioritizedAt ?? x.CreatedAt)
         .ThenBy(x => x.CreatedAt)
@@ -765,6 +825,17 @@ public class BookingRepository(
     {
       logger.LogInformation("Wiping personal data on Bookings under User '{UserId}'", userId);
       var rows = await db.Bookings.Where(x => x.UserId == userId).ToArrayAsync();
+      // The ledger outlives an erasure, but older descriptions quote the passenger's name. Scrub by what
+      // the rows ARE, never by matching names (no dependence on the booking snapshot or a name length):
+      // every ledger row linked to one of this user's bookings, and every booking-request / priority-fee
+      // row of the user's wallets (the only generators that ever wrote a name), loses its free text.
+      await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Transactions\" SET \"Description\" = {0} "
+          + "WHERE \"Id\" IN (SELECT \"TransactionId\" FROM \"Bookings\" WHERE \"UserId\" = {1}) "
+          + "OR (\"TransactionType\" IN (0, 15, 16) AND \"WalletId\" IN (SELECT \"Id\" FROM \"Wallets\" WHERE \"UserId\" = {1}))",
+        "[passenger details erased]",
+        userId
+      );
       foreach (var b in rows)
       {
         // blank the embedded passenger snapshot; the booking row itself
@@ -805,6 +876,7 @@ public class BookingRepository(
           (x.Date > date || (x.Date == date && x.Time >= time))
           && x.Status == (int)BookStatus.Pending
         )
+        .Where(this.Pickable)
         .AsQueryable();
 
       if (filterDate != null)

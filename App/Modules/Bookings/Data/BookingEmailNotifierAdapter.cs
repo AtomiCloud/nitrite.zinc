@@ -24,7 +24,12 @@ public class BookingEmailNotifierAdapter(
 
   public async Task<Result<(string, string)>> Rendering(BookingEmailNotificationRequest request)
   {
-    logger.LogDebug("Rendering email to send {Request}", request);
+    logger.LogDebug(
+      "Rendering {Type} email for user {UserId} booking {BookingId}",
+      request.Type,
+      request.User.Id,
+      request.Booking.Id
+    );
     var o = options.CurrentValue;
     var email = request.Type switch
     {
@@ -130,6 +135,27 @@ public class BookingEmailNotifierAdapter(
         bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
         bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
       }),
+      BookingEmailNotificationType.CardDeclined => emailRenderer.RenderEmail("card-declined", new
+      {
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
+        whatsappUrl = o.WhatsAppUrl,
+        telegramUrl = o.TelegramUrl,
+        supportEmail = o.SupportEmail,
+        userName = request.User.Record.Username.CapitalizeUsername(),
+        userEmail = request.User.Record.Email,
+        bookingId = request.Booking.Id,
+        direction = request.Booking.Record.Direction == TrainDirection.JToW ? "Johor Bahru → Singapore" : "Singapore → Johor Bahru",
+        bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
+        bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
+        cardLast4 = request.Card?.Last4 ?? "",
+        // D2: the button exists only while this card may still be revived
+        hasReactivate = request.ReactivationToken != null,
+        reactivateUrl = request.ReactivationToken == null ? "" : $"{o.SiteUrl.TrimEnd('/')}/card/updated?t={request.ReactivationToken}",
+        manageCardUrl = $"{o.SiteUrl.TrimEnd('/')}/payment-methods",
+      }),
       _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
     };
 
@@ -145,6 +171,7 @@ public class BookingEmailNotifierAdapter(
         BookingEmailNotificationType.Terminated => $"{o.Name} - Terminated",
         BookingEmailNotificationType.Duplicate => $"{o.Name} - Duplicate Booking Refunded",
         BookingEmailNotificationType.RequireManualIntervention => $"{o.Name} - Booking Under Review",
+        BookingEmailNotificationType.CardDeclined => $"Your card was declined: your {o.Name} booking is paused",
         _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
       };
       return (subject, x);
@@ -153,7 +180,12 @@ public class BookingEmailNotifierAdapter(
 
   public async Task<Result<Unit>> SendNotification(BookingEmailNotificationRequest request)
   {
-    logger.LogDebug("SMTP Sender trigger, sending SMTP email with {Request}", request);
+    logger.LogDebug(
+      "SMTP sender: sending {Type} email for user {UserId} booking {BookingId}",
+      request.Type,
+      request.User.Id,
+      request.Booking.Id
+    );
     if (string.IsNullOrWhiteSpace(request.User.Record.Email))
     {
       logger.LogWarning("Cannot send {NotificationType} email - user {UserId} has no email address",
@@ -187,8 +219,8 @@ public class BookingEmailNotifierAdapter(
             FromEmail = o.SenderEmail,
             FromName = o.SenderName
           };
-          logger.LogInformation("Sending {NotificationType} email notification to user {UserId} ({Email})",
-            request.Type, request.User.Id, request.User.Record.Email);
+          logger.LogInformation("Sending {NotificationType} email notification to user {UserId}",
+            request.Type, request.User.Id);
           return await smtpClient.SendAsync(smtpMessage);
         }, Errors.MapNone)
         .Then(x => new Unit(), Errors.MapNone);
@@ -196,9 +228,11 @@ public class BookingEmailNotifierAdapter(
     }
     catch (Exception ex)
     {
-      logger.LogError(ex, "Failed to send {NotificationType} email notification to user {UserId}",
-        request.Type, request.User.Id);
-      return ex;
+      // type + status code only: SMTP exception messages echo the recipient address
+      var safe = ex as App.StartUp.Smtp.EmailSendException ?? App.StartUp.Smtp.EmailSendException.From(ex);
+      logger.LogError("Failed to send {NotificationType} email notification to user {UserId}: {ErrorType} {StatusCode}",
+        request.Type, request.User.Id, safe.ErrorType, safe.StatusCode);
+      return safe;
     }
   }
 }

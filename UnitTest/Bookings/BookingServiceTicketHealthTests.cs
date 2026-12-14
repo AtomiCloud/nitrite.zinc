@@ -214,7 +214,7 @@ public class BookingServiceTicketHealthTests
     public Task<Result<IEnumerable<BookingPrincipal>>> RefundList(DateOnly date, TimeOnly time) =>
       throw new NotImplementedException();
 
-    public Task<Result<BookingPrincipal>> Create(string userId, Guid transactionId, BookingRecord record, BookingPriceBreakdown? breakdown = null) =>
+    public Task<Result<BookingPrincipal>> Create(string userId, Guid transactionId, BookingRecord record, BookingPriceBreakdown? breakdown = null, PaymentMethod paymentMethod = PaymentMethod.Wallet) =>
       throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly time) =>

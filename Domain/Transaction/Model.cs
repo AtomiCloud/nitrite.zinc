@@ -12,6 +12,7 @@ public static class TransactionTypes
   public const string BookingTerminated = "BookingTerminated";
   public const string BookingDuplicate = "BookingDuplicate";
   public const string PriorityFee = "PriorityFee";
+  public const string CardBookingRequest = "CardBookingRequest";
 
   // Wallet Related
   public const string Deposit = "Deposit";
@@ -44,6 +45,7 @@ public static class TransactionTypes
     WithdrawFee,
     DepositFee,
     PriorityFee,
+    CardBookingRequest,
   ];
 }
 
@@ -77,6 +79,10 @@ public enum TransactionType
   // Product related (appended to preserve stored smallint values): the fee
   // charged (and, on refund/cancel, returned) for jumping the purchase queue
   PriorityFee = 15,
+
+  // the (zero wallet movement) record of a card booking: the amount is charged to
+  // the saved card only when a seat is secured (CARD-V1 section 2.4)
+  CardBookingRequest = 16,
 }
 
 public record TransactionSearch

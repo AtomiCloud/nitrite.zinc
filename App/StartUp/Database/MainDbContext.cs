@@ -40,6 +40,9 @@ public class MainDbContext(
   public DbSet<ConsentDisableJobData> ConsentDisableJobs { get; set; }
 
   public DbSet<CardConsentData> CardConsents { get; set; }
+  public DbSet<App.Modules.Bookings.Data.TicketDeletionJobData> TicketDeletionJobs { get; set; }
+  // one row per authorisation attempt of a card booking
+  public DbSet<CardChargeData> CardCharges { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
@@ -161,6 +164,9 @@ public class MainDbContext(
     passenger.HasIndex(x => new { x.UserId, x.PassportNumber }).IsUnique();
 
     var booking = modelBuilder.Entity<BookingData>();
+    // every pre-card booking is a wallet booking
+    booking.Property(x => x.PaymentMethod).HasDefaultValue((byte)0);
+    booking.HasIndex(x => x.SubmissionId);
     booking.Property(x => x.CreatedAt).HasDefaultValueSql("NOW()");
     booking.Property(x => x.CompletedAt).HasDefaultValue(null);
     booking.Property(x => x.Status).HasDefaultValue(0);
@@ -295,6 +301,10 @@ public class MainDbContext(
     var cardConsent = modelBuilder.Entity<CardConsentData>();
     cardConsent.HasKey(x => x.ConsentId);
     cardConsent.HasIndex(x => x.UserId);
+    modelBuilder.Entity<CardChargeData>().HasIndex(x => new { x.State, x.NextAttemptAt });
+    var ticketJob = modelBuilder.Entity<App.Modules.Bookings.Data.TicketDeletionJobData>();
+    ticketJob.HasIndex(x => x.ObjectKey).IsUnique();
+    ticketJob.HasIndex(x => x.DoneAt);
     var disableJob = modelBuilder.Entity<ConsentDisableJobData>();
     disableJob.HasIndex(x => x.ConsentId).IsUnique();
     disableJob.HasIndex(x => x.DoneAt);
@@ -310,6 +320,26 @@ public class MainDbContext(
       .WithMany()
       .HasForeignKey(x => x.UserId)
       .OnDelete(DeleteBehavior.Cascade);
+
+    var cardCharge = modelBuilder.Entity<CardChargeData>();
+    cardCharge.HasIndex(x => x.IntentId).IsUnique();
+    cardCharge.HasIndex(x => new { x.UserId, x.DeclineEmailSentAt });
+    // at most ONE live charge per booking (Authorizing, Unknown, Authorized, Capturing, Captured)
+    cardCharge
+      .HasIndex(x => x.BookingId)
+      .IsUnique()
+      .HasFilter("\"State\" IN (0, 1, 3, 5, 6)")
+      .HasDatabaseName("IX_CardCharges_BookingId_Live");
+    cardCharge
+      .HasOne(x => x.Booking)
+      .WithMany()
+      .HasForeignKey(x => x.BookingId)
+      .OnDelete(DeleteBehavior.Restrict);
+    cardCharge
+      .HasOne(x => x.SavedCard)
+      .WithMany()
+      .HasForeignKey(x => x.SavedCardId)
+      .OnDelete(DeleteBehavior.Restrict);
 
     var withdrawalRefund = modelBuilder.Entity<WithdrawalRefundData>();
     withdrawalRefund.HasIndex(x => x.WithdrawalId);

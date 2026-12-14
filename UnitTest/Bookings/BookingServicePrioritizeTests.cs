@@ -40,7 +40,7 @@ public class BookingServicePrioritizeTests
     var txn = new FakeTransactionRepository();
     var service = new BookingService(
       repo,
-      null!,
+      new FakeStorage(),
       wallet,
       txn,
       new PassThroughTransactionManager(),
@@ -180,6 +180,85 @@ public class BookingServicePrioritizeTests
     result.SuccessOrDefault()!.Priority.Should().BeTrue();
   }
 
+  // ---- CARD-V1 WP5: a card booking never moves wallet money ----
+
+  private static Booking AsCard(Booking b) =>
+    b with { Principal = b.Principal with { PaymentMethod = PaymentMethod.Card } };
+
+  [Fact]
+  public async Task Prioritize_card_booking_never_debits_the_wallet_and_snapshots_the_fee()
+  {
+    var b = AsCard(BookingWith(BookStatus.Pending));
+    var (service, repo, wallet, txn) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id);
+
+    result.IsSuccess().Should().BeTrue();
+    wallet.CollectCalls.Should().Be(0, "the priority fee is charged to the card with the seat");
+    txn.Records.Should().BeEmpty();
+    repo.PrioritizeCalls.Should().Be(1);
+    repo.LastPrioritizeFee.Should().Be(Fee, "the fee is snapshotted so the seat charge includes it");
+  }
+
+  [Fact]
+  public async Task Cancel_queued_card_booking_moves_no_money_and_refunds_nothing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Pending, priority: true, priorityFee: 5m));
+    var (service, repo, wallet, txn) = Make(b);
+
+    var result = await service.Cancel("user-1", b.Principal.Id);
+
+    result.IsSuccess().Should().BeTrue();
+    repo.StatusWrites.Should().ContainSingle().Which.Status.Should().Be(BookStatus.Cancelled);
+    wallet.BookEndCalls.Should().Be(0, "a queued card booking was never charged (D7)");
+    wallet.DepositCalls.Should().Be(0, "no priority-fee refund either");
+    txn.Records.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Cancel_wallet_booking_still_releases_the_reserve()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, _, wallet, txn) = Make(b);
+
+    (await service.Cancel("user-1", b.Principal.Id)).IsSuccess().Should().BeTrue();
+
+    wallet.BookEndCalls.Should().Be(1);
+    txn.Records.Should().ContainSingle();
+  }
+
+  public static TheoryData<string> Settling_transitions_refuse_a_card_booking_until_capture_and_refund_landData =>
+    new()
+    {
+      { "Duplicate" },
+      { "Refund" },
+      { "Terminate" },
+      { "Complete" },
+    };
+
+  [Theory]
+  [MemberData(nameof(Settling_transitions_refuse_a_card_booking_until_capture_and_refund_landData))]
+  public async Task Settling_transitions_refuse_a_card_booking_until_capture_and_refund_land(string op)
+  {
+    var b = AsCard(BookingWith(BookStatus.Recovering));
+    var (service, repo, wallet, txn) = Make(b);
+    var id = b.Principal.Id;
+
+    Result<object?> r = op switch
+    {
+      "Duplicate" => (await service.Duplicate(id)).Then(x => (object?)x, Errors.MapNone),
+      "Refund" => (await service.Refund(id)).Then(x => (object?)x, Errors.MapNone),
+      "Terminate" => (await service.Terminate("user-1", id, DateTime.UtcNow)).Then(x => (object?)x, Errors.MapNone),
+      _ => (await service.Complete(id, "BN", "TN", new MemoryStream())).Then(x => (object?)x, Errors.MapNone),
+    };
+
+    r.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
+    repo.StatusWrites.Should().BeEmpty();
+    wallet.BookEndCalls.Should().Be(0);
+    wallet.DepositCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+  }
+
   // CARD-V1: with the wallet off, a PAID boost (a wallet debit) is refused for
   // non-admin callers; a free boost and the admin path are unaffected
   [Fact]
@@ -261,15 +340,21 @@ public class BookingServicePrioritizeTests
     repo.LastGrantedBy.Should().BeNull();
   }
 
+  public static TheoryData<BookStatus> Prioritize_non_pending_is_rejected_and_moves_no_moneyData =>
+    new()
+    {
+      { BookStatus.Buying },
+      { BookStatus.Completed },
+      { BookStatus.Cancelled },
+      { BookStatus.Refunded },
+      { BookStatus.Terminated },
+      { BookStatus.Recovering },
+      { BookStatus.Duplicate },
+      { BookStatus.RequireManualIntervention },
+    };
+
   [Theory]
-  [InlineData(BookStatus.Buying)]
-  [InlineData(BookStatus.Completed)]
-  [InlineData(BookStatus.Cancelled)]
-  [InlineData(BookStatus.Refunded)]
-  [InlineData(BookStatus.Terminated)]
-  [InlineData(BookStatus.Recovering)]
-  [InlineData(BookStatus.Duplicate)]
-  [InlineData(BookStatus.RequireManualIntervention)]
+  [MemberData(nameof(Prioritize_non_pending_is_rejected_and_moves_no_moneyData))]
   public async Task Prioritize_non_pending_is_rejected_and_moves_no_money(BookStatus status)
   {
     var b = BookingWith(status);
@@ -947,6 +1032,22 @@ public class BookingServicePrioritizeTests
     public Task<Result<Unit?>> Remove(string userId) => throw new NotImplementedException();
   }
 
+  private sealed class FakeStorage : IBookingStorage
+  {
+    public Task<Result<string>> Save(Stream stream) => Task.FromResult("file-key".ToResult());
+
+    public Task<Result<string>> Get(string key) => throw new NotImplementedException();
+
+    public Task<Result<bool>> Exists(string key) => throw new NotImplementedException();
+    public readonly List<string> Removed = [];
+
+    public Task<Result<Unit>> Remove(string key)
+    {
+      this.Removed.Add(key);
+      return Task.FromResult(new Unit().ToResult());
+    }
+  }
+
   private sealed class FakeBookingRepository(Booking? booking) : IBookingRepository
   {
     public Task<Result<string[]>> ListTicketKeys(string userId) =>
@@ -1045,7 +1146,7 @@ public class BookingServicePrioritizeTests
       string userId,
       Guid transactionId,
       BookingRecord record,
-      BookingPriceBreakdown? breakdown = null
+      BookingPriceBreakdown? breakdown = null, PaymentMethod paymentMethod = PaymentMethod.Wallet
     ) => throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> Reserve(

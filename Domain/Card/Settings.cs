@@ -20,4 +20,9 @@ public record CardSettings
 
   // 3DS outcomes that count as success in strict mode (anything else = not verified)
   public IReadOnlyCollection<string> ThreeDsSuccessValues { get; init; } = ConsentVerification.DefaultThreeDsSuccess;
+  // the whole create + confirm inside Booking buying/{id}
+  public int AuthTimeoutSeconds { get; init; } = 10;
+
+  // at most one card-declined email per user per this many hours
+  public int DeclineEmailWindowHours { get; init; } = 6;
 }

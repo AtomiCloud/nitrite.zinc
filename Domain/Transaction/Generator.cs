@@ -8,6 +8,9 @@ public interface ITransactionGenerator
 {
   public TransactionRecord CreateBooking(decimal cost, BookingRecord booking);
 
+  // a card booking: records the price but moves no wallet money
+  public TransactionRecord CreateCardBooking(decimal cost, BookingRecord booking);
+
   public TransactionRecord CompleteBooking(TransactionRecord create, BookingRecord booking);
 
   public TransactionRecord RefundBooking(TransactionRecord create, BookingRecord booking);
@@ -57,10 +60,26 @@ public class TransactionGenerator : ITransactionGenerator
     {
       Name = "Purchased Booking Service",
       Description =
-        $"Purchased ticket booking service for SGD {cost:0.00} for '{booking.Passenger.FullName}'. The"
+        $"Purchased ticket booking service for SGD {cost:0.00}. The"
         + $"KTMB ticket is in the direction '{booking.Direction.ToHuman()}' on {booking.Date.ToHuman()} at {booking.Time.ToHuman()}. The "
         + $"amount, SGD {cost:0.00} will be placed in reserve until the booking is completed or cancelled.",
       Type = TransactionType.BookingRequest,
+      Amount = cost,
+      From = Accounts.Usable.DisplayName,
+      To = Accounts.BookingReserve.DisplayName,
+    };
+  }
+
+  public TransactionRecord CreateCardBooking(decimal cost, BookingRecord booking)
+  {
+    return new TransactionRecord
+    {
+      Name = "Booked with saved card",
+      Description =
+        // no passenger name: the ledger outlives an erasure, personal data must not
+        $"Booked a ticket for SGD {cost:0.00} in the direction '{booking.Direction.ToHuman()}' on {booking.Date.ToHuman()} at {booking.Time.ToHuman()}. "
+        + "Your card is charged only when we secure the seat; nothing was charged yet.",
+      Type = TransactionType.CardBookingRequest,
       Amount = cost,
       From = Accounts.Usable.DisplayName,
       To = Accounts.BookingReserve.DisplayName,
@@ -324,8 +343,7 @@ public class TransactionGenerator : ITransactionGenerator
     {
       Name = "Priority Queue Fee",
       Description =
-        $"A priority fee of SGD {fee:0.00} has been charged to move the booking for "
-        + $"'{booking.Passenger.FullName}' in the direction '{booking.Direction.ToHuman()}' on "
+        $"A priority fee of SGD {fee:0.00} has been charged to move the booking in the direction '{booking.Direction.ToHuman()}' on "
         + $"{booking.Date.ToHuman()} at {booking.Time.ToHuman()} to the front of its purchase "
         + $"queue. The fee has been collected from your Usable Account.",
       Type = TransactionType.PriorityFee,
@@ -341,7 +359,7 @@ public class TransactionGenerator : ITransactionGenerator
     {
       Name = "Priority Queue Fee Refunded",
       Description =
-        $"The prioritized booking for '{booking.Passenger.FullName}' in the direction "
+        $"The prioritized booking in the direction "
         + $"'{booking.Direction.ToHuman()}' on {booking.Date.ToHuman()} at "
         + $"{booking.Time.ToHuman()} was not fulfilled. The priority fee of SGD {fee:0.00} "
         + $"has been fully refunded to your Usable Account.",

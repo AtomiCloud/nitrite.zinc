@@ -26,7 +26,8 @@ public interface IBookingRepository
     string userId,
     Guid transactionId,
     BookingRecord record,
-    BookingPriceBreakdown? breakdown
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod = PaymentMethod.Wallet
   );
 
   Task<Result<BookingPrincipal?>> Update(

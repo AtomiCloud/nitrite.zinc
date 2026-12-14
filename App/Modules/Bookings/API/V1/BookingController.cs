@@ -11,6 +11,7 @@ using Asp.Versioning;
 using CSharp_Result;
 using Domain;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Cost;
 using Domain.Schedule;
 using Domain.Timings;
@@ -702,6 +703,7 @@ public class BookingController(
     return this.ReturnResult(x);
   }
 
+  // robot-only: it can authorise a customer's saved card, so a human admin token must not reach it
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("buying/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id)
   {
@@ -765,17 +767,27 @@ public class BookingController(
   [Authorize, HttpPost("{userId}/purchase")]
   public async Task<ActionResult<BookingPrincipalRes>> Purchase(
     string userId,
-    [FromBody] CreateBookingReq req
+    [FromBody] CreateBookingReq req,
+    [FromServices] ICardService cardService
   )
   {
+    // an unknown method is a 400 from the validator below, before any side effect;
+    // until then only an explicit "card" counts as a card request
+    var isCard = PaymentMethods.Parse(req?.PaymentMethod) == PaymentMethod.Card;
+
     var p = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
-      // CARD-V1: with the wallet switched off, only admins may still pay from it
+      // CARD-V1: with the wallet switched off, only admins may still pay from it;
+      // a card booking needs the card flag and an ACTIVE saved card instead
       .ThenAwait(_ =>
         Task.FromResult(
-          PaymentFeatures.RequireWalletPurchase(
-            paymentOptions.Value,
-            helper.HasAll(this.HttpContext.User, AuthRoles.Field, AuthRoles.Admin)
-          )
+          isCard
+            ? PaymentFeatures
+              .Require(paymentOptions.Value.Card.Enabled, PaymentFeatures.Card)
+              .Then(_ => PaymentFeatures.Require(paymentOptions.Value.Card.BookingsEnabled, PaymentFeatures.CardBookings))
+            : PaymentFeatures.RequireWalletPurchase(
+              paymentOptions.Value,
+              helper.HasAll(this.HttpContext.User, AuthRoles.Field, AuthRoles.Admin)
+            )
         )
       )
       .ThenAwait(_ =>
@@ -788,6 +800,14 @@ public class BookingController(
       // Reject an expired/cutoff slot before user lookup or pricing. The
       // domain Create boundary repeats this immediately before wallet work.
       .Then(r => BookingPurchaseTiming.Validate(r!, DateTimeOffset.UtcNow))
+      // card booking: an Active saved card that outlives the trip (ONE domain rule)
+      .ThenAwait(async r =>
+      {
+        if (!isCard)
+          return (Result<BookingRecord>)r!;
+        var eligible = await cardService.EligibleForPurchase(userId, r!.Date);
+        return eligible.IsFailure() ? eligible.FailureOrDefault()! : r;
+      })
       // Reject a train that does not run: the time must be in the direction's
       // timetable and not excluded by that day's schedule.
       .ThenAwait(r =>
@@ -843,7 +863,15 @@ public class BookingController(
       )
       // the charged price AND its composition — the breakdown is persisted
       // on the booking so component analytics can rank policies/discounts
-      .ThenAwait(cr => service.Create(userId, cr.c.Final, cr.r!, cr.c.ToBreakdown()))
+      .ThenAwait(cr =>
+        service.Create(
+          userId,
+          cr.c.Final,
+          cr.r!,
+          cr.c.ToBreakdown(),
+          isCard ? PaymentMethod.Card : PaymentMethod.Wallet
+        )
+      )
       .Then(b => b.ToRes(), Errors.MapNone);
 
     return this.ReturnResult(p);

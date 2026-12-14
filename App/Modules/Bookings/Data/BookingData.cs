@@ -62,6 +62,14 @@ public class BookingData
   // rejection); stamped once, never moved — the recovery window's start
   public DateTime? FirstRecoveringAt { get; set; }
 
+  // 0 = Wallet (every pre-card row), 1 = Card (CARD-V1): a card booking is
+  // charged to the user's saved card only when a seat is secured
+  public byte PaymentMethod { get; set; }
+
+  // the multi-trip submit that created this booking (CARD-V1 section 2.4a);
+  // NULL for single bookings. Audit only: nothing acts on a group.
+  public Guid? SubmissionId { get; set; }
+
   // priority bookings jump to the front of their timeslot's purchase queue
   public bool Priority { get; set; }
 
