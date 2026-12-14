@@ -91,10 +91,13 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task RequiresCaptureForTheFullAmountIsAuthorizedWithoutAutoCapture()
   {
+    // Arrange
     var (g, h) = Make(_ => Json(Intent("REQUIRES_CAPTURE")));
 
+    // Act
     var o = await g.Authorize(Req());
 
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Authorized);
     o.IntentId.Should().Be("int_1");
     var create = h.Calls.First(c => c.Path.EndsWith("/create"));
@@ -122,8 +125,11 @@ public class AirwallexCardPaymentGatewayTests
   [MemberData(nameof(MismatchedAuthorisations))]
   public async Task AnAuthorisationThatDoesNotMatchTheRequestIsAPartialThatMustBeVoided(string extra)
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Raw(extra)));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Declined);
     o.Code.Should().Be("partial_authorization");
     o.MustVoid.Should().BeTrue();
@@ -132,9 +138,12 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AResponseAboutAnotherOrderIsUnknownAndNeverAuthorised()
   {
+    // Arrange
     var other = $$"""{"id":"int_1","amount":26.4,"currency":"SGD","status":"REQUIRES_CAPTURE","merchant_order_id":"ssa_someone_else"}""";
     var (g, _) = Make(_ => Json(other));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Unknown);
     o.Code.Should().Be("intent_mismatch");
   }
@@ -153,9 +162,12 @@ public class AirwallexCardPaymentGatewayTests
   [MemberData(nameof(UnverifiableAttempts))]
   public async Task AnAttemptThatDoesNotStateAmountAndCurrencyIsUnknownNeverAuthorized(string attempt)
   {
+    // Arrange
     var json = attempt == "" ? $$"""{"id":"int_1","amount":26.4,"currency":"SGD","status":"REQUIRES_CAPTURE","merchant_order_id":"ssa_{{ChargeId:N}}"}""" : Raw(",\"latest_payment_attempt\":" + attempt);
     var (g, _) = Make(_ => Json(json));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Unknown);
     o.Code.Should().Be("attempt_unverified");
     o.IntentId.Should().Be("int_1");
@@ -164,15 +176,20 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AMatchingAttemptAmountAndCurrencyIsAuthorized()
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Raw(",\"latest_payment_attempt\":{\"status\":\"AUTHORIZED\",\"amount\":26.4,\"currency\":\"SGD\"}")));
+    // Act & Assert
     (await g.Authorize(Req())).Kind.Should().Be(CardAuthKind.Authorized);
   }
 
   [Fact]
   public async Task APartialAuthorisationIsADeclineThatMustBeVoided()
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Intent("REQUIRES_CAPTURE", amount: 10m)));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Declined);
     o.Code.Should().Be("partial_authorization");
     o.MustVoid.Should().BeTrue();
@@ -190,8 +207,11 @@ public class AirwallexCardPaymentGatewayTests
   [MemberData(nameof(SoftDeclinesAreDeclinesThatMustBeVoidedData))]
   public async Task SoftDeclinesAreDeclinesThatMustBeVoided(string status, string code)
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Intent(status)));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Declined);
     o.Code.Should().Be(code);
     o.MustVoid.Should().BeTrue();
@@ -200,10 +220,13 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AFailedAttemptCarriesTheGatewaysDeclineCode()
   {
+    // Arrange
     var (g, _) = Make(_ =>
       Json(Intent("REQUIRES_PAYMENT_METHOD", attempt: """{"status":"FAILED","failure_code":"insufficient_funds"}"""))
     );
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Declined);
     o.Code.Should().Be("insufficient_funds");
     o.MustVoid.Should().BeFalse();
@@ -221,8 +244,11 @@ public class AirwallexCardPaymentGatewayTests
   [MemberData(nameof(ADeclineDeliveredAsAnHttpErrorIsADeclineData))]
   public async Task ADeclineDeliveredAsAnHttpErrorIsADecline(string code)
   {
+    // Arrange
     var (g, _) = Make(_ => Json($$"""{"code":"{{code}}","message":"no"}""", HttpStatusCode.BadRequest));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Declined);
     o.Code.Should().Be(code);
   }
@@ -230,8 +256,11 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AServerErrorOnConfirmIsUnknownNeverADecline()
   {
+    // Arrange
     var (g, _) = Make(_ => Json("boom", HttpStatusCode.InternalServerError));
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Unknown);
     o.IntentId.Should().Be("int_1", "the intent exists so the worker can reconcile it");
   }
@@ -239,15 +268,20 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AnUnexpectedStatusIsUnknownNotGuessed()
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Intent("SUCCEEDED")));
+    // Act & Assert
     (await g.Authorize(Req())).Kind.Should().Be(CardAuthKind.Unknown);
   }
 
   [Fact]
   public async Task AFailedLoginMeansNothingWasSent()
   {
+    // Arrange
     var (g, h) = Make(_ => Json(Intent("REQUIRES_CAPTURE")), authOk: false);
+    // Act
     var o = await g.Authorize(Req());
+    // Assert
     o.Kind.Should().Be(CardAuthKind.NotSent);
     h.Calls.Should().BeEmpty();
   }
@@ -255,20 +289,25 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task ARejectedCreateRequestIsNotSentNothingAuthorised()
   {
+    // Arrange
     var (g, _) = Make(
       _ => Json(Intent("REQUIRES_CAPTURE")),
       onCreate: () => Json("""{"code":"validation_error","message":"bad"}""", HttpStatusCode.BadRequest)
     );
+    // Act & Assert
     (await g.Authorize(Req())).Kind.Should().Be(CardAuthKind.NotSent);
   }
 
   [Fact]
   public async Task ATimeoutIsUnknown()
   {
+    // Arrange
     var h = new Handler(_ => throw new TaskCanceledException());
     var client = new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance);
     var g = new AirwallexCardPaymentGateway(client, new Brand(), NullLogger<AirwallexCardPaymentGateway>.Instance);
+    // Act
     var o = await g.Authorize(Req(TimeSpan.FromMilliseconds(200)));
+    // Assert
     o.Kind.Should().Be(CardAuthKind.Unknown);
   }
 
@@ -276,25 +315,34 @@ public class AirwallexCardPaymentGatewayTests
   public async Task AVoidThatReturnsSuccessButLeavesTheIntentAuthorizedIsNotAVoid()
   {
     // HTTP 2xx on the cancel call, but the intent still says REQUIRES_CAPTURE
+    // Arrange
     var (g, _) = Make(_ => Json(Intent("REQUIRES_CAPTURE")), onCreate: () => Json(Intent("REQUIRES_CAPTURE")));
+    // Act & Assert
     (await g.Void(ChargeId, "int_1")).Should().BeFalse();
   }
 
   [Fact]
   public async Task InspectReadsTheIntentStateAndNullMeansTheGatewayHasNoSuchIntent()
   {
+    // Arrange
     var (g, _) = Make(_ => Json(Intent("REQUIRES_CAPTURE")), onCreate: () => Json(Intent("CANCELLED")));
+    // Act & Assert
     (await g.Inspect("int_1")).SuccessOrDefault()!.State.Should().Be(GatewayIntentState.Cancelled);
 
+    // Arrange
     var (g2, _) = Make(_ => Json(Intent("REQUIRES_CAPTURE")), onCreate: () => Json("{}", HttpStatusCode.NotFound));
+    // Act & Assert
     (await g2.Inspect("int_gone")).SuccessOrDefault().Should().BeNull();
   }
 
   [Fact]
   public async Task VoidCancelsTheIntentWithTheVoidRequestId()
   {
+    // Arrange
     var (g, h) = Make(_ => Json(Intent("CANCELLED")), onCreate: () => Json(Intent("CANCELLED")));
+    // Act & Assert
     (await g.Void(ChargeId, "int_1")).Should().BeTrue();
+    // Assert
     var c = h.Calls.Single();
     c.Path.Should().EndWith("/payment_intents/int_1/cancel");
     c.Body.Should().Contain($"ssv_{ChargeId:N}");
@@ -303,7 +351,9 @@ public class AirwallexCardPaymentGatewayTests
   [Fact]
   public async Task AFailedVoidReturnsFalse()
   {
+    // Arrange
     var (g, _) = Make(_ => Json("x"), onCreate: () => Json("boom", HttpStatusCode.InternalServerError));
+    // Act & Assert
     (await g.Void(ChargeId, "int_1")).Should().BeFalse();
   }
 

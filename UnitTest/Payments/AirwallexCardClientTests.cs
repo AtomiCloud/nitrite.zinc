@@ -93,10 +93,13 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task ListCustomers_gets_by_merchant_customer_id_with_bearer_token()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"items":[{"id":"cus_1","merchant_customer_id":"sub/1 x"}]}""")
     );
+    // Act
     var r = await Client(h).ListCustomers("sub/1 x");
+    // Assert
     r.SuccessOrDefault()!.Items.Single().Id.Should().Be("cus_1");
     h.Requests.Single()
       .Should()
@@ -113,13 +116,16 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task CreateCustomer_posts_request_and_merchant_ids()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"id":"cus_9","merchant_customer_id":"sub-9"}""", HttpStatusCode.Created)
     );
+    // Act
     var r = await Client(h)
       .CreateCustomer(
         new AirwallexCreateCustomerReq { RequestId = "r1", MerchantCustomerId = "sub-9" }
       );
+    // Assert
     r.SuccessOrDefault()!.Id.Should().Be("cus_9");
     var s = h.Requests.Single();
     s.Method.Should().Be(HttpMethod.Post);
@@ -132,8 +138,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task GenerateCustomerClientSecret_is_a_get_on_the_customer()
   {
+    // Arrange
     var h = new StubHandler(_ => Json("""{"client_secret":"cs_abc","expired_time":"t"}"""));
+    // Act
     var r = await Client(h).GenerateCustomerClientSecret("cus_1");
+    // Assert
     r.SuccessOrDefault()!.ClientSecret.Should().Be("cs_abc");
     h.Requests.Single().Method.Should().Be(HttpMethod.Get);
     h.Requests.Single()
@@ -146,6 +155,7 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task GetPaymentConsent_maps_the_card_and_state()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json(
         """
@@ -155,7 +165,9 @@ public class AirwallexCardClientTests
         """
       )
     );
+    // Act
     var c = (await Client(h).GetPaymentConsent("cst_1")).SuccessOrDefault()!;
+    // Assert
     c.Status.Should().Be("VERIFIED");
     c.NextTriggeredBy.Should().Be("merchant");
     c.PaymentMethod!.Card!.Last4.Should().Be("4242");
@@ -167,10 +179,13 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task GetPaymentConsent_404_is_null_not_an_error()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"code":"resource_not_found"}""", HttpStatusCode.NotFound)
     );
+    // Act
     var r = await Client(h).GetPaymentConsent("cst_x");
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault().Should().BeNull();
   }
@@ -178,8 +193,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task DisablePaymentConsent_posts_to_disable()
   {
+    // Arrange
     var h = new StubHandler(_ => Json("""{"id":"cst_1","status":"DISABLED"}"""));
+    // Act
     var r = await Client(h).DisablePaymentConsent("cst_1", "ssd_1");
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("DISABLED");
     h.Requests.Single().Method.Should().Be(HttpMethod.Post);
     h.Requests.Single().PathAndQuery.Should().Be("/api/v1/pa/payment_consents/cst_1/disable");
@@ -191,12 +209,14 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task CreateCardIntent_posts_amount_customer_and_ssa_merchant_order_id()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json(
         """{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","merchant_order_id":"ssa_c1","customer_id":"cus_1"}""",
         HttpStatusCode.Created
       )
     );
+    // Act
     var r = await Client(h)
       .CreateCardIntent(
         new AirwallexCreateCardIntentReq
@@ -209,6 +229,7 @@ public class AirwallexCardClientTests
           Metadata = new() { ["kind"] = "seat_auth", ["booking_id"] = "b1" },
         }
       );
+    // Assert
     r.SuccessOrDefault()!.Id.Should().Be("int_1");
     r.SuccessOrDefault()!.MerchantOrderId.Should().Be("ssa_c1");
     var s = h.Requests.Single();
@@ -225,9 +246,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task ConfirmCardIntent_sends_the_consent_and_defaults_to_auth_only()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_CAPTURE"}""")
     );
+    // Act
     var r = await Client(h)
       .ConfirmCardIntent(
         "int_1",
@@ -239,6 +262,7 @@ public class AirwallexCardClientTests
           ReturnUrl = "https://example.test/return",
         }
       );
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("REQUIRES_CAPTURE");
     var s = h.Requests.Single();
     s.PathAndQuery.Should().Be("/api/v1/pa/payment_intents/int_1/confirm");
@@ -257,11 +281,13 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_decline_is_a_successful_response_the_caller_can_read()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json(
         """{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","latest_payment_attempt":{"id":"att_1","status":"FAILED","failure_details":{"code":"issuer_declined","details":{"x":1}}}}"""
       )
     );
+    // Act
     var r = await Client(h)
       .ConfirmCardIntent(
         "int_1",
@@ -272,6 +298,7 @@ public class AirwallexCardClientTests
           ReturnUrl = "https://example.test/r",
         }
       );
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault()!.Status.Should().Be("REQUIRES_PAYMENT_METHOD");
     r.SuccessOrDefault()!.LatestPaymentAttempt!.DeclineCode.Should().Be("issuer_declined");
@@ -280,16 +307,19 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task CaptureCardIntent_posts_ssk_request_and_amount()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json(
         """{"id":"int_1","amount":12.5,"captured_amount":12.5,"currency":"SGD","status":"SUCCEEDED"}"""
       )
     );
+    // Act
     var r = await Client(h)
       .CaptureCardIntent(
         "int_1",
         new AirwallexCaptureCardIntentReq { RequestId = "ssk_c1", Amount = 12.5m }
       );
+    // Assert
     r.SuccessOrDefault()!.CapturedAmount.Should().Be(12.5m);
     var s = h.Requests.Single();
     s.PathAndQuery.Should().Be("/api/v1/pa/payment_intents/int_1/capture");
@@ -299,9 +329,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task CancelCardIntent_posts_ssv_request()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"CANCELLED"}""")
     );
+    // Act
     var r = await Client(h)
       .CancelCardIntent(
         "int_1",
@@ -311,6 +343,7 @@ public class AirwallexCardClientTests
           CancellationReason = "booking_reverted",
         }
       );
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("CANCELLED");
     var s = h.Requests.Single();
     s.PathAndQuery.Should().Be("/api/v1/pa/payment_intents/int_1/cancel");
@@ -320,16 +353,22 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task GetCardIntent_returns_it_and_maps_404_to_null()
   {
+    // Arrange
     var ok = new StubHandler(_ =>
       Json(
         """{"id":"int_1","amount":1,"currency":"SGD","status":"SUCCEEDED","captured_amount":1}"""
       )
     );
+    // Act & Assert
     (await Client(ok).GetCardIntent("int_1")).SuccessOrDefault()!.Status.Should().Be("SUCCEEDED");
+    // Assert
     ok.Requests.Single().Method.Should().Be(HttpMethod.Get);
 
+    // Arrange
     var gone = new StubHandler(_ => Json("{}", HttpStatusCode.NotFound));
+    // Act
     var r = await Client(gone).GetCardIntent("int_x");
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault().Should().BeNull();
   }
@@ -337,10 +376,13 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task ListCardIntentsByMerchantOrderId_filters_by_ssa_id()
   {
+    // Arrange
     var h = new StubHandler(_ =>
       Json("""{"items":[{"id":"int_1","amount":1,"currency":"SGD","status":"REQUIRES_CAPTURE"}]}""")
     );
+    // Act
     var r = await Client(h).ListCardIntentsByMerchantOrderId("ssa_c1");
+    // Assert
     r.SuccessOrDefault()!.Items.Single().Id.Should().Be("int_1");
     h.Requests.Single()
       .PathAndQuery.Should()
@@ -356,9 +398,12 @@ public class AirwallexCardClientTests
     bool ambiguous
   )
   {
+    // Arrange
     var h = new StubHandler(_ => Json("""{"code":"validation_error","message":"nope"}""", status));
+    // Act
     var r = await Client(h)
       .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "k" });
+    // Assert
     var ex = Failure(r);
     ex.Status.Should().Be((int)status);
     ex.Ambiguous.Should().Be(ambiguous);
@@ -370,11 +415,14 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_non_json_error_body_still_fails_cleanly()
   {
+    // Arrange
     var h = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway)
     {
       Content = new StringContent("<html>bad gateway</html>"),
     });
+    // Act
     var ex = Failure(await Client(h).GetPaymentConsent("c"));
+    // Assert
     ex.Status.Should().Be(502);
     ex.Ambiguous.Should().BeTrue();
     ex.Code.Should().BeNull();
@@ -383,11 +431,14 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_transport_fault_is_ambiguous()
   {
+    // Arrange
     var h = new StubHandler(_ => throw new HttpRequestException("connection reset"));
+    // Act
     var ex = Failure(
       await Client(h)
         .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" })
     );
+    // Assert
     ex.Status.Should().BeNull();
     ex.Ambiguous.Should().BeTrue();
     ex.InnerException.Should().BeOfType<HttpRequestException>();
@@ -396,9 +447,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_cancelled_token_is_an_ambiguous_failure_not_a_throw()
   {
+    // Arrange
     using var cts = new CancellationTokenSource();
     cts.Cancel();
     var h = new StubHandler(_ => Json("{}"));
+    // Act
     var ex = Failure(
       await Client(h)
         .ConfirmCardIntent(
@@ -412,6 +465,7 @@ public class AirwallexCardClientTests
           cts.Token
         )
     );
+    // Assert
     ex.Ambiguous.Should().BeTrue();
     ex.InnerException.Should().BeAssignableTo<OperationCanceledException>();
   }
@@ -424,15 +478,18 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Capture_duplicate_request_is_reconciled_by_get_and_keeps_the_request_id()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"duplicate_request","message":"dup"}""", HttpStatusCode.BadRequest),
       _ => Json(Intent)
     );
+    // Act
     var r = await Client(h)
       .CaptureCardIntent(
         "int_1",
         new AirwallexCaptureCardIntentReq { RequestId = "ssk_c1", Amount = 12.5m }
       );
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault()!.Status.Should().Be("SUCCEEDED");
     h.Requests.Should().HaveCount(2);
@@ -444,26 +501,32 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Capture_invalid_status_after_an_earlier_capture_is_success_not_a_failure()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
       _ => Json(Intent)
     );
+    // Act
     var r = await Client(h)
       .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "ssk_c1" });
+    // Assert
     r.SuccessOrDefault()!.CapturedAmount.Should().Be(12.5m);
   }
 
   [Fact]
   public async Task Capture_invalid_status_that_a_get_cannot_settle_stays_ambiguous()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
       _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"CANCELLED"}""")
     );
+    // Act
     var ex = Failure(
       await Client(h)
         .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "k" })
     );
+    // Assert
     ex.Ambiguous.Should().BeTrue();
     ex.IsReplay.Should().BeTrue();
     ex.Code.Should().Be("invalid_status_for_operation");
@@ -472,22 +535,27 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Cancel_that_finds_the_intent_already_cancelled_succeeds()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
       _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"CANCELLED"}""")
     );
+    // Act
     var r = await Client(h)
       .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" });
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("CANCELLED");
   }
 
   [Fact]
   public async Task Confirm_duplicate_returns_the_state_the_first_confirm_produced()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
       _ => Json("""{"id":"int_1","amount":12.5,"currency":"SGD","status":"REQUIRES_CAPTURE"}""")
     );
+    // Act
     var r = await Client(h)
       .ConfirmCardIntent(
         "int_1",
@@ -498,6 +566,7 @@ public class AirwallexCardClientTests
           ReturnUrl = "https://e.test/r",
         }
       );
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("REQUIRES_CAPTURE");
     h.Requests[0].Body.Should().Contain("\"request_id\":\"x\"");
   }
@@ -505,6 +574,7 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Create_intent_duplicate_request_finds_it_by_merchant_order_id()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
       _ =>
@@ -512,6 +582,7 @@ public class AirwallexCardClientTests
           """{"items":[{"id":"int_7","amount":12.5,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","merchant_order_id":"ssa_c1"}]}"""
         )
     );
+    // Act
     var r = await Client(h)
       .CreateCardIntent(
         new AirwallexCreateCardIntentReq
@@ -523,6 +594,7 @@ public class AirwallexCardClientTests
           MerchantOrderId = "ssa_c1",
         }
       );
+    // Assert
     r.SuccessOrDefault()!.Id.Should().Be("int_7");
     h.Requests[1].PathAndQuery.Should().Be("/api/v1/pa/payment_intents?merchant_order_id=ssa_c1");
   }
@@ -530,36 +602,45 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Create_customer_duplicate_returns_the_existing_customer()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"duplicate_request"}""", HttpStatusCode.BadRequest),
       _ => Json("""{"items":[{"id":"cus_5","merchant_customer_id":"sub-5"}]}""")
     );
+    // Act
     var r = await Client(h)
       .CreateCustomer(
         new AirwallexCreateCustomerReq { RequestId = "r", MerchantCustomerId = "sub-5" }
       );
+    // Assert
     r.SuccessOrDefault()!.Id.Should().Be("cus_5");
   }
 
   [Fact]
   public async Task Disable_consent_that_is_already_disabled_succeeds()
   {
+    // Arrange
     var h = Script(
       _ => Json("""{"code":"invalid_status_for_operation"}""", HttpStatusCode.BadRequest),
       _ => Json("""{"id":"cst_1","status":"DISABLED"}""")
     );
+    // Act
     var r = await Client(h).DisablePaymentConsent("cst_1", "ssd");
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be("DISABLED");
   }
 
   [Fact]
   public async Task A_plain_validation_error_is_not_reconciled()
   {
+    // Arrange
     var h = Script(_ => Json("""{"code":"validation_error"}""", HttpStatusCode.BadRequest));
+    // Act
     var ex = Failure(
       await Client(h)
         .CaptureCardIntent("int_1", new AirwallexCaptureCardIntentReq { RequestId = "k" })
     );
+    // Assert
     ex.Ambiguous.Should().BeFalse();
     h.Requests.Should().HaveCount(1);
   }
@@ -567,9 +648,11 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_400_issuer_declined_is_a_definitive_decline()
   {
+    // Arrange
     var h = Script(_ =>
       Json("""{"code":"issuer_declined","message":"no"}""", HttpStatusCode.BadRequest)
     );
+    // Act
     var ex = Failure(
       await Client(h)
         .ConfirmCardIntent(
@@ -582,6 +665,7 @@ public class AirwallexCardClientTests
           }
         )
     );
+    // Assert
     ex.IsDecline.Should().BeTrue();
     ex.Ambiguous.Should().BeFalse();
     ex.NotSent.Should().BeFalse();
@@ -592,8 +676,10 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task A_cold_cache_auth_that_hangs_hits_the_deadline_and_is_not_sent()
   {
+    // Arrange
     using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
     var h = new StubHandler(_ => Json("{}"));
+    // Act
     var ex = Failure(
       await ClientWith(h, new SlowAuthenticator())
         .ConfirmCardIntent(
@@ -607,6 +693,7 @@ public class AirwallexCardClientTests
           cts.Token
         )
     );
+    // Assert
     ex.NotSent.Should().BeTrue();
     ex.Ambiguous.Should().BeFalse();
     ex.IsDecline.Should().BeFalse();
@@ -617,11 +704,14 @@ public class AirwallexCardClientTests
   [ClassData(typeof(AuthFailureModes))]
   public async Task An_auth_failure_is_a_normalised_not_sent_failure_not_a_throw(bool throws)
   {
+    // Arrange
     var h = new StubHandler(_ => Json("{}"));
+    // Act
     var ex = Failure(
       await ClientWith(h, new FailingAuthenticator(throws))
         .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" })
     );
+    // Assert
     ex.NotSent.Should().BeTrue();
     ex.Code.Should().Be("auth_failed");
     ex.IsDecline.Should().BeFalse();
@@ -633,6 +723,7 @@ public class AirwallexCardClientTests
   [Fact]
   public async Task Client_talks_to_the_fake_airwallex_server()
   {
+    // Arrange
     var url = Environment.GetEnvironmentVariable("FAKE_AIRWALLEX_URL");
     if (string.IsNullOrEmpty(url))
       return;
@@ -643,12 +734,14 @@ public class AirwallexCardClientTests
       NullLogger<AirWallexClient>.Instance
     );
     var uniq = Guid.NewGuid().ToString("N");
+    // Act
     var cust = (
       await client.CreateCustomer(
         new AirwallexCreateCustomerReq { RequestId = uniq, MerchantCustomerId = uniq }
       )
     ).SuccessOrDefault()!;
     var secret = (await client.GenerateCustomerClientSecret(cust.Id)).SuccessOrDefault()!;
+    // Assert
     secret.ClientSecret.Should().NotBeEmpty();
 
     var consentRes = await http.PostAsync(
