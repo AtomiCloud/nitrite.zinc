@@ -123,11 +123,59 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
 
   public readonly Dictionary<Guid, string> PendingConsents = [];
 
-  public Task<Result<Unit>> RecordPendingConsent(Guid cardId, string consentId)
+  public readonly HashSet<string> WipedUsers = [];
+
+  public Task<Result<ConsentResolution>> ResolveConsent(ConsentClaim c)
   {
-    if (this.Cards.Any(x => x.Id == cardId && x.Status == SavedCardStatus.Pending && x.ConsentId == null))
-      this.PendingConsents[cardId] = consentId;
-    return Task.FromResult(new Unit().ToResult());
+    Result<ConsentResolution> Done(ConsentOutcome o, SavedCard? card = null, SavedCard? replaced = null, CardOperationException? err = null) =>
+      new ConsentResolution { Outcome = o, Card = card, Replaced = replaced, Error = err };
+
+    if (this.WipedUsers.Contains(c.UserId))
+    {
+      this.QueueRevocation(c.ConsentId);
+      return Task.FromResult(Done(ConsentOutcome.UserGone));
+    }
+    var holder = this.Cards.FirstOrDefault(x => x.ConsentId == c.ConsentId);
+    if (holder != null)
+    {
+      if (Current(holder))
+        return Task.FromResult(
+          holder.UserId == c.UserId
+            ? Done(ConsentOutcome.AlreadyActive, holder)
+            : Done(ConsentOutcome.NotBound, err: new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, "taken"))
+        );
+      this.QueueRevocation(c.ConsentId);
+      return Task.FromResult(Done(ConsentOutcome.Revoked));
+    }
+    var setup = c.SetupId != null
+      ? this.Cards.FirstOrDefault(x => x.Id == c.SetupId && x.UserId == c.UserId && x.Status == SavedCardStatus.Pending)
+      : c.SetupRef != null
+        ? this.Cards.FirstOrDefault(x => x.UserId == c.UserId && x.SetupRef == c.SetupRef && x.Status == SavedCardStatus.Pending)
+        : this.Cards.Where(x => x.UserId == c.UserId && x.Status == SavedCardStatus.Pending).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+    if (setup == null)
+    {
+      if (c.Verdict == ConsentVerdict.Rejected && !c.FailSetupOnReject)
+        return Task.FromResult(Done(ConsentOutcome.Recorded));
+      this.QueueRevocation(c.ConsentId);
+      return Task.FromResult(Done(ConsentOutcome.Revoked));
+    }
+    var bound = c.BoundTo?.Invoke(setup);
+    if (bound != null)
+      return Task.FromResult(Done(ConsentOutcome.NotBound, err: bound));
+    if (setup.ConsentId == null)
+      this.PendingConsents[setup.Id] = c.ConsentId;
+    switch (c.Verdict)
+    {
+      case ConsentVerdict.Pending:
+        return Task.FromResult(Done(ConsentOutcome.Recorded, setup));
+      case ConsentVerdict.Rejected when !c.FailSetupOnReject:
+        return Task.FromResult(Done(ConsentOutcome.Recorded, setup));
+      case ConsentVerdict.Rejected:
+        this.Put(setup with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });
+        return Task.FromResult(Done(ConsentOutcome.Rejected, setup));
+    }
+    var act = this.Activate(setup.Id, c.Card!).Result.SuccessOrDefault()!;
+    return Task.FromResult(Done(ConsentOutcome.Activated, act.Card, act.Replaced));
   }
 
   public Task<Result<Unit>> QueueRevocation(string consentId)

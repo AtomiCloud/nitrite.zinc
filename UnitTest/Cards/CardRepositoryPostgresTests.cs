@@ -436,24 +436,152 @@ public class CardRepositoryPostgresTests
     (await repo.ListDisableJobs(100000)).SuccessOrDefault()!.Count(j => j.ConsentId == c && j.CardId == null).Should().Be(1);
   }
 
+  // an open transaction that already holds the per-user guard: the stand-in for a concurrent wipe /
+  // another consent handler. Whatever runs meanwhile BLOCKS on the user row until Commit().
+  private sealed class UserLock : IAsyncDisposable
+  {
+    private readonly Npgsql.NpgsqlConnection conn = new(Conn);
+    private Npgsql.NpgsqlTransaction? tx;
+
+    public static async Task<UserLock> Take(string userId)
+    {
+      var l = new UserLock();
+      await l.conn.OpenAsync();
+      l.tx = await l.conn.BeginTransactionAsync();
+      await l.Run("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = @u", userId);
+      return l;
+    }
+
+    public async Task Run(string sql, string userId)
+    {
+      await using var cmd = new Npgsql.NpgsqlCommand(sql, this.conn, this.tx);
+      cmd.Parameters.AddWithValue("u", userId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task Commit() => await this.tx!.CommitAsync();
+
+    public async ValueTask DisposeAsync() => await this.conn.DisposeAsync();
+  }
+
+  private static async Task<ConsentResolution> Resolve(ConsentClaim c)
+  {
+    var (repo, db) = Repo();
+    await using var _d = db;
+    return (await repo.ResolveConsent(c)).SuccessOrDefault()!;
+  }
+
+  private static ConsentClaim Claim(string user, string consent, string setupRef, Guid? setupId = null) =>
+    new()
+    {
+      UserId = user,
+      ConsentId = consent,
+      SetupRef = setupId == null ? setupRef : null,
+      SetupId = setupId,
+      Verdict = ConsentVerdict.Verified,
+      Card = Verified(consent),
+      FailSetupOnReject = setupId != null,
+    };
+
+  private static async Task<SavedCard> Setup(string user)
+  {
+    var (repo, db) = Repo();
+    await using var _d = db;
+    return (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+  }
+
   [Fact]
-  public async Task ThePendingConsentIsRememberedOnlyWhileTheSetupIsPending()
+  public async Task AWebhookRacingAWipeIsRevokedNotLost()
   {
     if (Conn == null)
       return;
     var user = await NewUser();
-    var (repo, db) = Repo();
-    await using var _d = db;
-    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
-    var c = Cst();
+    var setup = await Setup(user);
+    var consent = Cst();
+    ConsentResolution res;
+    await using (var erasure = await UserLock.Take(user))
+    {
+      // the erasure is mid-flight: it has stamped the user and failed the setup, not committed yet
+      await erasure.Run("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = @u", user);
+      await erasure.Run("UPDATE \"SavedCards\" SET \"Status\" = 4 WHERE \"UserId\" = @u AND \"Status\" = 0", user);
+      // the webhook read the setup as Pending BEFORE the erasure committed, and now resolves it
+      var webhook = Task.Run(() => Resolve(Claim(user, consent, setup.SetupRef!)));
+      await Task.Delay(700);
+      webhook.IsCompleted.Should().BeFalse("it waits for the erasure's lock");
+      await erasure.Commit();
+      res = await webhook;
+    }
 
-    await repo.RecordPendingConsent(made.Id, c);
+    res.Outcome.Should().Be(ConsentOutcome.UserGone);
+    await using var check = NewDb();
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1, "the consent is queued for revocation");
+    (await check.SavedCards.CountAsync(x => x.UserId == user && x.Status == 1)).Should().Be(0);
+  }
+
+  [Theory]
+  [MemberData(nameof(Pairs))]
+  public async Task TwoHandlersOfTheSameConsentActivateOnceAndNeverRevokeAnActiveCard(bool firstIsBrowser, bool secondIsBrowser)
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    ConsentClaim Make(bool browser) => Claim(user, consent, setup.SetupRef!, browser ? setup.Id : null);
+    ConsentResolution a,
+      b;
+    await using (var gate = await UserLock.Take(user))
+    {
+      var t1 = Task.Run(() => Resolve(Make(firstIsBrowser)));
+      var t2 = Task.Run(() => Resolve(Make(secondIsBrowser)));
+      await Task.Delay(700);
+      t1.IsCompleted.Should().BeFalse();
+      t2.IsCompleted.Should().BeFalse();
+      await gate.Commit();
+      (a, b) = (await t1, await t2);
+    }
+
+    new[] { a.Outcome, b.Outcome }.Should().BeEquivalentTo([ConsentOutcome.Activated, ConsentOutcome.AlreadyActive]);
+    await using var check = NewDb();
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(0, "an active card is never revoked");
+    (await check.SavedCards.CountAsync(x => x.UserId == user && x.Status == 1 && x.ConsentId == consent)).Should().Be(1);
+  }
+
+  public static TheoryData<bool, bool> Pairs =>
+    new() { { false, true }, { true, false }, { false, false } };
+
+  [Fact]
+  public async Task AConsentNoLiveSetupWantsIsRevokedOnlyAfterTheLockAndOnlyIfNotActive()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    // the setup is superseded while a (stale) webhook is in flight
+    await Setup(user);
+
+    var res = await Resolve(Claim(user, consent, setup.SetupRef!));
+
+    res.Outcome.Should().Be(ConsentOutcome.Revoked);
+    await using var check = NewDb();
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ThePendingConsentIsRememberedOnTheSetupUnderTheLock()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var c = Cst();
+    var pendingClaim = Claim(user, c, setup.SetupRef!) with { Verdict = ConsentVerdict.Pending, Card = null };
+
+    (await Resolve(pendingClaim)).Outcome.Should().Be(ConsentOutcome.Recorded);
 
     await using var check = NewDb();
-    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == made.Id)).PendingConsentId.Should().Be(c);
-    await repo.Activate(made.Id, Verified(Cst()));
-    await repo.RecordPendingConsent(made.Id, Cst());
-    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == made.Id)).PendingConsentId.Should().Be(c, "an activated card is not touched");
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id)).PendingConsentId.Should().Be(c);
   }
 
   [Fact]

@@ -150,6 +150,32 @@ public class CardSetupHardeningTests
   }
 
   [Fact]
+  public async Task AWebhookForAWipedUsersConsentIsRevokedAndNeverActivates()
+  {
+    var h = new CardHarness();
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Repo.WipedUsers.Add("u1");
+
+    (await h.Service.HandleConsentEvent("cst_1")).IsSuccess().Should().BeTrue();
+
+    h.Gateway.Disabled.Should().Contain("cst_1");
+    h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().NotBe(SavedCardStatus.Active);
+  }
+
+  [Fact]
+  public async Task TheBrowserCallForAWipedUserIsRefusedAndTheConsentRevoked()
+  {
+    var h = new CardHarness();
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Repo.WipedUsers.Add("u1");
+
+    var r = await h.Service.Complete("u1", setup.Id, "cst_1");
+
+    r.IsFailure().Should().BeTrue();
+    h.Gateway.Disabled.Should().Contain("cst_1");
+  }
+
+  [Fact]
   public async Task AConsentOfAnUnknownCustomerIsLeftAlone()
   {
     var h = new CardHarness();

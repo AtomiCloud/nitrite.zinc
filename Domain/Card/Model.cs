@@ -111,6 +111,53 @@ public record CardActivation
   public required bool Changed { get; init; }
 }
 
+// What the gateway consent that arrived (browser call or webhook) is asked to do, decided by the
+// repository UNDER the per-user lock, from freshly re-read rows.
+public record ConsentClaim
+{
+  public required string UserId { get; init; }
+  public required string ConsentId { get; init; }
+
+  // browser path: the exact setup the caller named
+  public Guid? SetupId { get; init; }
+
+  // webhook path: the setup ref the consent carries; null (non-strict sandbox only) = newest pending
+  public string? SetupRef { get; init; }
+
+  public required ConsentVerdict Verdict { get; init; }
+
+  // the verified card details; required for Verdict.Verified
+  public VerifiedCard? Card { get; init; }
+
+  // a rejected consent fails the setup (the browser's call); a webhook only records it
+  public bool FailSetupOnReject { get; init; }
+
+  // is this consent really THIS setup's? run on the re-read row, under the lock
+  public Func<SavedCard, CardOperationException?>? BoundTo { get; init; }
+}
+
+public enum ConsentOutcome
+{
+  Activated,
+  AlreadyActive,
+  // remembered on the pending setup; nothing else to do yet
+  Recorded,
+  // the setup was failed because its consent can never be used
+  Rejected,
+  // no live setup (or the user is gone): the consent was queued for revocation
+  Revoked,
+  UserGone,
+  NotBound,
+}
+
+public record ConsentResolution
+{
+  public required ConsentOutcome Outcome { get; init; }
+  public SavedCard? Card { get; init; }
+  public SavedCard? Replaced { get; init; }
+  public CardOperationException? Error { get; init; }
+}
+
 public enum CardFailureKind
 {
   NotFound,

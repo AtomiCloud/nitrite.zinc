@@ -129,69 +129,60 @@ public class CardService(
     var belongs = this.BoundToSetup(card, view);
     if (belongs != null)
       return belongs;
-    await repo.RecordPendingConsent(card.Id, view.ConsentId);
-
-    switch (ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues))
-    {
-      case ConsentVerdict.Pending:
-        // the customer is still in 3DS / action: nothing is wrong, the browser may retry
-        return Fail<SavedCard>(
-          CardFailureKind.Conflict,
-          CardCodes.NotVerified,
-          "The card is not verified yet"
-        );
-      case ConsentVerdict.Rejected:
-        await repo.Fail(card.Id);
-        return Fail<SavedCard>(
-          CardFailureKind.Invalid,
-          CardCodes.NotVerified,
-          "The card could not be verified"
-        );
-    }
-
-    return await this.ActivateVerified(card, view);
-  }
-
-  private async Task<Result<SavedCard>> ActivateVerified(SavedCard pending, ConsentView view)
-  {
-    // the consent must belong to THIS setup, by the id minted when the setup started. Only the
-    // non-strict sandbox fallback may instead rely on creation time (and then it needs one).
-    var bound = this.BoundToSetup(pending, view);
-    if (bound != null)
-      return bound;
-
-    var taken = await repo.GetByConsentId(view.ConsentId);
-    if (taken.IsFailure())
-      return taken.FailureOrDefault()!;
-    if (taken.SuccessOrDefault() is { } other && other.Id != pending.Id)
-      return Fail<SavedCard>(
-        CardFailureKind.Conflict,
-        CardCodes.ConsentMismatch,
-        "This consent is already attached to another card"
-      );
-
-    var act = await repo.Activate(
-      pending.Id,
-      new VerifiedCard
+    // from here ONE locked repository call decides: it takes the per-user guard, re-reads the rows,
+    // and records / rejects / activates / revokes. Nothing below rests on the rows read above.
+    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues);
+    var resolved = await repo.ResolveConsent(
+      new ConsentClaim
       {
+        UserId = userId,
         ConsentId = view.ConsentId,
-        PaymentMethodId = view.PaymentMethodId,
-        Brand = view.Brand,
-        Last4 = view.Last4,
-        ExpMonth = view.ExpMonth,
-        ExpYear = view.ExpYear,
-        ThreeDsResult = view.ThreeDsResult,
+        SetupId = card.Id,
+        Verdict = verdict,
+        Card = verdict == ConsentVerdict.Verified ? ToVerified(view) : null,
+        FailSetupOnReject = true,
+        BoundTo = s => this.BoundToSetup(s, view),
       }
     );
-    if (act.IsFailure())
-      return act.FailureOrDefault()!;
-    var a = act.SuccessOrDefault()!;
-
-    // the replaced card's revocation was persisted with the activation: deliver it now
-    if (a.Changed && a.Replaced?.ConsentId != null)
-      await this.DrainConsentDisables(10);
-    return a.Card;
+    if (resolved.IsFailure())
+      return resolved.FailureOrDefault()!;
+    var r = resolved.SuccessOrDefault()!;
+    switch (r.Outcome)
+    {
+      case ConsentOutcome.Activated:
+        // the replaced card's revocation was persisted with the activation: deliver it now
+        if (r.Replaced?.ConsentId != null)
+          await this.DrainConsentDisables(10);
+        return r.Card!;
+      case ConsentOutcome.AlreadyActive:
+        return r.Card!;
+      case ConsentOutcome.Recorded:
+        // the customer is still in 3DS / action: nothing is wrong, the browser may retry
+        return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.NotVerified, "The card is not verified yet");
+      case ConsentOutcome.Rejected:
+        return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "The card could not be verified");
+      case ConsentOutcome.NotBound:
+        return r.Error!;
+      case ConsentOutcome.UserGone:
+        await this.DrainConsentDisables(10);
+        return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.UserUnavailable, "This account is no longer available");
+      default:
+        await this.DrainConsentDisables(10);
+        return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup is no longer pending");
+    }
   }
+
+  private static VerifiedCard ToVerified(ConsentView view) =>
+    new()
+    {
+      ConsentId = view.ConsentId,
+      PaymentMethodId = view.PaymentMethodId,
+      Brand = view.Brand,
+      Last4 = view.Last4,
+      ExpMonth = view.ExpMonth,
+      ExpYear = view.ExpYear,
+      ThreeDsResult = view.ThreeDsResult,
+    };
 
   private CardOperationException? BoundToSetup(SavedCard pending, ConsentView view)
   {
@@ -206,15 +197,6 @@ public class CardService(
     return made < pending.CreatedAt.AddSeconds(-SetupClockSkewSeconds)
       ? new CardOperationException(CardFailureKind.Invalid, CardCodes.ConsentPredatesSetup, "This consent belongs to an earlier card setup")
       : null;
-  }
-
-  private async Task<Result<Unit>> Revoke(string consentId)
-  {
-    var q = await repo.QueueRevocation(consentId);
-    if (q.IsFailure())
-      return q.FailureOrDefault()!;
-    await this.DrainConsentDisables(10);
-    return new Unit();
   }
 
   // revocations are persisted with the state change; this just tries to deliver them now
@@ -401,9 +383,6 @@ public class CardService(
 
     if (view.CustomerId == null)
       return new Unit();
-    // only a clean, verified consent activates; anything else is the browser's to finish
-    if (ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues) != ConsentVerdict.Verified)
-      return new Unit();
     var user = await repo.GetUserIdByCustomer(view.CustomerId);
     if (user.IsFailure())
       return user.FailureOrDefault()!;
@@ -419,25 +398,26 @@ public class CardService(
       logger.LogInformation("Consent {ConsentId} carries no setup id, left to the browser call", consentId);
       return new Unit();
     }
-    var pending = view.SetupRef != null
-      ? await repo.GetPendingBySetupRef(view.SetupRef)
-      : await repo.GetLatestPending(userId);
-    if (pending.IsFailure())
-      return pending.FailureOrDefault()!;
-    if (pending.SuccessOrDefault() is not { } setup || setup.UserId != userId)
-    {
-      // a verified consent of one of OUR customers that belongs to no live setup (it was failed,
-      // superseded or wiped meanwhile) must not live on at the gateway: revoke it, don't just ack
-      logger.LogInformation("Consent {ConsentId} has no pending setup: queued for revocation", consentId);
-      return await this.Revoke(consentId);
-    }
-    await repo.RecordPendingConsent(setup.Id, consentId);
-    var done = await this.ActivateVerified(setup, view);
-    if (done.IsFailure() && done.FailureOrDefault() is CardOperationException { Code: CardCodes.UserUnavailable })
-      return await this.Revoke(consentId);
-    // a not-yet-3DS'd consent is the browser's to finish, never a webhook retry loop
-    if (done.IsFailure() && done.FailureOrDefault() is CardOperationException { Kind: not CardFailureKind.Unavailable })
-      return new Unit();
-    return done.IsSuccess() ? new Unit() : done.FailureOrDefault()!;
+    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues);
+    // ONE locked decision (see ICardRepository.ResolveConsent): activate / record / revoke
+    var resolved = await repo.ResolveConsent(
+      new ConsentClaim
+      {
+        UserId = userId,
+        ConsentId = view.ConsentId,
+        SetupRef = view.SetupRef,
+        Verdict = verdict,
+        Card = verdict == ConsentVerdict.Verified ? ToVerified(view) : null,
+        FailSetupOnReject = false,
+        BoundTo = s => this.BoundToSetup(s, view),
+      }
+    );
+    if (resolved.IsFailure())
+      return resolved.FailureOrDefault()!;
+    var outcome = resolved.SuccessOrDefault()!;
+    if (outcome.Outcome is ConsentOutcome.Revoked or ConsentOutcome.UserGone || outcome.Replaced?.ConsentId != null)
+      await this.DrainConsentDisables(10);
+    // a consent that is not ready / not bound is the browser's to finish, never a webhook retry loop
+    return new Unit();
   }
 }

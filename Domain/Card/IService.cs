@@ -62,11 +62,11 @@ public interface ICardRepository
 
   Task<Result<Unit>> FailDisableJob(Guid id, string error);
 
-  // remember the consent id on a still-Pending setup the moment it is known
-  Task<Result<Unit>> RecordPendingConsent(Guid cardId, string consentId);
-
-  // a consent that belongs to no card (stray, or its setup/user is gone): queue its revocation
-  Task<Result<Unit>> QueueRevocation(string consentId);
+  // THE decision point for a consent arriving from the browser or the webhook. ONE transaction that
+  // first takes the per-user guard (the user row), then RE-READS the cards under that lock and decides:
+  // activate, record, reject, or queue the consent for revocation (when the user is wiped, or no live
+  // setup wants it and it is not an active card). Nothing is decided from rows read before the lock.
+  Task<Result<ConsentResolution>> ResolveConsent(ConsentClaim claim);
 
   Task<Result<string?>> GetCustomerId(string userId);
 
