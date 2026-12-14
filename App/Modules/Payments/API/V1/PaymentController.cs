@@ -1,4 +1,5 @@
 using System.Net.Mime;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using App.Error.V1;
@@ -149,27 +150,23 @@ public class PaymentController(
   [HttpGet("features")]
   public ActionResult<PaymentFeaturesRes> Features() => this.Ok(paymentOptions.Value.ToRes());
 
+  // Airwallex acknowledges on HTTP 200: every success (including events we
+  // ignore on purpose) is 200 and every failure is non-2xx so it is retried.
+  // The body is NOT model-bound: the signature is verified over the original
+  // bytes first, and only then is the event parsed.
   [HttpPost("webhook")]
-  public async Task<ActionResult> Webhook(AirwallexEvent evt)
+  public async Task<ActionResult> Webhook()
   {
     this.Request.Headers.TryGetValue("x-timestamp", out var timestamp);
     this.Request.Headers.TryGetValue("x-signature", out var signature);
 
-    this.Request.Body.Seek(0, SeekOrigin.Begin);
-    using var stream = new StreamReader(this.HttpContext.Request.Body);
-    var body = await stream.ReadToEndAsync();
-    var o = body.ToObj<object>();
-    var payload = JsonSerializer.Serialize(
-      o,
-      new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
-    );
-    var r = await webhookService.ProcessEvent(
-      evt,
-      timestamp.ToString(),
-      payload,
-      signature.ToString()
-    );
+    if (this.Request.Body.CanSeek)
+      this.Request.Body.Seek(0, SeekOrigin.Begin);
+    using var buffer = new MemoryStream();
+    await this.Request.Body.CopyToAsync(buffer);
+    var body = new UTF8Encoding(false).GetString(buffer.ToArray());
 
-    return this.ReturnUnitResult(r);
+    var r = await webhookService.ProcessRaw(timestamp.ToString(), body, signature.ToString());
+    return r.IsSuccess() ? this.Ok() : this.ReturnUnitResult(r);
   }
 }
