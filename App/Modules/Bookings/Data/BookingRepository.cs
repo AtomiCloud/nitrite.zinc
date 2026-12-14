@@ -66,7 +66,12 @@ public class BookingRepository(
     // ticket-repair worklist: Completed bookings that carry no ticket file
     // reference. DB-level only — storage is deliberately never probed here
     if (search.MissingTicket == true)
-      query = query.Where(x => x.Status == (byte)BookStatus.Completed && x.Ticket == null);
+      query = query.Where(x =>
+        x.Status == (byte)BookStatus.Completed
+        && x.Ticket == null
+        // an erased account's bookings are never repair work: no new PDF may be attached to them
+        && !x.User.WipedAt.HasValue
+      );
 
     if (search.Recycled == true)
       query = query.Where(x => x.FirstRecoveringAt != null);
@@ -492,6 +497,12 @@ public class BookingRepository(
             $"Failed to attach a ticket to Booking '{id}': the account is no longer available",
             typeof(BookingPrincipal)
           ).ToException();
+        // replacing a PDF: the OLD object is queued for deletion in this same transaction
+        var old = await db.Bookings.AsNoTracking().Where(x => x.Id == id).Select(x => x.Ticket).FirstOrDefaultAsync();
+        if (old != null && old != complete.Ticket && !await db.TicketDeletionJobs.AnyAsync(j => j.ObjectKey == old))
+          db.TicketDeletionJobs.Add(
+            new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = old, CreatedAt = DateTime.UtcNow }
+          );
       }
       var v1 = await db
         .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))

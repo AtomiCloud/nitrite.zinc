@@ -277,6 +277,12 @@ public class UserWipeServiceTests
       return Task.FromResult((Result<Unit>)new Unit());
     }
 
+    public Task<Result<Unit>> EnqueueOrphanCandidate(string key, TimeSpan grace)
+    {
+      calls.Add("jobs.Orphan:" + key);
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
     public Task<int> Drain(int limit)
     {
       calls.Add("jobs.Drain");

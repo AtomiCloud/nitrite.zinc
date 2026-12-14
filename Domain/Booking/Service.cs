@@ -24,7 +24,8 @@ public class BookingService(
   IUserRepository userRepo,
   ILogger<BookingService> logger,
   TimeProvider? timeProvider = null,
-  Domain.Card.ICardBuyer? cardBuyer = null
+  Domain.Card.ICardBuyer? cardBuyer = null,
+  Domain.User.ITicketDeletionJobs? ticketJobs = null
 ) : IBookingService
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -804,8 +805,12 @@ public class BookingService(
   // lost race) the new object must not linger unreferenced
   private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work)
   {
+    // durable BEFORE the write: if it is refused (or we crash) the object is deleted after a grace
+    // period unless a booking references it by then. Without a job queue, fall back to a delete.
+    var queued =
+      ticketJobs != null && (await ticketJobs.EnqueueOrphanCandidate(fileId, TimeSpan.FromMinutes(15))).IsSuccess();
     var r = await transaction.Start(work);
-    if (r.IsFailure())
+    if (r.IsFailure() && !queued)
       await fileRepo.Remove(fileId);
     return r;
   }

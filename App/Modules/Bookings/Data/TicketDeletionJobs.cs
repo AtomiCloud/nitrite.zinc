@@ -55,6 +55,34 @@ public class TicketDeletionJobs(
     }
   }
 
+  public async Task<Result<Unit>> EnqueueOrphanCandidate(string key, TimeSpan grace)
+  {
+    try
+    {
+      var now = clock.GetUtcNow().UtcDateTime;
+      if (!await db.TicketDeletionJobs.AnyAsync(j => j.ObjectKey == key))
+      {
+        db.TicketDeletionJobs.Add(
+          new TicketDeletionJobData
+          {
+            Id = Guid.NewGuid(),
+            ObjectKey = key,
+            CreatedAt = now,
+            NextAttemptAt = now + grace,
+          }
+        );
+        await db.SaveChangesAsync();
+      }
+      return new Unit();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to queue a possibly orphaned ticket object");
+      db.ChangeTracker.Clear();
+      return e;
+    }
+  }
+
   public async Task<int> Drain(int limit)
   {
     try
@@ -70,6 +98,16 @@ public class TicketDeletionJobs(
       var done = 0;
       foreach (var j in jobs)
       {
+        // an object some booking still points at is never deleted (an upload whose write did commit)
+        var key = j.ObjectKey;
+        if (await db.Bookings.AsNoTracking().AnyAsync(b => b.Ticket == key))
+        {
+          var skipped = clock.GetUtcNow().UtcDateTime;
+          await db
+            .TicketDeletionJobs.Where(x => x.Id == j.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.DoneAt, skipped));
+          continue;
+        }
         var r = await storage.Remove(j.ObjectKey);
         if (r.IsSuccess())
         {

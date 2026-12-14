@@ -11,6 +11,10 @@ public interface ITicketDeletionJobs
   // part of the CALLER's transaction; idempotent per key
   Task<Result<Unit>> Enqueue(string[] keys);
 
+  // an object that was just stored but may never get referenced (the booking write can be refused or
+  // crash): queued NOW, deleted after `grace` unless some booking references it by then
+  Task<Result<Unit>> EnqueueOrphanCandidate(string key, TimeSpan grace);
+
   // tries the open jobs; returns how many objects were removed
   Task<int> Drain(int limit);
 }

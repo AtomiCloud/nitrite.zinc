@@ -1155,6 +1155,84 @@ public class CardBookingPostgresTests
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Ticket.Should().NotBe("bookings/late.pdf");
   }
 
+  [Fact]
+  public async Task ReplacingATicketQueuesTheOldObjectInTheSameTransaction()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+    var first = "bookings/old-" + Guid.NewGuid().ToString("N") + ".pdf";
+    var second = "bookings/new-" + Guid.NewGuid().ToString("N") + ".pdf";
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = first });
+    await using var check = NewDb();
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(0, "nothing replaced yet");
+
+    // rolled back: neither the reference nor the job changes
+    using (var scope = Wipe())
+    {
+      await using var rdb = NewDb();
+      await Bookings(rdb).Update(null, id, null, null, p.Complete with { Ticket = second });
+    }
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(0);
+
+    // committed: the old object is queued with the change
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = second });
+    (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(1);
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Ticket.Should().Be(second);
+  }
+
+  [Fact]
+  public async Task AnUploadWhoseWriteWasRefusedIsDeletedAfterTheGraceButAReferencedOneNever()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+    var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    var orphan = "bookings/orphan-" + Guid.NewGuid().ToString("N") + ".pdf";
+    var kept = "bookings/kept-" + Guid.NewGuid().ToString("N") + ".pdf";
+    await jobs.EnqueueOrphanCandidate(orphan, TimeSpan.FromMinutes(15));
+    await jobs.EnqueueOrphanCandidate(kept, TimeSpan.FromMinutes(15));
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = kept });
+
+    for (var i = 0; i < 5; i++)
+      await jobs.Drain(100000);
+    storage.Removed.Should().NotContain([orphan, kept], "inside the grace period nothing is touched");
+
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" IN ({0}, {1})", orphan, kept);
+    for (var i = 0; i < 5; i++)
+      await jobs.Drain(100000);
+
+    storage.Removed.Should().Contain(orphan);
+    storage.Removed.Should().NotContain(kept, "a booking points at it");
+  }
+
+  [Fact]
+  public async Task AnErasedAccountsBookingsAreNotOnTheTicketRepairWorklist()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var live = await NewUser(db);
+    var gone = await NewUser(db);
+    var liveId = await NewBooking(db, live, UniqueDate(), PaymentMethod.Card);
+    var goneId = await NewBooking(db, gone, UniqueDate(), PaymentMethod.Card);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0}, \"Ticket\" = NULL WHERE \"Id\" IN ({1}, {2})", (byte)BookStatus.Completed, liveId, goneId);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", gone.UserId);
+
+    var found = (await Bookings(db).Search(new BookingSearch { MissingTicket = true, Limit = 100000 })).SuccessOrDefault()!.Select(b => b.Id).ToList();
+
+    found.Should().Contain(liveId);
+    found.Should().NotContain(goneId);
+  }
+
   private sealed class FlakyStorage : IBookingStorage
   {
     public bool Down;
