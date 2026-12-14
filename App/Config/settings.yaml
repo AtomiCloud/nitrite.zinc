@@ -204,13 +204,16 @@ Payment:
   Airwallex:
     BaseAddress: https://api.airwallex.com
   Card:
-    Enabled: true # card setup + card checkout
+    Enabled: false # card setup + card checkout; turn on with the card flow (CARD-V1)
     AuthTimeoutSeconds: 10 # whole create+confirm inside Booking buying/{id}
     ReactivationsPerCard: 1 # times "I have updated my card" may revive one card after a decline
+  # Legacy wallet paths stay ON and card OFF by default so an existing
+  # environment keeps working; the CARD-V1 settings (card on, wallet off) are
+  # applied explicitly per environment (see settings.local.yaml).
   Wallet:
-    TopUpEnabled: false # POST Payment/{walletId}
-    WithdrawalEnabled: false # POST Withdrawal/{userId}
-    PurchaseEnabled: false # paymentMethod=wallet on purchase, for non-admins
+    TopUpEnabled: true # POST Payment/{walletId}
+    WithdrawalEnabled: true # POST Withdrawal/{userId}
+    PurchaseEnabled: true # paymentMethod=wallet on purchase, for non-admins
 
 Terminator:
   QueueName: terminator

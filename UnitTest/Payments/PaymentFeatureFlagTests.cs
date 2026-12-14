@@ -72,23 +72,99 @@ public class PaymentFeatureFlagTests
 
   // ---- defaults ----
 
+  // Existing environments must keep working when this code ships: legacy wallet
+  // paths ON and the (not yet built) card flow OFF unless configured.
   [Fact]
-  public void Defaults_are_card_on_wallet_off()
+  public void Defaults_keep_legacy_wallet_paths_on_and_card_off()
   {
     var o = new PaymentOption();
-    o.Card.Enabled.Should().BeTrue();
+    o.Card.Enabled.Should().BeFalse();
     o.Card.AuthTimeoutSeconds.Should().Be(10);
     o.Card.ReactivationsPerCard.Should().Be(1);
+    o.Wallet.TopUpEnabled.Should().BeTrue();
+    o.Wallet.WithdrawalEnabled.Should().BeTrue();
+    o.Wallet.PurchaseEnabled.Should().BeTrue();
+  }
+
+  private static PaymentOption FromYaml(params string[] files)
+  {
+    var b = new ConfigurationBuilder();
+    foreach (var f in files)
+      b.AddYamlFile(
+        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", f),
+        optional: false
+      );
+    return b.Build().GetSection(PaymentOption.Key).Get<PaymentOption>()!;
+  }
+
+  [Fact]
+  public void Settings_yaml_ships_legacy_on_card_off()
+  {
+    var o = FromYaml("settings.yaml");
+    o.Card.Enabled.Should().BeFalse();
+    o.Card.AuthTimeoutSeconds.Should().Be(10);
+    o.Card.ReactivationsPerCard.Should().Be(1);
+    o.Wallet.TopUpEnabled.Should().BeTrue();
+    o.Wallet.WithdrawalEnabled.Should().BeTrue();
+    o.Wallet.PurchaseEnabled.Should().BeTrue();
+  }
+
+  [Fact]
+  public void Local_settings_apply_the_card_v1_flags_explicitly()
+  {
+    var o = FromYaml("settings.yaml", "settings.local.yaml");
+    o.Card.Enabled.Should().BeTrue();
     o.Wallet.TopUpEnabled.Should().BeFalse();
     o.Wallet.WithdrawalEnabled.Should().BeFalse();
     o.Wallet.PurchaseEnabled.Should().BeFalse();
   }
 
   [Fact]
-  public void Settings_yaml_ships_the_same_defaults()
+  public void Local_webhook_key_satisfies_the_airwallex_validation()
   {
-    var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-      .AddYamlFile(
+    var o = FromYaml("settings.yaml", "settings.local.yaml");
+    var results = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
+    System
+      .ComponentModel.DataAnnotations.Validator.TryValidateObject(
+        o.Airwallex,
+        new System.ComponentModel.DataAnnotations.ValidationContext(o.Airwallex),
+        results,
+        validateAllProperties: true
+      )
+      .Should()
+      .BeTrue(string.Join("; ", results.Select(r => r.ErrorMessage)));
+  }
+
+  [Theory]
+  [InlineData("x", false)]
+  [InlineData("0123456789abcde", false)]
+  [InlineData("0123456789abcdef", true)]
+  [InlineData("a-realistic-airwallex-webhook-secret-of-some-length", true)]
+  public void Webhook_key_must_be_at_least_16_characters(string key, bool ok)
+  {
+    var o = new AirwallexOption
+    {
+      BaseAddress = "https://api.airwallex.com",
+      ClientId = "c",
+      ApiKey = "k",
+      WebhookKey = key,
+    };
+    System
+      .ComponentModel.DataAnnotations.Validator.TryValidateObject(
+        o,
+        new System.ComponentModel.DataAnnotations.ValidationContext(o),
+        [],
+        validateAllProperties: true
+      )
+      .Should()
+      .Be(ok);
+  }
+
+  [Fact]
+  public void Schema_json_requires_a_16_char_webhook_key()
+  {
+    var schema = System.Text.Json.JsonDocument.Parse(
+      File.ReadAllText(
         Path.Combine(
           AppContext.BaseDirectory,
           "..",
@@ -97,18 +173,19 @@ public class PaymentFeatureFlagTests
           "..",
           "App",
           "Config",
-          "settings.yaml"
-        ),
-        optional: false
+          "schema.json"
+        )
       )
-      .Build();
-    var o = cfg.GetSection(PaymentOption.Key).Get<PaymentOption>()!;
-    o.Card.Enabled.Should().BeTrue();
-    o.Card.AuthTimeoutSeconds.Should().Be(10);
-    o.Card.ReactivationsPerCard.Should().Be(1);
-    o.Wallet.TopUpEnabled.Should().BeFalse();
-    o.Wallet.WithdrawalEnabled.Should().BeFalse();
-    o.Wallet.PurchaseEnabled.Should().BeFalse();
+    );
+    var key = schema
+      .RootElement.GetProperty("definitions")
+      .GetProperty("Payment")
+      .GetProperty("definitions")
+      .GetProperty("AirwallexOption")
+      .GetProperty("properties")
+      .GetProperty("WebhookKey");
+    key.GetProperty("minLength").GetInt32().Should().Be(16);
+    key.TryGetProperty("maxLength", out _).Should().BeFalse();
   }
 
   // ---- helper ----
@@ -155,7 +232,7 @@ public class PaymentFeatureFlagTests
       .ToRes()
       .Should()
       .Be(new PaymentFeaturesRes(false, true, false, true));
-    new PaymentOption().ToRes().Should().Be(new PaymentFeaturesRes(true, false, false, false));
+    new PaymentOption().ToRes().Should().Be(new PaymentFeaturesRes(false, true, true, true));
   }
 
   [Fact]
@@ -278,5 +355,84 @@ public class PaymentFeatureFlagTests
     );
     var res = await ctl.Purchase("u1", null!);
     AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.Purchase);
+  }
+
+  // ---- priority upgrade (a wallet debit) ----
+
+  public class ServiceRecorder : System.Reflection.DispatchProxy
+  {
+    public bool? AllowWalletDebit;
+    public int Calls;
+
+    protected override object? Invoke(System.Reflection.MethodInfo? m, object?[]? args)
+    {
+      if (m!.Name != "Prioritize")
+        throw new NotImplementedException(m.Name);
+      Calls++;
+      AllowWalletDebit = (bool)args![3]!;
+      return Task.FromResult(
+        (CSharp_Result.Result<Domain.Booking.BookingPrincipal?>)
+          (Exception)new Domain.Exceptions.NotFoundException(typeof(object), "x")
+      );
+    }
+  }
+
+  private static (BookingController ctl, ServiceRecorder rec) PrioritizeCtl(
+    PaymentOption o,
+    bool admin
+  )
+  {
+    var svc = System.Reflection.DispatchProxy.Create<
+      Domain.Booking.IBookingService,
+      ServiceRecorder
+    >();
+    var rec = (ServiceRecorder)(object)svc;
+    var ctl = WithContext(
+      new BookingController(
+        svc,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        null!,
+        Options.Create(o),
+        new StubAuth(admin)
+      ),
+      "u1"
+    );
+    return (ctl, rec);
+  }
+
+  [Theory]
+  [InlineData(false, false, false)]
+  [InlineData(false, true, true)]
+  [InlineData(true, false, true)]
+  [InlineData(true, true, true)]
+  public async Task Prioritize_only_allows_the_wallet_debit_for_admins_or_when_the_wallet_is_on(
+    bool admin,
+    bool walletPurchase,
+    bool expectAllowed
+  )
+  {
+    var (ctl, rec) = PrioritizeCtl(Opt(purchase: walletPurchase), admin);
+    await ctl.Prioritize(Guid.NewGuid(), "u1");
+    rec.Calls.Should().Be(1);
+    rec.AllowWalletDebit.Should().Be(expectAllowed);
   }
 }

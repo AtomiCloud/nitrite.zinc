@@ -24,7 +24,7 @@ public class AirwallexOption
   [Required, MinLength(1)]
   public string ApiKey { get; set; } = string.Empty;
 
-  [Required, MaxLength(1)]
+  [Required, MinLength(16)]
   public string WebhookKey { get; set; } = string.Empty;
 }
 
@@ -32,7 +32,7 @@ public class AirwallexOption
 public class CardOption
 {
   // card setup + card checkout
-  public bool Enabled { get; set; } = true;
+  public bool Enabled { get; set; } = false;
 
   // the whole create + confirm inside Booking buying/{id}
   [Range(1, 120)]
@@ -49,11 +49,11 @@ public class CardOption
 public class WalletOption
 {
   // POST Payment/{walletId}
-  public bool TopUpEnabled { get; set; } = false;
+  public bool TopUpEnabled { get; set; } = true;
 
   // POST Withdrawal/{userId}
-  public bool WithdrawalEnabled { get; set; } = false;
+  public bool WithdrawalEnabled { get; set; } = true;
 
   // paying for a booking from the wallet, for non-admins
-  public bool PurchaseEnabled { get; set; } = false;
+  public bool PurchaseEnabled { get; set; } = true;
 }
