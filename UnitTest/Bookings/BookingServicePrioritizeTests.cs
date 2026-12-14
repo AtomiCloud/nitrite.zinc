@@ -189,9 +189,12 @@ public class BookingServicePrioritizeTests
     public readonly List<string> Calls = [];
     public bool HasCharge = true;
 
-    public Task<Result<Domain.Card.CardCharge?>> BeginCapture(Guid bookingId)
+    public Guid? SeenAttempt;
+
+    public Task<Result<Domain.Card.CompletionClaim>> BeginCompletion(Guid bookingId, Guid? attemptId)
     {
       this.Calls.Add("begin");
+      this.SeenAttempt = attemptId;
       Domain.Card.CardCharge? c = this.HasCharge
         ? new Domain.Card.CardCharge
         {
@@ -205,7 +208,7 @@ public class BookingServicePrioritizeTests
           UpdatedAt = DateTime.UtcNow,
         }
         : null;
-      return Task.FromResult(c.ToResult());
+      return Task.FromResult(new Domain.Card.CompletionClaim { Capture = c }.ToResult());
     }
 
     public Task Capture(Domain.Card.CardCharge charge)

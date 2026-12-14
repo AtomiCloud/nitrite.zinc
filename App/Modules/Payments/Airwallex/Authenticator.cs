@@ -54,16 +54,13 @@ public class AirwallexAuthenticator(
       }
       catch (HttpRequestException e)
       {
-        logger.LogError(
-          e,
-          "Failed to authenticate with Airwallex (HTTP Error), Response: {Body}",
-          body
-        );
+        // the provider body is never logged (it can echo credentials or personal data)
+        logger.LogError("Failed to authenticate with Airwallex (HTTP {Status})", (int)response.StatusCode);
         return e;
       }
       catch (Exception e)
       {
-        logger.LogError(e, "Failed to authenticate with Airwallex");
+        logger.LogError("Failed to authenticate with Airwallex ({Type})", e.GetType().Name);
         throw;
       }
 

@@ -78,7 +78,10 @@ public interface IBookingService
     string bookingNo,
     string ticketNo,
     Stream ticketFile,
-    BookingKtmbCost? ktmbCost = null);
+    BookingKtmbCost? ktmbCost = null,
+    // card bookings: the buy attempt (charge id) the ticket was bought for; attemptRequired = the robot route
+    Guid? attemptId = null,
+    bool attemptRequired = false);
 
   // record the actual KTMB-paid cost of an already-Completed booking (the
   // tin backfill). Idempotent: once recorded the existing values are

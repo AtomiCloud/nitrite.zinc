@@ -161,7 +161,9 @@ public record BookingPrincipalRes(
   // duplicate-passport rejection) — the recovery window's start; null if never
   DateTime? FirstRecoveringAt,
   // "wallet" or "card"
-  string PaymentMethod = "wallet"
+  string PaymentMethod = "wallet",
+  // card booking, buying response only: pass it back on machine/complete (form field attemptId)
+  Guid? PaymentAttemptId = null
 );
 
 public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);

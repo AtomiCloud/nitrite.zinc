@@ -306,4 +306,86 @@ public class AirwallexCardPaymentGatewayTests
     var (g, _) = Make(_ => Json("x"), onCreate: () => Json("boom", HttpStatusCode.InternalServerError));
     (await g.Void(ChargeId, "int_1")).Should().BeFalse();
   }
+
+  // ---- capture: provider state decides, never the error status alone ----
+
+  private static CardCharge Charge() =>
+    new()
+    {
+      Id = ChargeId, BookingId = Guid.NewGuid(), SavedCardId = Guid.NewGuid(), UserId = "user-1", Amount = 26.4m,
+      State = CardChargeState.Capturing, IntentId = "int_1", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+    };
+
+  private static AirwallexCardPaymentGateway CaptureGateway(HttpStatusCode captureStatus, string captureBody, string intentNow)
+  {
+    var h = new Handler(r =>
+      r.RequestUri!.AbsolutePath.EndsWith("/capture") ? Json(captureBody, captureStatus) : Json(intentNow)
+    );
+    var client = new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance);
+    return new AirwallexCardPaymentGateway(client, new Brand(), NullLogger<AirwallexCardPaymentGateway>.Instance);
+  }
+
+  [Fact]
+  public async Task AnExpiredAttemptThatLeftTheIntentRequiringAPaymentMethodIsTerminalAndHoldsNothing()
+  {
+    // Arrange
+    var g = CaptureGateway(
+      HttpStatusCode.BadRequest,
+      """{"code":"invalid_status_for_operation"}""",
+      """{"id":"int_1","amount":26.4,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD","latest_payment_attempt":{"status":"EXPIRED"}}"""
+    );
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Refused);
+    o.HoldOpen.Should().BeFalse();
+    o.Code.Should().Be("intent_expired");
+  }
+
+  [Fact]
+  public async Task AnAuthErrorOnCaptureIsOperationalAndRetriedNotRefused()
+  {
+    // Arrange
+    var g = CaptureGateway(HttpStatusCode.Unauthorized, """{"code":"unauthorized"}""", Intent("REQUIRES_CAPTURE"));
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Unknown);
+  }
+
+  [Fact]
+  public async Task ALostResponseForACaptureThatHappenedIsRecoveredFromTheProviderState()
+  {
+    // Arrange
+    var g = CaptureGateway(
+      HttpStatusCode.InternalServerError,
+      "",
+      """{"id":"int_1","amount":26.4,"captured_amount":26.4,"currency":"SGD","status":"SUCCEEDED"}"""
+    );
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Captured);
+    o.Amount.Should().Be(26.4m);
+  }
+
+  [Fact]
+  public async Task ACardRefusalWhileTheHoldIsOpenIsRefusedWithTheHoldToRelease()
+  {
+    // Arrange
+    var g = CaptureGateway(HttpStatusCode.BadRequest, """{"code":"capture_declined"}""", Intent("REQUIRES_CAPTURE"));
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Refused);
+    o.HoldOpen.Should().BeTrue();
+  }
 }

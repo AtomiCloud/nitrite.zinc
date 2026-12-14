@@ -35,8 +35,7 @@ namespace App.Migrations
                 @"CREATE VIEW ""BookingRevenue"" AS
                 SELECT b.""Id"" AS ""BookingId"",
                   CASE WHEN b.""PaymentMethod"" = 0 THEN t.""Amount""
-                       ELSE GREATEST(COALESCE(cc.""CapturedAmount"", 0)
-                         - CASE WHEN b.""Priority"" AND COALESCE(b.""PriorityFee"", 0) > 0 THEN b.""PriorityFee"" ELSE 0 END, 0) END AS ""Revenue"",
+                       ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Revenue"",
                   CASE WHEN b.""PaymentMethod"" = 0
                          THEN t.""Amount"" + CASE WHEN b.""Priority"" AND COALESCE(b.""PriorityFee"", 0) > 0 THEN b.""PriorityFee"" ELSE 0 END
                        ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Collected""

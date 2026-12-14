@@ -499,14 +499,28 @@ public class BookingController(
   [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpPost("complete/{id:guid}")]
   [Consumes(MediaTypeNames.Multipart.FormData)]
-  public async Task<ActionResult<BookingPrincipalRes>> Complete(
+  public Task<ActionResult<BookingPrincipalRes>> Complete(
     Guid id,
     string bookingNo,
     string ticketNo,
     IFormFile file,
     [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator,
     [FromForm] decimal? ktmbAmount,
-    [FromForm] string? ktmbCurrency
+    [FromForm] string? ktmbCurrency,
+    [FromForm] Guid? attemptId = null
+  ) =>
+    this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, false);
+
+  private async Task<ActionResult<BookingPrincipalRes>> CompleteCore(
+    Guid id,
+    string bookingNo,
+    string ticketNo,
+    IFormFile file,
+    CompleteKtmbCostReqValidator ktmbCostValidator,
+    decimal? ktmbAmount,
+    string? ktmbCurrency,
+    Guid? attemptId,
+    bool attemptRequired
   )
   {
     using var stream = new MemoryStream();
@@ -517,7 +531,7 @@ public class BookingController(
         new CompleteKtmbCostReq(ktmbAmount, ktmbCurrency),
         "Invalid CompleteKtmbCostReq"
       )
-      .ThenAwait(k => service.Complete(id, bookingNo, ticketNo, stream, k.ToDomain()))
+      .ThenAwait(k => service.Complete(id, bookingNo, ticketNo, stream, k.ToDomain(), attemptId, attemptRequired))
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -528,9 +542,10 @@ public class BookingController(
 
   // caller class: the tin worker (machine). The same behaviour as Complete; admins use the original route.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/complete/{id:guid}"), Consumes(MediaTypeNames.Multipart.FormData)]
-  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency)
+  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency, [FromForm] Guid? attemptId = null)
   {
-    return this.Complete(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency);
+    // the robot route must say which buy attempt the ticket belongs to (card bookings): CARD-V1 section 2.5
+    return this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, true);
   }
 
   // The tin backfill worklist: bookings of the queried status (default

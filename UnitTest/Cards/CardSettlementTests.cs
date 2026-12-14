@@ -39,15 +39,16 @@ public class CardSettlementTests
   public async Task BeginCapture_and_BeginVoid_are_mutually_exclusive_claims_on_the_same_charge()
   {
     var (s, repo, _, c) = Make();
-    (await s.BeginCapture(c.BookingId)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Capturing);
+    (await s.BeginCompletion(c.BookingId, c.Id)).SuccessOrDefault()!.Capture!.State.Should().Be(CardChargeState.Capturing);
     (await s.BeginVoid(c.BookingId)).SuccessOrDefault().Should().BeNull("a capture already owns it");
-    (await s.BeginCapture(c.BookingId)).SuccessOrDefault().Should().BeNull();
+    (await s.BeginCompletion(c.BookingId, c.Id)).SuccessOrDefault()!.Capture.Should().BeNull();
 
     var (s2, repo2, _, c2) = Make();
     (await s2.BeginVoid(c2.BookingId)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Voiding);
-    (await s2.BeginCapture(c2.BookingId)).SuccessOrDefault().Should().BeNull("a void already owns it");
-    repo.Charges.Single().State.Should().Be(CardChargeState.Capturing);
-    repo2.Charges.Single().State.Should().Be(CardChargeState.Voiding);
+    (await s2.BeginCompletion(c2.BookingId, c2.Id)).SuccessOrDefault()!.Capture.Should().BeNull("a void already owns it");
+    repo.Charges[0].State.Should().Be(CardChargeState.Capturing);
+    repo2.Charges[0].State.Should().Be(CardChargeState.Voiding);
+    repo.Charges.Skip(1).Should().OnlyContain(x => x.DeclineCode == "late_ticket_unpaid", "the losing completion is recorded for collection");
   }
 
   [Fact]

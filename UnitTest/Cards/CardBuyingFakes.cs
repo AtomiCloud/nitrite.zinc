@@ -176,9 +176,19 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
     return Task.FromResult(n.ToResult());
   }
 
-  public Task<Result<CardCharge?>> StartCapture(Guid bookingId)
+  public Task<Result<CardCharge?>> RecordUnpaid(Guid bookingId, Guid? attemptId)
   {
-    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null);
+    var src = this.Charges.LastOrDefault(x => x.BookingId == bookingId && (attemptId == null || x.Id == attemptId)) ?? this.Charges.LastOrDefault(x => x.BookingId == bookingId);
+    if (src == null || this.Charges.Any(x => x.BookingId == bookingId && x.DeclineCode == "late_ticket_unpaid"))
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var row = src with { Id = Guid.NewGuid(), State = CardChargeState.CaptureFailed, DeclineCode = "late_ticket_unpaid", IntentId = null };
+    this.Charges.Add(row);
+    return Task.FromResult(((CardCharge?)row).ToResult());
+  }
+
+  public Task<Result<CardCharge?>> StartCapture(Guid bookingId, Guid? attemptId)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null && (attemptId == null || x.Id == attemptId));
     if (c == null)
       return Task.FromResult(((CardCharge?)null).ToResult());
     var moved = c with { State = CardChargeState.Capturing };

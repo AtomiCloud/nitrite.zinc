@@ -84,7 +84,8 @@ public class CardChargeReconciler(
     if (c.State == CardChargeState.Authorized)
     {
       // a hold that belongs to a booking that is really buying / bought is the capture path's
-      if (u.BookingStatus is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering)
+      // (a booking parked for manual intervention keeps its hold until the operator decides)
+      if (u.BookingStatus is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering or BookStatus.RequireManualIntervention)
         return false;
       return await this.Cancel(c, c.IntentId, CardChargeState.Authorized);
     }

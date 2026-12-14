@@ -298,9 +298,15 @@ public class AirwallexCardPaymentGateway(
         return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
       if (IsFullCapture(now, charge))
         return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
-      // a terminal intent that captured nothing: the capture can never happen and there is no hold to release
-      if (now.Status is "CANCELLED" or "EXPIRED" && now.CapturedAmount == 0)
-        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_" + now.Status.ToLowerInvariant() };
+      // a terminal intent that captured nothing: the capture can never happen and there is no hold to release.
+      // Airwallex can leave an expired authorisation as REQUIRES_PAYMENT_METHOD with an EXPIRED latest attempt.
+      if (now.CapturedAmount == 0 && now.Status is "CANCELLED")
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_cancelled" };
+      if (
+        now.CapturedAmount == 0
+        && (now.Status is "EXPIRED" or "REQUIRES_PAYMENT_METHOD" || now.LatestPaymentAttempt?.Status == "EXPIRED")
+      )
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_expired" };
       // still holding, and the card side said no: a refusal, and the hold must be released
       if (now.Status == "REQUIRES_CAPTURE" && code != null && CaptureRefusalCodes.Contains(code))
         return new CaptureOutcome { Kind = CaptureKind.Refused, Code = code, HoldOpen = true };
