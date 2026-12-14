@@ -405,27 +405,28 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
             await tx.RollbackAsync();
             return Mismatch("This consent is already attached to another card");
           }
-          if (dead && holder.Status == Active)
+          if (dead)
           {
+            var nowMs = Ms(now);
             // the gateway disabled the consent behind our back: the card cannot be charged any more.
-            // Invalid (not Removed) pauses its card bookings until the customer adds a new card.
+            // Invalid (not Removed) pauses its card bookings; the reason makes it unrevivable, also when
+            // the card was ALREADY Invalid from a decline (its email link must not bring it back).
             await db
-              .SavedCards.Where(x => x.Id == holder.Id && x.Status == Active)
+              .SavedCards.Where(x => x.Id == holder.Id && (x.Status == Active || (x.Status == Invalid && x.InvalidReason != CardCodes.ConsentDisabled)))
               .ExecuteUpdateAsync(s =>
                 s.SetProperty(x => x.Status, Invalid)
                   .SetProperty(x => x.InvalidReason, CardCodes.ConsentDisabled)
-                  .SetProperty(x => x.InvalidAt, Ms(now))
+                  .SetProperty(x => x.InvalidAt, x => x.Status == Active ? nowMs : x.InvalidAt)
                   .SetProperty(x => x.UpdatedAt, now)
               );
-            var made = await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == holder.Id);
-            await tx.CommitAsync();
-            return new ConsentResolution { Outcome = ConsentOutcome.Disabled, Card = made.ToDomain() };
           }
-          await tx.RollbackAsync();
+          var made = await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == holder.Id);
+          // commit (not roll back): the consent ledger row written above must persist
+          await tx.CommitAsync();
           return new ConsentResolution
           {
             Outcome = dead ? ConsentOutcome.Disabled : ConsentOutcome.AlreadyActive,
-            Card = holder.ToDomain(),
+            Card = made.ToDomain(),
           };
         }
         // a Removed/Failed card's consent must not stay live at the gateway

@@ -667,6 +667,32 @@ public class CardRepositoryPostgresTests
   }
 
   [Fact]
+  public async Task ADisabledVerdictForAnAlreadyDeclinedCardPersistsAndBlocksTheEmailLinkRevival()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    (await Resolve(Claim(user, consent, setup.SetupRef!))).Outcome.Should().Be(ConsentOutcome.Activated);
+    var (repo, db) = Repo();
+    await using var _d = db;
+    // a decline made it Invalid (its email link carries this InvalidAt)
+    var declined = (await repo.MarkInvalid(setup.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
+
+    var res = await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null });
+
+    res.Outcome.Should().Be(ConsentOutcome.Disabled);
+    await using var check = NewDb();
+    var row = await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id);
+    row.Status.Should().Be((byte)SavedCardStatus.Invalid);
+    row.InvalidReason.Should().Be(CardCodes.ConsentDisabled, "persisted, not rolled back");
+    row.InvalidAt.Should().NotBeNull();
+    (await check.CardConsents.AsNoTracking().SingleAsync(x => x.ConsentId == consent)).Terminal.Should().BeTrue("the ledger row persists too");
+    (await repo.Reactivate(setup.Id, declined.InvalidAt, 5)).SuccessOrDefault().Should().BeNull("the email link cannot revive a disabled consent");
+  }
+
+  [Fact]
   public async Task AStrictConsentWithNoSetupIdIsRecordedAndRevokedIfTheUserIsWiped()
   {
     if (Conn == null)
