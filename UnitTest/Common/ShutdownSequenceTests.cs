@@ -137,4 +137,59 @@ public class ShutdownSequenceTests
     (await seq.RunAsync()).Should().Be(1);
     log.Should().Equal("db", "cache");
   }
+
+  [Fact]
+  public async Task AServerStopThatIgnoresItsToken_IsStillCutOffAtTheInFlightTimeout()
+  {
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(1)),
+      _ => Task.Delay(Timeout.Infinite), // never observes cancellation
+      () => Task.CompletedTask,
+      () => Task.CompletedTask
+    );
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    (await seq.RunAsync()).Should().Be(1);
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+  }
+
+  private sealed class Probe : IAsyncDisposable
+  {
+    public int Disposed { get; private set; }
+
+    public ValueTask DisposeAsync()
+    {
+      this.Disposed++;
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  [Fact]
+  public async Task AClientThatFinishesOpeningBeforeTheWaitIsClosedNow()
+  {
+    var probe = new Probe();
+    await App.StartUp.Services.DeferredClose.Close(Task.FromResult<IAsyncDisposable>(probe), TimeSpan.FromSeconds(1));
+    probe.Disposed.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task AClientStillOpeningAtShutdownIsClosedTheMomentItOpens_NotLeaked()
+  {
+    var opening = new TaskCompletionSource<IAsyncDisposable>();
+    var probe = new Probe();
+    await App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromMilliseconds(50));
+    probe.Disposed.Should().Be(0, "still opening: nothing to close yet, and the close did not hang");
+    opening.SetResult(probe);
+    await Task.Delay(100);
+    probe.Disposed.Should().Be(1, "closed as soon as it finished opening");
+  }
+
+  [Fact]
+  public async Task AClientWhoseConnectFailedNeedsNoClose()
+  {
+    var opening = new TaskCompletionSource<IAsyncDisposable>();
+    opening.SetException(new InvalidOperationException("connect failed"));
+    var act = () => App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromSeconds(1));
+    await act.Should().NotThrowAsync();
+  }
 }

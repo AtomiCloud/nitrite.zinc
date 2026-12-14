@@ -332,6 +332,13 @@ public class BookingController(
     return this.ReturnResult(x);
   }
 
+  // caller class: the helium refunder (machine). Same behaviour as ListRefunds.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine/refund")]
+  public Task<ActionResult<IEnumerable<BookingPrincipalRes>>> MachineListRefunds()
+  {
+    return this.ListRefunds();
+  }
+
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovering/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Recovering(Guid id)
@@ -745,6 +752,13 @@ public class BookingController(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
     );
+  }
+
+  // caller class: the helium refunder (machine). Same behaviour as Refund.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/refund/{id:guid}")]
+  public Task<ActionResult<BookingPrincipalRes>> MachineRefund(Guid id)
+  {
+    return this.Refund(id);
   }
 
   // Purchase

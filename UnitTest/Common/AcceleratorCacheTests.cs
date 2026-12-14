@@ -269,6 +269,102 @@ public class AcceleratorCacheTests
     clock.Now += TimeSpan.FromSeconds(2);
     (await podB.Get<string>("k")).Should().BeNull("the peer no longer reads the old shared value");
   }
+
+  private sealed class MemoryJournal : IPendingJournal
+  {
+    public List<string> Saved { get; private set; } = [];
+
+    public IReadOnlyCollection<string> Load() => [.. this.Saved];
+
+    public void Save(IReadOnlyCollection<string> keys) => this.Saved = [.. keys];
+  }
+
+  // ZINC-R5-01 (the audit's exact reproduction): only the version increment and
+  // reads recover; the shared delete keeps failing. Neither pod may serve the old
+  // value, and the invalidation is no longer pending only once the generation advanced.
+  [Fact]
+  public async Task Replay_keeps_the_invalidation_until_the_generation_advance_is_acknowledged_and_old_values_are_never_served()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var podA = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask);
+    var podB = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask);
+    await podA.Fill("k", "old", TimeSpan.FromMinutes(1));
+    (await podB.Get<string>("k")).Should().Be("old");
+
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await podA.Invalidate("k");
+    podA.PendingInvalidations.Should().Be(1);
+
+    // increment and reads recover; the delete still fails
+    store.FailIncrement.Clear();
+    clock.Now += TimeSpan.FromSeconds(2);
+    (await podA.Get<string>("k")).Should().BeNull();
+    podA.PendingInvalidations.Should().Be(0, "the generation advance was acknowledged");
+    clock.Now += TimeSpan.FromSeconds(2);
+    (await podB.Get<string>("k")).Should().BeNull("the peer refuses the older generation even though the value was never deleted");
+    store.Data.Keys.Should().Contain(k => k.EndsWith(":k") && !k.StartsWith("ver:"), "the delete never succeeded");
+  }
+
+  [Fact]
+  public async Task While_the_increment_is_still_failing_the_invalidation_stays_pending()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask);
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await pod.Invalidate("k");
+    clock.Now += TimeSpan.FromSeconds(2);
+    await pod.Get<string>("k");
+    pod.PendingInvalidations.Should().Be(1);
+  }
+
+  // ZINC-11: a restart before the replay must not drop the repair
+  [Fact]
+  public async Task A_pending_invalidation_survives_a_process_restart_through_the_journal()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var journal = new MemoryJournal();
+    var before = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, journal);
+    await before.Fill("k", "old", TimeSpan.FromMinutes(1));
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await before.Invalidate("k");
+    journal.Saved.Should().Equal("k");
+
+    // the process restarts: a NEW cache instance over the same store and journal
+    store.FailIncrement.Clear();
+    store.FailDelete = false;
+    var after = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, journal);
+    after.PendingInvalidations.Should().Be(1);
+    (await after.Get<string>("k")).Should().BeNull("quarantined until replayed");
+    clock.Now += TimeSpan.FromSeconds(2);
+    await after.Get<string>("k");
+    after.PendingInvalidations.Should().Be(0);
+    journal.Saved.Should().BeEmpty();
+  }
+
+  // ZINC-11: after the window expired, an overlapping forced write must not reset recovery
+  [Fact]
+  public async Task A_forced_write_after_expiry_cannot_close_the_breaker_before_a_normal_trial()
+  {
+    var clock = new Clock();
+    var b = new CacheBreaker(clock);
+    for (var i = 0; i < 5; i++)
+      await b.Run(() => Task.FromException<int>(new InvalidOperationException()), -1);
+    clock.Now += TimeSpan.FromSeconds(2.1); // window expired, no trial yet
+
+    var (ok, _) = await b.Try(() => Task.FromResult(1), 0, force: true);
+    ok.Should().BeTrue();
+    // still in recovery: a failing normal trial re-opens with the DOUBLED window
+    await b.Run(() => Task.FromException<int>(new InvalidOperationException()), -1);
+    b.IsOpen.Should().BeTrue();
+    clock.Now += TimeSpan.FromSeconds(3);
+    b.IsOpen.Should().BeTrue("the second window is 4 s, not reset to 2 s by the forced write");
+  }
 }
 
 public class CacheBreakerRateTests
