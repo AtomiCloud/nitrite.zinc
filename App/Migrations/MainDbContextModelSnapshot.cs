@@ -494,6 +494,74 @@ namespace App.Migrations
                     b.ToTable("CardConsents");
                 });
 
+            modelBuilder.Entity("App.Modules.Cards.Data.CardRefundData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AirwallexRefundId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
+                    b.Property<string>("Arn")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CardChargeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("EmailSentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte>("Status")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AirwallexRefundId")
+                        .IsUnique();
+
+                    b.HasIndex("BookingId")
+                        .IsUnique();
+
+                    b.HasIndex("CardChargeId");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("Status", "UpdatedAt");
+
+                    b.ToTable("CardRefunds");
+                });
+
             modelBuilder.Entity("App.Modules.Cards.Data.ConsentDisableJobData", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1809,6 +1877,25 @@ namespace App.Migrations
                     b.Navigation("Booking");
 
                     b.Navigation("SavedCard");
+                });
+
+            modelBuilder.Entity("App.Modules.Cards.Data.CardRefundData", b =>
+                {
+                    b.HasOne("App.Modules.Bookings.Data.BookingData", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("App.Modules.Cards.Data.CardChargeData", "CardCharge")
+                        .WithMany()
+                        .HasForeignKey("CardChargeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
+
+                    b.Navigation("CardCharge");
                 });
 
             modelBuilder.Entity("App.Modules.Cards.Data.PaymentCustomerData", b =>

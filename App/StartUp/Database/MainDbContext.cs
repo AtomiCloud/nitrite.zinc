@@ -43,6 +43,7 @@ public class MainDbContext(
   public DbSet<App.Modules.Bookings.Data.TicketDeletionJobData> TicketDeletionJobs { get; set; }
   // one row per authorisation attempt of a card booking
   public DbSet<CardChargeData> CardCharges { get; set; }
+  public DbSet<CardRefundData> CardRefunds { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
@@ -340,6 +341,14 @@ public class MainDbContext(
       .WithMany()
       .HasForeignKey(x => x.SavedCardId)
       .OnDelete(DeleteBehavior.Restrict);
+
+    var cardRefund = modelBuilder.Entity<CardRefundData>();
+    cardRefund.HasIndex(x => x.BookingId).IsUnique();
+    cardRefund.HasIndex(x => x.AirwallexRefundId).IsUnique();
+    cardRefund.HasIndex(x => new { x.Status, x.UpdatedAt });
+    cardRefund.HasIndex(x => x.UserId);
+    cardRefund.HasOne(x => x.CardCharge).WithMany().HasForeignKey(x => x.CardChargeId).OnDelete(DeleteBehavior.Restrict);
+    cardRefund.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
 
     var withdrawalRefund = modelBuilder.Entity<WithdrawalRefundData>();
     withdrawalRefund.HasIndex(x => x.WithdrawalId);

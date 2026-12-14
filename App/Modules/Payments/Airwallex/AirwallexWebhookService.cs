@@ -18,7 +18,8 @@ public class AirwallexWebhookService(
   AirwallexEventAdapter adapter,
   AirwallexHmacCalculator airwallexHmacCalculator,
   ILogger<AirwallexWebhookService> logger,
-  Domain.Card.ICardSettlement? cardSettlement = null
+  Domain.Card.ICardSettlement? cardSettlement = null,
+  Domain.Card.ICardRefunds? cardRefunds = null
 )
 {
   // Entry point for the HTTP endpoint: the signature is checked against the
@@ -107,7 +108,9 @@ public class AirwallexWebhookService(
       // guarded transitions as the worker (Capturing / Voiding / Authorized / Unknown)
       case WebhookRoute.CardCharge:
         return this.ProcessCardCharge(evt);
+      // refund.* for an "ssr_" request id: move the CardRefunds row (forward only; stale = acknowledged)
       case WebhookRoute.CardRefund:
+        return this.ProcessCardRefund(evt);
       default:
         logger.LogInformation(
           "Airwallex event '{Name}' (id '{Id}', request '{RequestId}') routed to {Route}: acknowledged, no handler",
@@ -124,6 +127,19 @@ public class AirwallexWebhookService(
   {
     if (cardSettlement != null)
       await cardSettlement.OnChargeEvent(evt.Data?.Object?.RequestId ?? string.Empty);
+    return new Unit();
+  }
+
+  private async Task<Result<Unit>> ProcessCardRefund(AirwallexEvent evt)
+  {
+    var o = evt.Data.Object;
+    var moved = cardRefunds != null && await cardRefunds.OnEvent(o.RequestId ?? string.Empty, o.Id, RefundEventStatus(evt), o.AcquirerReferenceNumber);
+    logger.LogInformation(
+      "Airwallex card refund event '{Name}' for request '{RequestId}': {Outcome}",
+      evt.Name,
+      o.RequestId,
+      moved ? "applied" : "ignored (stale or unknown)"
+    );
     return new Unit();
   }
 

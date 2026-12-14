@@ -31,6 +31,8 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
     db.CardCharges.AnyAsync(x => x.UserId == userId && Unsettled.Contains(x.State))
       .ContinueWith(async t =>
         await t
+        // a refund owed to the card (recorded, or requested and not yet accepted, or failed) must settle first
+        || await db.CardRefunds.AnyAsync(x => x.UserId == userId && (x.Status == 0 || x.Status == 1 || x.Status == 4))
         || await db.Bookings.AnyAsync(x =>
           x.UserId == userId
           && x.PaymentMethod == (byte)PaymentMethod.Card

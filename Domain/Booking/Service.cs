@@ -26,7 +26,8 @@ public class BookingService(
   TimeProvider? timeProvider = null,
   Domain.Card.ICardBuyer? cardBuyer = null,
   Domain.User.ITicketDeletionJobs? ticketJobs = null,
-  Domain.Card.ICardSettlement? settlement = null
+  Domain.Card.ICardSettlement? settlement = null,
+  Domain.Card.ICardRefunds? cardRefunds = null
 ) : IBookingService
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -814,6 +815,8 @@ public class BookingService(
   // read and the write run in ONE transaction, mirroring the cost capture.
   public Task<Result<BookingKtmbRefund?>> RecordKtmbRefund(Guid id, BookingKtmbRefund refund)
   {
+    // card booking: KTMB confirmed, so the refund to the card is now owed (Due -> Requested)
+    Domain.Card.CardRefund? request = null;
     return transaction.Start(
       () =>
         repo.Get(null, id)
@@ -834,9 +837,26 @@ public class BookingService(
                 }
               )
               .NullToError(id.ToString())
-              .Then(BookingKtmbRefund? (_) => refund, Errors.MapNone);
+              .ThenAwait(async _ =>
+              {
+                if (IsCard(b) && cardRefunds != null)
+                {
+                  var started = await cardRefunds.StartRequest(id);
+                  if (started.IsFailure())
+                    return (Result<BookingKtmbRefund?>)started.FailureOrDefault()!;
+                  request = started.SuccessOrDefault();
+                }
+                return (Result<BookingKtmbRefund?>)(BookingKtmbRefund?)refund;
+              });
           })
-    );
+      )
+      // after the commit: the gateway refund (idempotent request id; the worker finishes it after a crash)
+      .DoAwait(DoType.Ignore, async _ =>
+      {
+        if (request != null && cardRefunds != null)
+          await cardRefunds.Send(request);
+        return new Unit().ToResult();
+      });
   }
 
   public Task<Result<IEnumerable<BookingKtmbCostMissing>>> ListMissingKtmbRefund(
@@ -1188,6 +1208,8 @@ public class BookingService(
   // When users cancel the tickets after booking succeeded
   public Task<Result<BookingPrincipal>> Terminate(string? userId, Guid id, DateTime referenceTime)
   {
+    // card booking: the refund due (total - termination fee) is recorded in THIS transaction
+    Domain.Card.CardRefund? due = null;
     return transaction
       .Start(
         () =>
@@ -1196,7 +1218,6 @@ public class BookingService(
           .Get(userId, id)
             // error if null
             .NullToError(id.ToString())
-            .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.Terminate))
             // block terminating if status is NOT complete
             .DoAwait(
               DoType.MapErrors,
@@ -1240,22 +1261,27 @@ public class BookingService(
                   Errors.MapNone
                 )
             )
-            // move the money
+            // move the money: a card booking refunds to the CARD after KTMB confirms (nothing to the wallet)
             .DoAwait(
               DoType.MapErrors,
               t =>
-                walletRepo
-                  .Deposit(t.Booking.Wallet.Id, t.Refund)
-                  .NullToError(t.Booking.Wallet.Id.ToString())
+                IsCard(t.Booking)
+                  ? this.RecordCardRefundDue(t.Booking, t.Refund, r => due = r)
+                  : walletRepo
+                    .Deposit(t.Booking.Wallet.Id, t.Refund)
+                    .NullToError(t.Booking.Wallet.Id.ToString())
+                    .Then(_ => 0, Errors.MapNone)
             )
             // Create transaction
             .DoAwait(
               DoType.MapErrors,
               t =>
-                transactionRepo.Create(
-                  t.Booking.Wallet.Id,
-                  transactionGenerator.TerminateBooking(t.Booking.Principal.Record, t.Refund, t.Fee)
-                )
+                IsCard(t.Booking)
+                  ? Task.FromResult(t.Booking.Transaction.ToResult())
+                  : transactionRepo.Create(
+                    t.Booking.Wallet.Id,
+                    transactionGenerator.TerminateBooking(t.Booking.Principal.Record, t.Refund, t.Fee)
+                  )
             )
             // update the booking
             .ThenAwait(x =>
@@ -1286,7 +1312,20 @@ public class BookingService(
           )
       )
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
-      .DoAwait(DoType.Ignore, notificationService.NotifyBookingTerminated)
+      .DoAwait(
+        DoType.Ignore,
+        async b =>
+        {
+          if (IsCard(b))
+          {
+            if (due != null && cardRefunds != null)
+              await cardRefunds.NotifyTerminated(b, due);
+            return new Unit().ToResult();
+          }
+          return await notificationService.NotifyBookingTerminated(b);
+        },
+        Errors.MapNone
+      )
       .Then(x => x.Principal, Errors.MapNone);
   }
 
@@ -1480,6 +1519,34 @@ public class BookingService(
       );
     keepCapture(claim.Capture);
     keepVoid(claim.Void);
+    return 0;
+  }
+
+  // inside the Terminate transaction: record the refund due; a card booking whose payment was not
+  // captured cannot be refunded yet (the customer retries once it is)
+  private async Task<Result<int>> RecordCardRefundDue(Booking b, decimal amount, Action<Domain.Card.CardRefund?> keep)
+  {
+    if (cardRefunds == null)
+      return new InvalidBookingOperationException(
+        "Card bookings cannot be terminated: the card payment path is not available",
+        b.Principal.Status.Status,
+        BookingOperations.Terminate
+      );
+    if (amount <= 0)
+    {
+      logger.LogWarning("Card booking {BookingId} terminated with nothing to refund", b.Principal.Id);
+      return 0;
+    }
+    var r = await cardRefunds.RecordDue(b.Principal.Id, amount);
+    if (r.IsFailure())
+      return r.FailureOrDefault()!;
+    if (r.SuccessOrDefault() is not { } row)
+      return new InvalidBookingOperationException(
+        "Termination of a card booking requires its payment to be captured",
+        b.Principal.Status.Status,
+        BookingOperations.Terminate
+      );
+    keep(row);
     return 0;
   }
 

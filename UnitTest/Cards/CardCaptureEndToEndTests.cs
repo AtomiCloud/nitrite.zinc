@@ -55,6 +55,10 @@ public class CardCaptureEndToEndTests
   private sealed class NoMail : ICardNotificationService
   {
     public Task<Result<Unit>> NotifyCardDeclined(CardDeclinedNotice n) => Task.FromResult(new Unit().ToResult());
+
+    public Task<Result<Unit>> NotifyCardTerminated(CardRefundNotice n) => Task.FromResult(new Unit().ToResult());
+
+    public Task<Result<Unit>> NotifyCardRefundSent(CardRefundNotice n) => Task.FromResult(new Unit().ToResult());
   }
 
   private static MainDbContext NewDb()
@@ -893,5 +897,148 @@ public class CardCaptureEndToEndTests
     // Assert
     stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
     current.FailureOrDefault().Should().BeOfType<Domain.Exceptions.RecoveryRetriesExhaustedException>("the current attempt still meets the budget rule");
+  }
+
+  // ---- WP7: refund to the card ----
+
+  private static CardRefundService Refunds(World w)
+  {
+    var client = new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance);
+    var clock = TimeProvider.System;
+    return new CardRefundService(
+      new CardRefundRepository(w.Db, clock, NullLogger<CardRefundRepository>.Instance),
+      new CardChargeRepository(w.Db, clock, NullLogger<CardChargeRepository>.Instance),
+      new AirwallexCardPaymentGateway(client, new Monitor<BrandOptions>(new BrandOptions { SiteUrl = "https://site.test" }), NullLogger<AirwallexCardPaymentGateway>.Instance),
+      new CardRepository(w.Db, clock, NullLogger<CardRepository>.Instance),
+      new BookingRepository(w.Db, NullLogger<BookingRepository>.Instance, new NoCdc()),
+      new NoMail(),
+      NullLogger<CardRefundService>.Instance
+    );
+  }
+
+  // a Captured charge and a Terminated booking, refund Due then Requested (KTMB confirmed)
+  private static async Task<(Guid Booking, CardRefund Refund)> Requested(World w, CardRefundService svc, decimal amount = 18m)
+  {
+    var id = await Buying(w);
+    await w.Settle.Capture((await w.Settle.BeginCompletion(id, null)).SuccessOrDefault()!.Capture!);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Terminated, id);
+    var dueRes = await svc.RecordDue(id, amount);
+    dueRes.IsSuccess().Should().BeTrue(dueRes.FailureOrDefault()?.ToString());
+    dueRes.SuccessOrDefault().Should().NotBeNull("the charge is Captured");
+    return (id, (await svc.StartRequest(id)).SuccessOrDefault()!);
+  }
+
+  [Fact]
+  public async Task A_refund_is_created_once_at_the_gateway_with_the_ssr_request_id_and_becomes_Accepted()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+
+    await svc.Send(r);
+    await svc.Send(r); // a replay (worker after a slow answer) reuses ssr_{id}: the gateway cannot refund twice
+
+    var after = (await svc.List(CardRefundStatus.Accepted, 500)).SuccessOrDefault()!.Single(x => x.BookingId == id);
+    after.AirwallexRefundId.Should().NotBeNullOrEmpty();
+    after.Amount.Should().Be(18m);
+    (await FakeLog()).Should().Contain(r.RequestId);
+  }
+
+  [Fact]
+  public async Task The_settled_webhook_settles_it_and_a_late_failed_event_changes_nothing()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    await svc.Send(r);
+
+    (await svc.OnEvent(r.RequestId, null, "SETTLED", "ARN-1")).Should().BeTrue();
+    (await svc.OnEvent(r.RequestId, null, "FAILED", null)).Should().BeFalse();
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.Status.Should().Be((byte)CardRefundStatus.Settled);
+    row.Arn.Should().Be("ARN-1");
+  }
+
+  [Fact]
+  public async Task Concurrent_conflicting_events_leave_exactly_one_final_status()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+
+    var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(async i =>
+    {
+      await using var db = NewDb();
+      var repo = new CardRefundRepository(db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+      var to = i % 2 == 0 ? CardRefundStatus.Settled : CardRefundStatus.Failed;
+      return (await repo.Apply(r.Id, to, null, null, "x")).SuccessOrDefault() != null;
+    }));
+
+    results.Count(x => x).Should().Be(1, "settled and failed are both final: the first one wins");
+    (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).Status.Should().BeOneOf((byte)CardRefundStatus.Settled, (byte)CardRefundStatus.Failed);
+  }
+
+  [Fact]
+  public async Task Nothing_is_due_unless_the_charge_is_Captured_and_one_booking_has_one_refund()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var notCaptured = await Buying(w); // Authorized only
+    (await svc.RecordDue(notCaptured, 10m)).SuccessOrDefault().Should().BeNull();
+
+    var (id, r) = await Requested(w, svc);
+    var again = (await svc.RecordDue(id, 5m)).SuccessOrDefault()!;
+    again.Id.Should().Be(r.Id, "unique per booking: the existing row is returned");
+    (await w.Db.CardRefunds.CountAsync(x => x.BookingId == id)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task A_refund_is_never_larger_than_what_was_captured()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (_, r) = await Requested(w, svc, amount: 999m);
+    r.Amount.Should().Be(26.4m);
+  }
+
+  [Fact]
+  public async Task The_worker_finishes_a_Requested_refund_a_crash_left_without_a_gateway_call()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"UpdatedAt\" = NOW() - interval '5 minutes' WHERE \"Id\" = {0}", r.Id);
+
+    (await svc.RetryOpen(DateTime.UtcNow.AddMinutes(-1))).Should().BeGreaterThanOrEqualTo(1);
+
+    (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).Status.Should().Be((byte)CardRefundStatus.Accepted);
+  }
+
+  [Fact]
+  public async Task An_unsettled_refund_blocks_the_account_erasure_until_it_is_accepted()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (_, r) = await Requested(w, svc);
+    var guard = new CardWipeGuard(w.Db, TimeProvider.System, NullLogger<CardWipeGuard>.Instance);
+
+    (await guard.EnsureSettled(w.User)).IsFailure().Should().BeTrue();
+    await svc.Send(r);
+    (await guard.EnsureSettled(w.User)).IsSuccess().Should().BeTrue();
   }
 }

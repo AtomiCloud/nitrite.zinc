@@ -30,8 +30,14 @@ public record CardTokenPreviewRes(string? Brand, string? Last4, int? ExpMonth, i
 // admin worklist row: ids and amounts only, never card or personal data
 public record CardChargeRes(Guid Id, Guid BookingId, string State, decimal Amount, decimal? CapturedAmount, string? DeclineCode, DateTime UpdatedAt);
 
+// admin worklist row: ids and amounts only, never card or personal data
+public record CardRefundRes(Guid Id, Guid BookingId, string Status, decimal Amount, string? FailureReason, int Attempts, DateTime UpdatedAt);
+
 public static class CardMapper
 {
+  public static CardRefundRes ToRes(this CardRefund r) =>
+    new(r.Id, r.BookingId, r.Status.ToString(), r.Amount, r.FailureReason, r.Attempts, r.UpdatedAt);
+
   public static CardChargeRes ToRes(this CardCharge c) =>
     new(c.Id, c.BookingId, c.State.ToString(), c.Amount, c.CapturedAmount, c.DeclineCode, c.UpdatedAt);
 

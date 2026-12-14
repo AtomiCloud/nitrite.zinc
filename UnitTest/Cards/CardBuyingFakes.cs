@@ -312,6 +312,18 @@ public sealed class FakePayGateway : ICardPaymentGateway
   public readonly List<CardAuthRequest> Auths = [];
   public readonly List<string> Voids = [];
   public readonly List<string> Captures = [];
+  public Func<CardRefund, RefundOutcome> RefundAnswer = r => new RefundOutcome { Kind = RefundKind.Created, RefundId = "rf_" + r.Id.ToString("N") };
+  public Func<string, RefundOutcome> GetRefundAnswer = id => new RefundOutcome { Kind = RefundKind.Created, RefundId = id, Status = CardRefundStatus.Settled };
+  public readonly List<string> Refunds = [];
+
+  public Task<RefundOutcome> Refund(CardRefund refund)
+  {
+    this.Refunds.Add(refund.RequestId);
+    return Task.FromResult(this.RefundAnswer(refund));
+  }
+
+  public Task<RefundOutcome> GetRefund(string gatewayRefundId) => Task.FromResult(this.GetRefundAnswer(gatewayRefundId));
+
   public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
 
   public Task<CaptureOutcome> Capture(CardCharge charge)
@@ -376,6 +388,22 @@ public sealed class FakeNotifications : ICardNotificationService
     this.Sent.Add(notice);
     return Task.FromResult(new Unit().ToResult());
   }
+
+  public readonly List<CardRefundNotice> Terminated = [];
+  public readonly List<CardRefundNotice> RefundSent = [];
+
+  public Task<Result<Unit>> NotifyCardTerminated(CardRefundNotice n)
+  {
+    this.Terminated.Add(n);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<Unit>> NotifyCardRefundSent(CardRefundNotice n)
+  {
+    this.RefundSent.Add(n);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
 }
 
 public sealed class PassThroughTx : ITransactionManager

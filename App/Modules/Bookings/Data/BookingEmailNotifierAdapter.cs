@@ -101,6 +101,9 @@ public class BookingEmailNotifierAdapter(
         bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
         bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
         terminationDate = ToSgtDate(request.Booking.Status.CompletedAt),
+        isCard = request.Card != null || request.RefundAmount != null,
+        cardLast4 = request.Card?.Last4 ?? "",
+        refundAmount = (request.RefundAmount ?? 0m).ToString("0.00"),
       }),
       BookingEmailNotificationType.Duplicate => emailRenderer.RenderEmail("booking-duplicate", new
       {
@@ -134,6 +137,24 @@ public class BookingEmailNotifierAdapter(
         direction = request.Booking.Record.Direction == TrainDirection.JToW ? "Johor Bahru → Singapore" : "Singapore → Johor Bahru",
         bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
         bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
+      }),
+      BookingEmailNotificationType.CardRefundSent => emailRenderer.RenderEmail("card-refund-sent", new
+      {
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
+        whatsappUrl = o.WhatsAppUrl,
+        telegramUrl = o.TelegramUrl,
+        supportEmail = o.SupportEmail,
+        userName = request.User.Record.Username.CapitalizeUsername(),
+        userEmail = request.User.Record.Email,
+        bookingId = request.Booking.Id,
+        direction = request.Booking.Record.Direction == TrainDirection.JToW ? "Johor Bahru → Singapore" : "Singapore → Johor Bahru",
+        bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
+        bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
+        cardLast4 = request.Card?.Last4 ?? "",
+        refundAmount = (request.RefundAmount ?? 0m).ToString("0.00"),
       }),
       BookingEmailNotificationType.CardDeclined => emailRenderer.RenderEmail("card-declined", new
       {
@@ -171,6 +192,7 @@ public class BookingEmailNotifierAdapter(
         BookingEmailNotificationType.Terminated => $"{o.Name} - Terminated",
         BookingEmailNotificationType.Duplicate => $"{o.Name} - Duplicate Booking Refunded",
         BookingEmailNotificationType.RequireManualIntervention => $"{o.Name} - Booking Under Review",
+        BookingEmailNotificationType.CardRefundSent => $"{o.Name} - Your refund is on its way",
         BookingEmailNotificationType.CardDeclined => $"Your card was declined: your {o.Name} booking is paused",
         _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
       };

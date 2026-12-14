@@ -33,7 +33,8 @@ public class BookingServicePrioritizeTests
     bool allowlisted = false,
     bool walletInsufficient = false,
     UserRecord? user = null,
-    Domain.Card.ICardSettlement? settlement = null
+    Domain.Card.ICardSettlement? settlement = null,
+    Domain.Card.ICardRefunds? refunds = null
   )
   {
     var repo = new FakeBookingRepository(booking);
@@ -54,7 +55,8 @@ public class BookingServicePrioritizeTests
       new FakePriorityAccessRepository(allowlisted),
       new FakeUserRepository(user),
       NullLogger<BookingService>.Instance,
-      settlement: settlement
+      settlement: settlement,
+      cardRefunds: refunds
     );
     return (service, repo, wallet, txn);
   }
@@ -180,6 +182,131 @@ public class BookingServicePrioritizeTests
     repo.PrioritizeCalls.Should().Be(1);
     repo.LastPrioritizeFee.Should().Be(Fee, "the charged fee is snapshotted for the refund path");
     result.SuccessOrDefault()!.Priority.Should().BeTrue();
+  }
+
+  // ---- CARD-V1 WP7: refund to the card after KTMB confirms ----
+
+  private sealed class FakeRefunds : Domain.Card.ICardRefunds
+  {
+    public readonly List<string> Calls = [];
+    public decimal? DueAmount;
+    public bool Captured = true;
+    public Domain.Card.CardRefund? Row;
+
+    private Domain.Card.CardRefund Make(Guid bookingId, decimal amount, Domain.Card.CardRefundStatus st) =>
+      new()
+      {
+        Id = Guid.NewGuid(), CardChargeId = Guid.NewGuid(), BookingId = bookingId, UserId = "user-1",
+        Amount = amount, Status = st, IntentId = "int_1",
+      };
+
+    public Task<Result<Domain.Card.CardRefund?>> RecordDue(Guid bookingId, decimal amount)
+    {
+      this.Calls.Add("due");
+      this.DueAmount = amount;
+      this.Row = this.Captured ? this.Make(bookingId, amount, Domain.Card.CardRefundStatus.Due) : null;
+      return Task.FromResult(this.Row.ToResult());
+    }
+
+    public Task<Result<Domain.Card.CardRefund?>> StartRequest(Guid bookingId)
+    {
+      this.Calls.Add("start");
+      this.Row = this.Row == null ? null : this.Row with { Status = Domain.Card.CardRefundStatus.Requested };
+      return Task.FromResult(this.Row.ToResult());
+    }
+
+    public Task Send(Domain.Card.CardRefund refund)
+    {
+      this.Calls.Add("send");
+      return Task.CompletedTask;
+    }
+
+    public Task<bool> OnEvent(string requestId, string? gatewayRefundId, string status, string? arn) => Task.FromResult(false);
+
+    public Task<int> RetryOpen(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+
+    public Task<Result<bool>> AdminRetry(Guid id) => Task.FromResult(true.ToResult());
+
+    public Task<Result<IReadOnlyList<Domain.Card.CardRefund>>> List(Domain.Card.CardRefundStatus status, int limit) =>
+      throw new NotImplementedException();
+
+    public Task NotifyTerminated(Booking booking, Domain.Card.CardRefund refund)
+    {
+      this.Calls.Add("notify");
+      return Task.CompletedTask;
+    }
+  }
+
+  [Fact]
+  public async Task Terminating_a_card_booking_records_total_minus_fee_due_and_moves_no_wallet_money()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var fr = new FakeRefunds();
+    var (service, repo, wallet, txn) = Make(b, refunds: fr);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    fr.Calls.Should().Equal("due", "notify");
+    fr.DueAmount.Should().Be(b.Transaction.Record.Amount - b.Transaction.Record.Amount / 2m, "the test fee engine takes half");
+    wallet.DepositCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.StatusWrites.Should().NotBeEmpty();
+  }
+
+  [Fact]
+  public async Task Terminating_a_card_booking_whose_payment_is_not_captured_is_refused_and_changes_nothing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var fr = new FakeRefunds { Captured = false };
+    var (service, repo, wallet, txn) = Make(b, refunds: fr);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
+    repo.StatusWrites.Should().BeEmpty("the rollback keeps the booking Completed");
+    wallet.DepositCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_wallet_termination_never_touches_the_card_refunds()
+  {
+    var b = BookingWith(BookStatus.Completed);
+    var fr = new FakeRefunds();
+    var (service, _, wallet, _) = Make(b, refunds: fr);
+
+    (await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1))).IsSuccess().Should().BeTrue();
+
+    fr.Calls.Should().BeEmpty();
+    wallet.DepositCalls.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task KTMB_confirming_a_card_booking_requests_the_refund_in_the_transaction_and_sends_it_after()
+  {
+    var b = AsCard(BookingWith(BookStatus.Terminated));
+    var fr = new FakeRefunds();
+    await fr.RecordDue(b.Principal.Id, 18m);
+    fr.Calls.Clear();
+    var (service, _, _, _) = Make(b, refunds: fr);
+
+    var r = await service.RecordKtmbRefund(b.Principal.Id, new BookingKtmbRefund { Amount = 20m, Currency = "SGD" });
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    fr.Calls.Should().Equal("start", "send");
+  }
+
+  [Fact]
+  public async Task KTMB_confirming_a_wallet_booking_sends_no_card_refund()
+  {
+    var b = BookingWith(BookStatus.Terminated);
+    var fr = new FakeRefunds();
+    var (service, _, _, _) = Make(b, refunds: fr);
+
+    (await service.RecordKtmbRefund(b.Principal.Id, new BookingKtmbRefund { Amount = 20m, Currency = "SGD" })).IsSuccess().Should().BeTrue();
+
+    fr.Calls.Should().BeEmpty();
   }
 
   // ---- CARD-V1 WP6: capture on complete, void on every exit without a ticket ----
