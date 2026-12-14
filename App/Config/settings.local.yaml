@@ -5,6 +5,8 @@ App:
   Landscape: local
   GenerateConfig: false
   EnablePaymentWorkers: false
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Brand:
   SiteUrl: http://localhost:3000
 Database:
@@ -46,6 +48,7 @@ HttpClient:
     Timeout: 30
 Payment:
   Airwallex:
+    Enabled: true # local fake server only; every other profile starts provider-absent
     BaseAddress: http://127.0.0.1:9988
     ClientId: local-only
     ApiKey: local-only

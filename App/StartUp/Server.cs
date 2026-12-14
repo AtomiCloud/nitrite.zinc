@@ -1,9 +1,11 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using App.Modules;
 using App.Modules.Common;
 using App.StartUp.BlockStorage;
 using App.StartUp.Database;
 using App.StartUp.Email;
+using App.StartUp.Lifecycle;
 using App.StartUp.Migrator;
 using App.StartUp.Options;
 using App.StartUp.Options.Auth;
@@ -16,6 +18,8 @@ using App.Utility;
 using CSharp_Result;
 using FluentValidation;
 using Microsoft.Extensions.Options;
+using Npgsql;
+using StackExchange.Redis.Extensions.Core.Abstractions;
 using OpenTelemetry.Resources;
 using Utils = App.Utility.Utils;
 
@@ -36,22 +40,22 @@ public class Server(
   IOptionsMonitor<BrandOptions> brand
 )
 {
+  // observability.md §2: the app sets NONE of the where-from keys and does not
+  // set service.name. Alloy stamps landscape/platform/service/module and the
+  // service.* keys from the pod labels; the pod identity (k8s.pod.uid, ...)
+  // arrives through the standard OTEL_RESOURCE_ATTRIBUTES env, which the
+  // default resource detectors already read.
   private void ConfigureResourceBuilder(ResourceBuilder r)
   {
     var a = app.CurrentValue;
-    r.AddService(serviceName: $"{a.Platform}.{a.Service}.{a.Module}")
+    r.AddEnvironmentVariableDetector()
       .AddAttributes(
         [
-          new("atomicloud.landscape", a.Landscape),
-          new("atomicloud.platform", a.Platform),
-          new("atomicloud.service", a.Service),
-          new("atomicloud.module", a.Module),
           new("atomicloud.version", a.Version),
           new("atomicloud.template", "dotnet"),
           new("atomicloud.execution_mode", a.Mode),
         ]
       );
-    ;
   }
 
   public void Start(string landscape, string[] args)
@@ -82,6 +86,11 @@ public class Server(
 
     services.AddStartupOptions();
     services.AddHttpContextAccessor();
+
+    // The app owns SIGTERM (ZINC-04): no ConsoleLifetime, bounded host shutdown
+    services.AddSingleton<DrainState>();
+    services.AddSingleton<IHostLifetime, NoopHostLifetime>();
+    services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(10));
 
     // Allow for ContentInspector to be available.
     services
@@ -232,6 +241,7 @@ public class Server(
 
     if (app.CurrentValue.EnableSwagger)
       webapp.UseSwaggerService();
+    webapp.UseDrain();
     webapp.UseCors(app.CurrentValue.DefaultCors);
     webapp.Use(
       (c, n) =>
@@ -244,6 +254,52 @@ public class Server(
     if (auth.CurrentValue.Enabled)
       webapp.UseAuthService();
     webapp.MapControllers();
-    webapp.Run();
+    webapp.MapHealth();
+
+    Environment.ExitCode = this.RunUntilSigterm(webapp).GetAwaiter().GetResult();
+  }
+
+  // Own SIGTERM/SIGINT: not-ready + Connection: close for 5 s -> stop (5 s) ->
+  // close DB pool -> close cache -> exit 0 (diene-corpus cache-and-drain.md §2)
+  private async Task<int> RunUntilSigterm(WebApplication webapp)
+  {
+    var term = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var sigterm = PosixSignalRegistration.Create(
+      PosixSignal.SIGTERM,
+      ctx =>
+      {
+        ctx.Cancel = true;
+        term.TrySetResult();
+      }
+    );
+    using var sigint = PosixSignalRegistration.Create(
+      PosixSignal.SIGINT,
+      ctx =>
+      {
+        ctx.Cancel = true;
+        term.TrySetResult();
+      }
+    );
+
+    await webapp.StartAsync();
+    await term.Task;
+    webapp.Logger.LogInformation("SIGTERM received: draining");
+
+    var sequence = new ShutdownSequence(
+      webapp.Services.GetRequiredService<DrainState>(),
+      DrainTimings.Default,
+      webapp.StopAsync,
+      () =>
+      {
+        NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate
+        return Task.CompletedTask;
+      },
+      async () =>
+      {
+        // disposing the host closes the Redis connection pool
+        await webapp.DisposeAsync();
+      }
+    );
+    return await sequence.RunAsync();
   }
 }

@@ -32,6 +32,7 @@ public class UnitTest1(ITestOutputHelper output)
     {
       Airwallex = new AirwallexOption
       {
+        Enabled = true,
         WebhookKey = "",
         ApiKey = "",
         BaseAddress = "",

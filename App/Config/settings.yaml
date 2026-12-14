@@ -61,10 +61,8 @@ Swagger:
   OpenApiContact:
     Name: kirinnee
     Email: kirinnee97@gmail.com
+# ErrorPortal:Url (public https origin) has NO base default: every landscape overlay sets it
 ErrorPortal:
-  Enabled: true
-  Scheme: http
-  Host: localhost:3000
   EnableExceptionResponse: true
 # Security
 Cors:
@@ -202,6 +200,7 @@ HttpClient:
 
 Payment:
   Airwallex:
+    Enabled: false # provider-absent by default; attach an approved TEST binding per profile
     BaseAddress: https://api.airwallex.com
   Card:
     Enabled: false # card setup + card checkout; turn on with the card flow (CARD-V1)

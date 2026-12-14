@@ -1,3 +1,5 @@
+using App.StartUp.Options;
+using Microsoft.Extensions.Options;
 using App.Modules.Bookings;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Bookings.Data;
@@ -207,8 +209,12 @@ public static class DomainServices
 
     s.AddScoped<IEncryptor, Encryptor>().AutoTrace<IEncryptor>();
 
-    // airwallex
-    s.AddScoped<IGatewayAuthenticator, AirwallexAuthenticator>()
+    // airwallex: provider-absent unless Payment:Airwallex:Enabled (ZINC-03)
+    s.AddScoped<IGatewayAuthenticator>(sp =>
+        sp.GetRequiredService<IOptions<PaymentOption>>().Value.Airwallex.Enabled
+          ? ActivatorUtilities.CreateInstance<AirwallexAuthenticator>(sp)
+          : new DisabledGatewayAuthenticator()
+      )
       .AutoTrace<IGatewayAuthenticator>();
 
     s.AddScoped<IPaymentGateway, AirwallexGateway>().AutoTrace<IPaymentGateway>();
