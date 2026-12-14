@@ -24,9 +24,16 @@ public sealed class NoopHostLifetime : IHostLifetime
   public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
-public sealed record DrainTimings(TimeSpan ServeWindow, TimeSpan InFlightTimeout)
+// Pod budget: 3 s preStop + 18 s grace. 5 s serving + 5 s in-flight leaves 8 s
+// for the connection closes; they share ONE deadline (CloseBudget).
+public sealed record DrainTimings(
+  TimeSpan ServeWindow,
+  TimeSpan InFlightTimeout,
+  TimeSpan CloseBudget
+)
 {
-  public static DrainTimings Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+  public static DrainTimings Default { get; } =
+    new(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(4));
 }
 
 public sealed class ShutdownSequence(
@@ -40,25 +47,50 @@ public sealed class ShutdownSequence(
 {
   private readonly Func<TimeSpan, Task> wait = delay ?? (t => Task.Delay(t));
 
-  // returns the process exit code (0 on a clean drain)
+  // returns the process exit code: 0 on a clean drain, 1 if a step failed or
+  // timed out. A failing stop never skips the connection closes, and the DB and
+  // cache closes run under one shared deadline.
   public async Task<int> RunAsync()
   {
+    var failed = false;
+
     // 1. not-ready; keep serving with Connection: close so clients leave
     state.BeginDrain();
     await this.wait(timings.ServeWindow);
 
     // 2. stop accepting, wait (bounded) for in-flight requests
-    using var cts = new CancellationTokenSource(timings.InFlightTimeout);
     try
     {
+      using var cts = new CancellationTokenSource(timings.InFlightTimeout);
       await stopServer(cts.Token);
     }
     catch (OperationCanceledException) { }
+    catch (Exception)
+    {
+      failed = true;
+    }
+    finally
+    {
+      // 3. close the DB pool (sends Postgres Terminate), then the cache client
+      using var deadline = new CancellationTokenSource(timings.CloseBudget);
+      failed |= !await Close(closeDatabase, deadline.Token);
+      failed |= !await Close(closeCache, deadline.Token);
+    }
 
-    // 3. close DB pool (sends Postgres Terminate), then cache client
-    await closeDatabase();
-    await closeCache();
-    return 0;
+    return failed ? 1 : 0;
+  }
+
+  private static async Task<bool> Close(Func<Task> close, CancellationToken deadline)
+  {
+    try
+    {
+      await close().WaitAsync(deadline);
+      return true;
+    }
+    catch (Exception)
+    {
+      return false;
+    }
   }
 }
 

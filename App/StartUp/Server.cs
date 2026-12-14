@@ -139,6 +139,9 @@ public class Server(
 
     // Cache Configurations
     services.AddCache(cache.CurrentValue).AddMemoryCache();
+    // bounded fail-open breaker for accelerator reads (MAIN cache only; the STREAM
+    // cache is durable signalling and stays on its own dependency)
+    services.AddSingleton<CacheBreaker>();
 
     // Block Storage Configuration
     services
@@ -336,7 +339,8 @@ public class Server(
       },
       async () =>
       {
-        // disposing the host closes the Redis connection pool
+        // close the cache multiplexers explicitly, then the host
+        webapp.Services.GetService<IRedisConnectionPoolManager>()?.Dispose();
         await webapp.DisposeAsync();
       }
     );

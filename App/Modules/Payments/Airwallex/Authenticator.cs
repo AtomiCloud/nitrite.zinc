@@ -1,6 +1,7 @@
 using App.Modules.System;
 using App.StartUp.Options;
 using App.StartUp.Registry;
+using App.StartUp.Services;
 using App.Utility;
 using CSharp_Result;
 using Microsoft.Extensions.Caching.Memory;
@@ -20,10 +21,14 @@ public class AirwallexAuthenticator(
   IEncryptor encryptor,
   IMemoryCache localCache,
   ILogger<AirwallexAuthenticator> logger,
-  IOptions<PaymentOption> o
+  IOptions<PaymentOption> o,
+  CacheBreaker breaker
 ) : IGatewayAuthenticator
 {
   private const string AirWallexKey = "airwallex_auth_token";
+
+  // one provider login at a time per pod, however many callers miss together
+  private static readonly SemaphoreSlim SingleFlight = new(1, 1);
   private IRedisDatabase Redis => factory.GetRedisClient(Caches.Main).Db0;
   private HttpClient HttpClient => httpClientsFactory.CreateClient(HttpClients.Airwallex);
 
@@ -81,7 +86,11 @@ public class AirwallexAuthenticator(
     localCache.TryGetValue(AirWallexKey, out AuthenticatorToken? token);
     if (token is null || token.Expiry <= DateTime.Now)
     {
-      token = await this.Redis.GetAsync<AuthenticatorToken>(AirWallexKey);
+      // bounded, fail-open read: a slow or dead cache is a miss (-> refresh)
+      token = await breaker.Run(
+        () => this.Redis.GetAsync<AuthenticatorToken>(AirWallexKey),
+        (AuthenticatorToken?)null
+      );
       if (token is null || token.Expiry <= DateTime.Now)
         return ((string, DateTime)?)null;
       localCache.Set(AirWallexKey, token);
@@ -97,18 +106,32 @@ public class AirwallexAuthenticator(
 
     var model = new AuthenticatorToken(tokenCipher, expiry);
     localCache.Set(AirWallexKey, model);
-    await this.Redis.AddAsync(AirWallexKey, model);
+    // best effort: failing to write the accelerator never fails the login
+    await breaker.Run(async () => await this.Redis.AddAsync(AirWallexKey, model), false);
     return new Unit();
   }
 
-  public Task<Result<string>> GetToken()
+  public async Task<Result<string>> GetToken()
   {
-    return this.recall()
-      .ThenAwait(x =>
-        x == null
-          ? this.getToken().DoAwait(DoType.MapErrors, r => this.remember(r.Item1, r.Item2))
-          : Task.FromResult(new Result<(string, DateTime)>((x!.Value.Item1, x.Value.Item2)))
-      )
-      .Then(x => x.Item1, Errors.MapNone);
+    var hit = await this.recall();
+    if (hit.IsSuccess() && hit.SuccessOrDefault() is { } cached)
+      return cached.Item1;
+
+    // single flight: concurrent misses wait for one refresh, then re-read it
+    await SingleFlight.WaitAsync();
+    try
+    {
+      return await this.recall()
+        .ThenAwait(x =>
+          x == null
+            ? this.getToken().DoAwait(DoType.MapErrors, r => this.remember(r.Item1, r.Item2))
+            : Task.FromResult(new Result<(string, DateTime)>((x!.Value.Item1, x.Value.Item2)))
+        )
+        .Then(x => x.Item1, Errors.MapNone);
+    }
+    finally
+    {
+      SingleFlight.Release();
+    }
   }
 }

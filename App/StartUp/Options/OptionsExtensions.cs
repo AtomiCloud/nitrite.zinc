@@ -150,7 +150,12 @@ public static class OptionsExtensions
     services.RegisterOption<EncryptionOption>(EncryptionOption.Key);
 
     // Payment Configuration
-    services.RegisterOption<PaymentOption>(PaymentOption.Key);
+    services
+      .RegisterOption<PaymentOption>(PaymentOption.Key)
+      .Validate<IOptions<Dictionary<string, HttpClientOption>>>(
+        (p, http) => AirwallexEndpointPolicy.Violation(p, http.Value) is null,
+        "Payment:Airwallex endpoint must match HttpClient:Airwallex and be sandbox/local (see AirwallexEndpointPolicy)"
+      );
 
     // Register Terminator Options
     services.RegisterOption<TerminatorOption>(TerminatorOption.Key);
@@ -161,6 +166,9 @@ public static class OptionsExtensions
 
     // Register Withdrawal Options
     services.RegisterOption<WithdrawalOption>(WithdrawalOption.Key);
+
+    // Notification effects are default-deny (ZINC-N03)
+    services.RegisterOption<NotificationOption>(NotificationOption.Key);
 
     // Register SMTP Options
     services

@@ -68,7 +68,7 @@ public class PaymentController(
   // Idempotent (upsert by financial transaction id); sources the gateway has
   // not posted fees for yet come back in missing — sync again later. Bounded
   // per call (hasMore = call again to continue).
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("gateway-fees/sync")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("gateway-fees/sync")]
   public async Task<ActionResult<GatewayFeeSyncRes>> SyncGatewayFees(
     [FromQuery] GatewayFeeSyncQueryReq query,
     [FromServices] GatewayFeeSyncQueryReqValidator syncValidator,

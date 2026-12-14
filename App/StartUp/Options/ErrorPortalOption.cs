@@ -15,22 +15,26 @@ public class ErrorPortalOption
   [Required]
   public bool EnableExceptionResponse { get; set; } = false;
 
-  // https only; plain http is accepted only in the local landscape. No path,
-  // query or fragment (clients classify by the seven /docs/... path segments).
-  public static bool IsValidOrigin(string? url, string landscape)
+  // landscapes that run as local workloads: plain http is allowed only here
+  public static readonly string[] LocalLandscapes = ["local", "lapras"];
+
+  // https only (http in a local landscape); an origin and nothing else: the
+  // original text must already BE the canonical origin (+ optional one "/"), so
+  // no normalised path, dot-segment, query, fragment or userinfo can slip through
+  public static bool IsValidOrigin(string? url, string landscape) =>
+    Canonical(url, landscape) is not null;
+
+  // the one canonical origin used to build every Problem address
+  public static string? Canonical(string? url, string landscape)
   {
     if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var u))
-      return false;
-    var schemeOk =
-      u.Scheme == Uri.UriSchemeHttps
-      || (u.Scheme == Uri.UriSchemeHttp && landscape.Equals("local", StringComparison.OrdinalIgnoreCase));
-    return schemeOk
-      && u.AbsolutePath == "/"
-      && string.IsNullOrEmpty(u.Query)
-      && string.IsNullOrEmpty(u.Fragment)
-      && string.IsNullOrEmpty(u.UserInfo)
-      && !url.EndsWith("/#", StringComparison.Ordinal)
-      && !url.Contains('?')
-      && !url.Contains('#');
+      return null;
+    var local = LocalLandscapes.Contains(landscape, StringComparer.OrdinalIgnoreCase);
+    var schemeOk = u.Scheme == Uri.UriSchemeHttps || (u.Scheme == Uri.UriSchemeHttp && local);
+    var origin = u.GetLeftPart(UriPartial.Authority);
+    var exact =
+      string.Equals(url.TrimEnd('/'), origin, StringComparison.OrdinalIgnoreCase)
+      && url.Length - url.TrimEnd('/').Length <= 1;
+    return schemeOk && exact && u.UserInfo.Length == 0 ? origin : null;
   }
 }

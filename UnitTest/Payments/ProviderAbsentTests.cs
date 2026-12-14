@@ -105,3 +105,35 @@ public class ProviderAbsentTests
       .BeEmpty();
   }
 }
+
+public class AirwallexEndpointPolicyTests
+{
+  private static Dictionary<string, HttpClientOption> Clients(string address) =>
+    new() { ["Airwallex"] = new HttpClientOption { BaseAddress = address } };
+
+  private static PaymentOption Payment(string address, bool enabled = true, bool live = false) =>
+    new() { Airwallex = { Enabled = enabled, AllowLive = live, BaseAddress = address } };
+
+  public static TheoryData<string, string, bool, bool, bool> Cases =>
+    new()
+    {
+      // payment address, client address, enabled, allowLive, ok
+      { "https://api-demo.airwallex.com", "https://api-demo.airwallex.com", true, false, true },
+      { "http://127.0.0.1:9988", "http://127.0.0.1:9988", true, false, true },
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, false, false },
+      { "https://api.airwallex.com", "https://api.airwallex.com", true, true, true },
+      // the option says sandbox but the client the adapters call is live
+      { "https://api-demo.airwallex.com", "https://api.airwallex.com", true, false, false },
+      // provider absent: nothing is called, so nothing to police
+      { "https://api.airwallex.com", "https://api.airwallex.com", false, false, true },
+    };
+
+  [Theory]
+  [MemberData(nameof(Cases))]
+  public void Effective_endpoint_is_policed(string pay, string client, bool enabled, bool live, bool ok)
+  {
+    (AirwallexEndpointPolicy.Violation(Payment(pay, enabled, live), Clients(client)) is null)
+      .Should()
+      .Be(ok);
+  }
+}

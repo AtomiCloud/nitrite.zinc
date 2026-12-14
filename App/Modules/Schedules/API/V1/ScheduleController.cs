@@ -57,7 +57,7 @@ public class ScheduleController(
     return this.ReturnResult(result);
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPut("{Date}")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPut("{Date}")]
   public async Task<ActionResult<SchedulePrincipalRes>> Update(
     [FromRoute] ScheduleDateReq dateReq,
     [FromBody] ScheduleRecordReq record
@@ -73,7 +73,7 @@ public class ScheduleController(
     return this.ReturnResult(result);
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPut("bulk")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPut("bulk")]
   public async Task<ActionResult> BulkUpdate([FromBody] ScheduleBulkUpdateReq schedules)
   {
     var result = await schedulePrincipalReqValidator

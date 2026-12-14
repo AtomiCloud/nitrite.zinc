@@ -63,6 +63,9 @@
     },
     "Smtp": {
       "$ref": "#/definitions/Smtp"
+    },
+    "Notification": {
+      "$ref": "#/definitions/Notification"
     }
   },
   "definitions": {
@@ -1372,6 +1375,9 @@
             "WebhookKey": {
               "type": "string",
               "minLength": 16
+            },
+            "AllowLive": {
+              "type": "boolean"
             }
           }
         }
@@ -1514,6 +1520,32 @@
               "type": "integer",
               "format": "int32"
             }
+          }
+        }
+      }
+    },
+    "Notification": {
+      "title": "NotificationOption",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "Enabled": {
+          "type": "boolean"
+        },
+        "AllowAnyRecipient": {
+          "type": "boolean"
+        },
+        "AllowedRecipients": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "AllowedRecipientDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       }
