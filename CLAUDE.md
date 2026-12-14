@@ -75,7 +75,7 @@ task exec -- [command]
 
 ## Architecture Overview
 
-This is a .NET 8 microservice API for "SnatcherSeal" - a booking and payment platform. The application follows a strict three-layer architecture with pure domain models and functional error handling.
+This is a .NET 8 microservice API for the "Nitrite" platform (customer brand "SnatcherSeal") - a booking and payment platform. The application follows a strict three-layer architecture with pure domain models and functional error handling.
 
 ### Layered Architecture
 

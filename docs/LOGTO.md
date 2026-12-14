@@ -14,7 +14,7 @@ database. Zinc continues to store its own user records, wallets and pricing role
 | Discovery                                  | `/oidc/.well-known/openid-configuration` |
 | Signing keys                               | `/oidc/jwks` (discovered automatically)  |
 | Token endpoint                             | `http://localhost:3001/oidc/token`       |
-| Zinc API resource indicator / JWT audience | `https://api.snatcherseal.local`         |
+| Zinc API resource indicator / JWT audience | `https://api.nitrite.local`         |
 | Local zinc URL                             | `http://127.0.0.1:9002`                  |
 | Site URL                                   | `http://localhost:3000`                  |
 
@@ -114,28 +114,28 @@ this compose stack's volumes and ignored local credentials.
 ## Service environment variables
 
 Zinc supports the existing `Atomi_` configuration prefix and the preferred
-`SNATCHERSEAL_` prefix; the latter wins when both are supplied. Double underscores
+`NITRITE_` prefix; the latter wins when both are supplied. Double underscores
 select nested settings. Charts copy `App/Config` into their API/migration configmaps.
 
 | Zinc variable                                       | Purpose                                      |
 | --------------------------------------------------- | -------------------------------------------- |
-| `SNATCHERSEAL_AUTH__SETTINGS__ISSUER`               | Full public `/oidc` issuer                   |
-| `SNATCHERSEAL_AUTH__SETTINGS__AUDIENCE`             | Zinc resource indicator                      |
-| `SNATCHERSEAL_AUTH__SETTINGS__USERAUDIENCE`         | Site app ID; required when syncing ID tokens |
-| `SNATCHERSEAL_AUTH__SETTINGS__REQUIREHTTPSMETADATA` | Default true; false for local HTTP           |
-| `SNATCHERSEAL_APP__ENABLEPAYMENTWORKERS`            | False in isolated local tests                |
+| `NITRITE_AUTH__SETTINGS__ISSUER`               | Full public `/oidc` issuer                   |
+| `NITRITE_AUTH__SETTINGS__AUDIENCE`             | Zinc resource indicator                      |
+| `NITRITE_AUTH__SETTINGS__USERAUDIENCE`         | Site app ID; required when syncing ID tokens |
+| `NITRITE_AUTH__SETTINGS__REQUIREHTTPSMETADATA` | Default true; false for local HTTP           |
+| `NITRITE_APP__ENABLEPAYMENTWORKERS`            | False in isolated local tests                |
 
 Both tin and helium accept the same auth environment variable names, overriding
 their `auth.logto` file configuration:
 
 | Robot variable                       | Purpose                                            |
 | ------------------------------------ | -------------------------------------------------- |
-| `SNATCHERSEAL_AUTH__TOKEN_ENDPOINT`  | Full `/oidc/token` URL                             |
-| `SNATCHERSEAL_AUTH__CLIENT_ID`       | This service's own M2M app ID                      |
-| `SNATCHERSEAL_AUTH__CLIENT_SECRET`   | This service's own M2M app secret                  |
-| `SNATCHERSEAL_AUTH__RESOURCE`        | Zinc resource indicator                            |
-| `SNATCHERSEAL_AUTH__SCOPES`          | Space-separated permissions; `tin` for both robots |
-| `SNATCHERSEAL_AUTH__TIMEOUT_SECONDS` | Token request timeout                              |
+| `NITRITE_AUTH__TOKEN_ENDPOINT`  | Full `/oidc/token` URL                             |
+| `NITRITE_AUTH__CLIENT_ID`       | This service's own M2M app ID                      |
+| `NITRITE_AUTH__CLIENT_SECRET`   | This service's own M2M app secret                  |
+| `NITRITE_AUTH__RESOURCE`        | Zinc resource indicator                            |
+| `NITRITE_AUTH__SCOPES`          | Space-separated permissions; `tin` for both robots |
+| `NITRITE_AUTH__TIMEOUT_SECONDS` | Token request timeout                              |
 
 Map the seed's `LOGTO_TIN_CLIENT_ID`/`LOGTO_TIN_CLIENT_SECRET` to tin's client
 variables, and the corresponding `LOGTO_HELIUM_*` values to helium's. Keep these
@@ -145,7 +145,7 @@ and obtain replacements using client credentials. These tokens have no refresh t
 
 ## Next.js site integration contract
 
-The seeded `snatcherseal-site` client is a **Traditional** application. Its
+The seeded `nitrite-site` client is a **Traditional** application. Its
 `LOGTO_WEB_APP_ID` and `LOGTO_WEB_APP_SECRET` values are in the ignored seed env.
 Configure the site server with endpoint `http://localhost:3001`, base URL
 `http://localhost:3000`, those app credentials and a separate persistent cookie
@@ -154,7 +154,7 @@ encryption secret. Never expose the app/cookie secret through `NEXT_PUBLIC_*`.
 Seeded redirect URIs are `http://localhost:3000/callback` and
 `http://localhost:3000/auth/callback/logto`; the post-logout URI is
 `http://localhost:3000`. Register the exact callback path the chosen SDK actually
-uses. For `@logto/next`, set `resources: ['https://api.snatcherseal.local']`, request
+uses. For `@logto/next`, set `resources: ['https://api.nitrite.local']`, request
 `email` in addition to the SDK's standard user scopes, and obtain the resource's
 access token for zinc. See the [official Next.js integration](https://docs.logto.io/quick-starts/next-app-router).
 

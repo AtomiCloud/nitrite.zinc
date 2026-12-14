@@ -25,7 +25,7 @@ api:
     enabled: true
     className: traefik
     hosts:
-      - host: api.zinc.snatcherseal.lapras.lvh.me
+      - host: api.zinc.nitrite.lapras.lvh.me
         paths:
           - path: /
             pathType: ImplementationSpecific

@@ -12,23 +12,23 @@ if (!env.ZINC_ENCRYPTION_SECRET) {
 }
 const appEnv: Record<string, string> = {
   LANDSCAPE: 'local',
-  SNATCHERSEAL_ENCRYPTION__SECRET: env.ZINC_ENCRYPTION_SECRET,
-  SNATCHERSEAL_DATABASE__MAIN__PASSWORD: env.ZINC_DB_PASSWORD,
-  SNATCHERSEAL_CACHE__MAIN__PASSWORD: env.ZINC_CACHE_PASSWORD,
-  SNATCHERSEAL_CACHE__STREAM__PASSWORD: env.ZINC_CACHE_PASSWORD,
-  SNATCHERSEAL_BLOCKSTORAGE__MAIN__ACCESSKEY: env.ZINC_STORAGE_USER,
-  SNATCHERSEAL_BLOCKSTORAGE__MAIN__SECRETKEY: env.ZINC_STORAGE_PASSWORD,
-  SNATCHERSEAL_AUTH__SETTINGS__ISSUER: `${endpoint}/oidc`,
-  SNATCHERSEAL_AUTH__SETTINGS__AUDIENCE: apiResource,
-  SNATCHERSEAL_AUTH__SETTINGS__USERAUDIENCE: env.LOGTO_WEB_APP_ID,
-  SNATCHERSEAL_KESTREL__ENDPOINTS__HTTP__URL: 'http://127.0.0.1:9002',
+  NITRITE_ENCRYPTION__SECRET: env.ZINC_ENCRYPTION_SECRET,
+  NITRITE_DATABASE__MAIN__PASSWORD: env.ZINC_DB_PASSWORD,
+  NITRITE_CACHE__MAIN__PASSWORD: env.ZINC_CACHE_PASSWORD,
+  NITRITE_CACHE__STREAM__PASSWORD: env.ZINC_CACHE_PASSWORD,
+  NITRITE_BLOCKSTORAGE__MAIN__ACCESSKEY: env.ZINC_STORAGE_USER,
+  NITRITE_BLOCKSTORAGE__MAIN__SECRETKEY: env.ZINC_STORAGE_PASSWORD,
+  NITRITE_AUTH__SETTINGS__ISSUER: `${endpoint}/oidc`,
+  NITRITE_AUTH__SETTINGS__AUDIENCE: apiResource,
+  NITRITE_AUTH__SETTINGS__USERAUDIENCE: env.LOGTO_WEB_APP_ID,
+  NITRITE_KESTREL__ENDPOINTS__HTTP__URL: 'http://127.0.0.1:9002',
 };
 const child = Bun.spawn(['dotnet', 'run', '--no-launch-profile', '--project', 'App'], {
   cwd: resolve(import.meta.dir, '../..'),
   // A developer may have production service variables exported in their shell.
   // Local settings must not inherit either supported app configuration prefix.
   env: {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(atomi_|snatcherseal_)/i.test(key))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(atomi_|nitrite_)/i.test(key))),
     ...appEnv,
   },
   stdin: 'inherit',

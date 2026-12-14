@@ -38,7 +38,7 @@ export const cfg = () => {
   return {
     env,
     endpoint: `http://localhost:${port}`,
-    apiResource: env.LOGTO_API_RESOURCE ?? 'https://api.snatcherseal.local',
+    apiResource: env.LOGTO_API_RESOURCE ?? 'https://api.nitrite.local',
     mgmtResource: 'https://default.logto.app/api',
   };
 };

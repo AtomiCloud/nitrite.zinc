@@ -45,7 +45,7 @@ A Chart to deploy .NET Microservice
 | serviceAccount.name | string | `""` |  |
 | serviceTree.landscape | string | `"lapras"` |  |
 | serviceTree.module | string | `"api"` |  |
-| serviceTree.platform | string | `"snatcherseal"` |  |
+| serviceTree.platform | string | `"nitrite"` |  |
 | serviceTree.service | string | `"dotnet"` |  |
 | tolerations | list | `[]` |  |
 | topologySpreadConstraints | object | `{}` |  |

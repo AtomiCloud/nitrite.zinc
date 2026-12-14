@@ -8,22 +8,22 @@ Kestrel:
 # Brand: the ONE place for every user-facing brand detail (emails, invoices,
 # transaction text, payout references). Change these to rename the product or
 # to fill in the real domain later: nothing else in the codebase hard-codes them.
-# TODO(snatcherseal): no domain exists yet. Every `snatcherseal.example` value
+# TODO(nitrite): no domain exists yet. Every `snatcherseal.example` value
 # below is a placeholder; replace Domain, SiteUrl, SupportEmail, SenderEmail,
 # LogoUrl, TelegramUrl and WhatsAppUrl (and the LegalEntity details) once known.
 Brand:
   Name: SnatcherSeal
   Tagline: Never miss a KTMB train ticket
-  Domain: snatcherseal.example # TODO(snatcherseal): real domain
-  SiteUrl: https://snatcherseal.example # TODO(snatcherseal): real site URL
-  SupportEmail: 'support@snatcherseal.example' # TODO(snatcherseal)
-  SenderEmail: 'noreply@snatcherseal.example' # TODO(snatcherseal): must be a verified sender
+  Domain: snatcherseal.example # TODO(nitrite): real domain
+  SiteUrl: https://snatcherseal.example # TODO(nitrite): real site URL
+  SupportEmail: 'support@snatcherseal.example' # TODO(nitrite)
+  SenderEmail: 'noreply@snatcherseal.example' # TODO(nitrite): must be a verified sender
   SenderName: SnatcherSeal Notifications
-  LogoUrl: https://snatcherseal.example/logo.png # TODO(snatcherseal): host a real logo; placeholder is docs/branding/logo-placeholder.svg
-  TelegramUrl: 'https://t.me/snatcherseal' # TODO(snatcherseal)
-  WhatsAppUrl: 'https://wa.me/0000000000' # TODO(snatcherseal): real WhatsApp number
+  LogoUrl: https://snatcherseal.example/logo.png # TODO(nitrite): host a real logo; placeholder is docs/branding/logo-placeholder.svg
+  TelegramUrl: 'https://t.me/snatcherseal' # TODO(nitrite)
+  WhatsAppUrl: 'https://wa.me/0000000000' # TODO(nitrite): real WhatsApp number
   InvoicePrefix: SS
-  LegalEntity: # TODO(snatcherseal): the entity that issues invoices
+  LegalEntity: # TODO(nitrite): the entity that issues invoices
     Name: SnatcherSeal Placeholder Pte. Ltd.
     RegistrationNumber: UEN 000000000X
     AddressLines:
@@ -47,7 +47,7 @@ CountSyncer:
 # Domain
 App:
   Landscape: lapras
-  Platform: snatcherseal
+  Platform: nitrite
   Service: zinc
   Module: api
   Mode: Server
@@ -56,8 +56,8 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Lapras SnatcherSeal Zinc API
-  Description: 'SnatcherSeal-Zinc: API for SnatcherSeal'
+  Title: Lapras Nitrite Zinc API
+  Description: 'Nitrite-Zinc: API for Nitrite'
   OpenApiContact:
     Name: kirinnee
     Email: kirinnee97@gmail.com
@@ -152,7 +152,7 @@ Database:
     User: admin
     Password: supersecret
     AutoMigrate: false
-    Database: snatcherseal-zinc
+    Database: nitrite-zinc
     Port: 5432
     Timeout: 60
 Cache:
@@ -181,9 +181,9 @@ BlockStorage:
   MAIN:
     AccessKey: 'admin'
     SecretKey: 'supersecret'
-    Bucket: 'snatcherseal-zinc-main-storage'
+    Bucket: 'nitrite-zinc-main-storage'
     Read:
-      Host: mainstorage.zinc.snatcherseal.lapras.lvh.me
+      Host: mainstorage.zinc.nitrite.lapras.lvh.me
       Port: 443
       Scheme: https
     Write:
@@ -244,7 +244,7 @@ Smtp:
     Port: 587
     Username: transactional-user
     Password: transactional-secret
-    FromEmail: noreply@snatcherseal.example # TODO(snatcherseal); overridden per-message by Brand:SenderEmail
+    FromEmail: noreply@snatcherseal.example # TODO(nitrite); overridden per-message by Brand:SenderEmail
     FromName: SnatcherSeal Notifications
     EnableSsl: true
     UseDefaultCredentials: false
@@ -265,9 +265,9 @@ Auth:
           - admin
         Type: 'Any'
         Field: 'roles'
-    Issuer: https://auth.snatcherseal.local/oidc
+    Issuer: https://auth.nitrite.local/oidc
     UserAudience: replace-with-logto-site-app-id
-    Audience: https://api.snatcherseal.local
+    Audience: https://api.nitrite.local
     TokenValidation:
       ValidateAudience: true
       ValidateIssuer: true

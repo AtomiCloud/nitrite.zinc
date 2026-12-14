@@ -6,7 +6,7 @@ namespace App.StartUp.Options;
 // transaction text and payout references all read from here, so renaming the
 // product or filling in the real domain later is a settings-only change.
 //
-// TODO(snatcherseal): no domain exists yet. Every `snatcherseal.example` value
+// TODO(nitrite): no domain exists yet. Every `snatcherseal.example` value
 // in the settings files is a placeholder; replace Domain, SiteUrl,
 // SupportEmail, SenderEmail, LogoUrl, TelegramUrl and WhatsAppUrl once known.
 public class BrandOptions

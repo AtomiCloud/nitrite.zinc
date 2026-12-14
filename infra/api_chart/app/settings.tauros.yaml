@@ -5,7 +5,7 @@ App:
   EnableSwagger: true
   GenerateConfig: false
 Swagger:
-  Title: Tauros SnatcherSeal Zinc API
+  Title: Tauros Nitrite Zinc API
 # OTEL
 Logs:
   Exporter:
@@ -26,7 +26,7 @@ Metrics:
 # Infra-based
 Database:
   MAIN:
-    Host: snatcherseal-zinc-main-database
+    Host: nitrite-zinc-main-database
     User: admin
     Password: supersecret
     AutoMigrate: false
