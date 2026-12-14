@@ -1039,8 +1039,13 @@ public class BookingServicePrioritizeTests
     public Task<Result<string>> Get(string key) => throw new NotImplementedException();
 
     public Task<Result<bool>> Exists(string key) => throw new NotImplementedException();
+    public readonly List<string> Removed = [];
 
-    public Task<Result<Unit>> Remove(string key) => throw new NotImplementedException();
+    public Task<Result<Unit>> Remove(string key)
+    {
+      this.Removed.Add(key);
+      return Task.FromResult(new Unit().ToResult());
+    }
   }
 
   private sealed class FakeBookingRepository(Booking? booking) : IBookingRepository

@@ -1119,6 +1119,42 @@ public class CardBookingPostgresTests
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
   }
 
+  [Fact]
+  public async Task ANewTicketReferenceCannotBeWrittenForAWipedUserNorCommitAlongsideAWipe()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var principal = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+
+    // a live user: the reference is written
+    (await Bookings(db).Update(null, id, null, null, principal.Complete with { Ticket = "bookings/ok.pdf" })).IsSuccess().Should().BeTrue();
+
+    // the erasure holds the user row; the repair waits, then is refused
+    Task<Result<BookingPrincipal?>> attach;
+    using (var scope = Wipe())
+    {
+      await using var wdb = NewDb();
+      (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
+      await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      attach = Task.Run(async () =>
+      {
+        using var _own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        await using var adb = NewDb();
+        return await Bookings(adb).Update(null, id, null, null, principal.Complete with { Ticket = "bookings/late.pdf" });
+      });
+      await Task.Delay(700);
+      attach.IsCompleted.Should().BeFalse("it waits for the erasure's lock");
+      scope.Complete();
+    }
+
+    (await attach).IsFailure().Should().BeTrue("no PDF reference may appear after a wipe");
+    await using var check = NewDb();
+    (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Ticket.Should().NotBe("bookings/late.pdf");
+  }
+
   private sealed class FlakyStorage : IBookingStorage
   {
     public bool Down;

@@ -542,7 +542,7 @@ public class BookingService(
   {
     return fileRepo
       .Save(file)
-      .ThenAwait(fileId => transaction.Start(
+      .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             repo.Get(null, id)
               .NullToError(id.ToString())
@@ -604,7 +604,7 @@ public class BookingService(
   {
     return fileRepo
       .Save(file)
-      .ThenAwait(fileId => transaction.Start(
+      .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             // get booking
             repo.Get(null, id)
@@ -800,6 +800,16 @@ public class BookingService(
     return repo.ListMissingKtmbRefund(limit, skip);
   }
 
+  // the PDF is stored before the booking row is written; when that write is refused (erased account,
+  // lost race) the new object must not linger unreferenced
+  private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work)
+  {
+    var r = await transaction.Start(work);
+    if (r.IsFailure())
+      await fileRepo.Remove(fileId);
+    return r;
+  }
+
   // AttachTicket repairs the ticket artefacts of an already-Completed booking
   // (e.g. the upload was lost and the stored Ticket key dangles, or the ticket
   // was completed with the wrong file). Money moved when the booking completed,
@@ -823,7 +833,7 @@ public class BookingService(
   {
     return fileRepo
       .Save(file)
-      .ThenAwait(fileId => transaction.Start(
+      .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             repo.Get(null, id)
               .NullToError(id.ToString())

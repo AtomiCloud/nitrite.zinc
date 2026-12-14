@@ -475,6 +475,24 @@ public class BookingRepository(
         status is not null,
         complete is not null
       );
+      // A NEW ticket reference (the PDF holds the passenger's data) is written only under the per-user
+      // guard shared with erasure: nothing may point at a PDF after the wipe, nor commit alongside it.
+      await using var own = complete?.Ticket != null && global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
+      if (complete?.Ticket != null)
+      {
+        var live = await db.Database.ExecuteSqlRawAsync(
+          "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0}) AND \"WipedAt\" IS NULL",
+          id
+        );
+        var exists = await db.Bookings.AsNoTracking().AnyAsync(x => x.Id == id);
+        if (exists && live != 1)
+          return new EntityConflict(
+            $"Failed to attach a ticket to Booking '{id}': the account is no longer available",
+            typeof(BookingPrincipal)
+          ).ToException();
+      }
       var v1 = await db
         .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))
         .FirstOrDefaultAsync();
@@ -491,6 +509,8 @@ public class BookingRepository(
 
       var updated = db.Bookings.Update(v1);
       await db.SaveChangesAsync();
+      if (own != null)
+        await own.CommitAsync();
       return updated.Entity.ToPrincipal();
     }
     catch (UniqueConstraintException e)
