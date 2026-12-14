@@ -177,7 +177,8 @@ public class ShutdownSequenceTests
   {
     var opening = new TaskCompletionSource<IAsyncDisposable>();
     var probe = new Probe();
-    await App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromMilliseconds(50));
+    (await App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromMilliseconds(50)))
+      .Should().Be(App.StartUp.Services.CloseOutcome.Deferred, "the close is reported incomplete");
     probe.Disposed.Should().Be(0, "still opening: nothing to close yet, and the close did not hang");
     opening.SetResult(probe);
     await Task.Delay(100);
@@ -189,7 +190,40 @@ public class ShutdownSequenceTests
   {
     var opening = new TaskCompletionSource<IAsyncDisposable>();
     opening.SetException(new InvalidOperationException("connect failed"));
-    var act = () => App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromSeconds(1));
-    await act.Should().NotThrowAsync();
+    (await App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromSeconds(1)))
+      .Should().Be(App.StartUp.Services.CloseOutcome.Closed);
+  }
+
+  private sealed class Throwing : IAsyncDisposable
+  {
+    public ValueTask DisposeAsync() => throw new InvalidOperationException("dispose failed");
+  }
+
+  [Fact]
+  public async Task AnImmediateDisposalFailureIsPropagatedNotSwallowed()
+  {
+    var act = () => App.StartUp.Services.DeferredClose.Close(
+      Task.FromResult<IAsyncDisposable>(new Throwing()), TimeSpan.FromSeconds(1));
+    await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("dispose failed");
+  }
+
+  [Fact]
+  public async Task AnIncompleteOwnedClientClose_MakesTheDrainIncomplete()
+  {
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)),
+      _ => Task.CompletedTask,
+      () => Task.CompletedTask,
+      async () =>
+      {
+        // what the server's cache close does: a client still opening is reported, not hidden
+        var opening = new TaskCompletionSource<IAsyncDisposable>();
+        if (await App.StartUp.Services.DeferredClose.Close(opening.Task, TimeSpan.FromMilliseconds(20))
+            == App.StartUp.Services.CloseOutcome.Deferred)
+          throw new TimeoutException("client still opening");
+      }
+    );
+    (await seq.RunAsync()).Should().Be(1);
   }
 }

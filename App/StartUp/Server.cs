@@ -153,8 +153,8 @@ public class Server(
     services.AddSingleton<IAcceleratorCache>(sp => new AcceleratorCache(
       sp.GetRequiredService<IAcceleratorStore>(),
       sp.GetRequiredService<CacheBreaker>(),
-      journal: new FilePendingJournal(
-        Path.Combine(Path.GetTempPath(), "nitrite-accelerator-pending.txt")
+      shared: new RedisPendingStore(
+        () => sp.GetRequiredService<IRedisClientFactory>().GetRedisClient(Caches.Stream).Db0.Database
       )
     ));
 
@@ -374,7 +374,8 @@ public class Server(
         // owned cache clients first (accelerator, then the durable-signal pool), then the host
         if (webapp.Services.GetService<IAcceleratorStore>() is IAsyncDisposable accelerator)
           await accelerator.DisposeAsync();
-        webapp.Services.GetService<IRedisConnectionPoolManager>()?.Dispose();
+        if (webapp.Services.GetService<IRedisConnectionPoolManager>() is { } signalling)
+          await Task.Run(signalling.Dispose); // explicit offloaded close of the signalling pool; a failure propagates
         await webapp.DisposeAsync();
       }
     );

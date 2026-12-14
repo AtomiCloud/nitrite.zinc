@@ -20,6 +20,7 @@ public class AcceleratorCacheTests
     // keys whose Increment fails (a partial outage of the shared store)
     public HashSet<string> FailIncrement { get; } = [];
     public bool FailDelete { get; set; }
+    public bool FailVersionReads { get; set; }
     public int Replaced { get; private set; }
     public int Calls { get; private set; }
 
@@ -33,6 +34,8 @@ public class AcceleratorCacheTests
     public Task<string?> Get(string key)
     {
       this.Gate();
+      if (this.FailVersionReads && key.StartsWith("ver:"))
+        throw new TimeoutException("version read timed out");
       return Task.FromResult(this.Data.GetValueOrDefault(key));
     }
 
@@ -270,13 +273,32 @@ public class AcceleratorCacheTests
     (await podB.Get<string>("k")).Should().BeNull("the peer no longer reads the old shared value");
   }
 
-  private sealed class MemoryJournal : IPendingJournal
+  private sealed class MemoryPending : IPendingStore
   {
-    public List<string> Saved { get; private set; } = [];
+    public Dictionary<string, string> Entries { get; } = [];
+    public bool Down { get; set; }
+    public TaskCompletionSource? HoldRemove { get; set; }
 
-    public IReadOnlyCollection<string> Load() => [.. this.Saved];
+    public Task Add(string key, string token)
+    {
+      if (this.Down) throw new InvalidOperationException("pending store down");
+      this.Entries[key] = token;
+      return Task.CompletedTask;
+    }
 
-    public void Save(IReadOnlyCollection<string> keys) => this.Saved = [.. keys];
+    public Task<IReadOnlyDictionary<string, string>> List()
+    {
+      if (this.Down) throw new InvalidOperationException("pending store down");
+      return Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(this.Entries));
+    }
+
+    public async Task<bool> RemoveIfToken(string key, string token)
+    {
+      if (this.Down) throw new InvalidOperationException("pending store down");
+      if (this.HoldRemove is { } hold) await hold.Task;
+      if (this.Entries.GetValueOrDefault(key) != token) return false;
+      return this.Entries.Remove(key);
+    }
   }
 
   // ZINC-R5-01 (the audit's exact reproduction): only the version increment and
@@ -321,30 +343,116 @@ public class AcceleratorCacheTests
     pod.PendingInvalidations.Should().Be(1);
   }
 
-  // ZINC-11: a restart before the replay must not drop the repair
+  // ZINC-11: pod REPLACEMENT (not just a process restart) must not drop the repair:
+  // the pending work lives in the shared durable home, not on the pod
   [Fact]
-  public async Task A_pending_invalidation_survives_a_process_restart_through_the_journal()
+  public async Task A_replacement_pod_replays_the_invalidation_the_old_pod_left_behind()
   {
     var clock = new Clock();
     var store = new FakeStore();
-    var journal = new MemoryJournal();
-    var before = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, journal);
-    await before.Fill("k", "old", TimeSpan.FromMinutes(1));
+    var shared = new MemoryPending();
+    var podA = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await podA.Fill("k", "old", TimeSpan.FromMinutes(1));
     store.FailIncrement.Add("*");
     store.FailDelete = true;
-    await before.Invalidate("k");
-    journal.Saved.Should().Equal("k");
+    await podA.Invalidate("k");
+    shared.Entries.Should().ContainKey("k");
 
-    // the process restarts: a NEW cache instance over the same store and journal
+    // pod A is gone; a brand-new pod (new process, no local state) takes over
     store.FailIncrement.Clear();
     store.FailDelete = false;
-    var after = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, journal);
-    after.PendingInvalidations.Should().Be(1);
-    (await after.Get<string>("k")).Should().BeNull("quarantined until replayed");
+    var podB = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    (await podB.Get<string>("k")).Should().BeNull("it picked the pending repair up from the shared home and replayed it");
+    podB.PendingInvalidations.Should().Be(0);
+    shared.Entries.Should().BeEmpty();
+    (await new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared).Get<string>("k")).Should().BeNull();
+  }
+
+  // a replay that is slow to finish must not clear an invalidation recorded after it began
+  [Fact]
+  public async Task An_older_replay_cannot_clear_a_newer_pending_invalidation()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await pod.Invalidate("k"); // pending, token 1
+    var token1 = shared.Entries["k"];
+
+    store.FailIncrement.Clear();
+    shared.HoldRemove = new TaskCompletionSource(); // the replay stalls at its shared removal
     clock.Now += TimeSpan.FromSeconds(2);
-    await after.Get<string>("k");
-    after.PendingInvalidations.Should().Be(0);
-    journal.Saved.Should().BeEmpty();
+    var replay = pod.Get<string>("k"); // replay starts: increment ok, then waits on RemoveIfToken
+
+    await Task.Delay(50);
+    store.FailIncrement.Add("*"); // a newer failing invalidation arrives meanwhile
+    await pod.Invalidate("k");
+    var token2 = shared.Entries["k"];
+    token2.Should().NotBe(token1);
+
+    shared.HoldRemove.SetResult();
+    await replay;
+    shared.Entries.Should().ContainKey("k", "the newer pending work survived the older replay");
+    shared.Entries["k"].Should().Be(token2);
+    pod.PendingInvalidations.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task A_down_shared_home_does_not_break_invalidation_and_is_retried()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending { Down = true };
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await pod.Invalidate("k");
+    pod.PendingInvalidations.Should().Be(1);
+    shared.Down = false;
+    store.FailIncrement.Clear();
+    store.FailDelete = false;
+    clock.Now += TimeSpan.FromSeconds(2);
+    await pod.Get<string>("k");
+    pod.PendingInvalidations.Should().Be(0);
+  }
+
+  // ZINC-R6-01 / R5-01: an UNVERIFIABLE generation is a miss, never a hit
+  [Fact]
+  public async Task A_failed_version_read_is_a_miss_even_with_a_readable_generation_zero_value()
+  {
+    var (c, store, _, _) = Make();
+    await c.Fill("k", "old", TimeSpan.FromMinutes(1)); // envelope "0|..." with no version row
+    store.FailVersionReads = true;
+
+    (await c.Get<string>("k")).Should().BeNull("the generation cannot be verified");
+
+    var loads = 0;
+    var v = await c.GetOrLoad("k", () => { loads++; return Task.FromResult<string?>("db"); }, TimeSpan.FromMinutes(1));
+    v.Should().Be("db");
+    loads.Should().Be(1, "the source was read instead of serving the unverified entry");
+  }
+
+  [Fact]
+  public async Task A_fill_sampled_while_the_version_read_fails_is_not_written()
+  {
+    var (c, store, _, _) = Make();
+    store.FailVersionReads = true;
+    await c.Fill("k", "v", TimeSpan.FromMinutes(1));
+    store.Data.Keys.Should().NotContain(k => !k.StartsWith("ver:") && k.EndsWith(":k"));
+    store.FailVersionReads = false;
+    (await c.Get<string>("k")).Should().BeNull();
+  }
+
+  [Fact]
+  public async Task A_malformed_version_is_unverifiable_but_an_acknowledged_missing_version_is_zero()
+  {
+    var (c, store, _, _) = Make();
+    await c.Fill("k", "v", TimeSpan.FromMinutes(1)); // version row absent = acknowledged 0
+    (await c.Get<string>("k")).Should().Be("v");
+    store.Data["ver:0:k"] = "not-a-number";
+    (await c.Get<string>("k")).Should().BeNull("a malformed version cannot verify the entry");
   }
 
   // ZINC-11: after the window expired, an overlapping forced write must not reset recovery

@@ -43,12 +43,23 @@ public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStor
 
   private bool closed;
 
-  private async Task<IDatabase> Db()
+  // every client swapped out by Replace stays tracked until its close is observed
+  private readonly List<Task<Exception?>> retired = [];
+
+  // acquisition, swap and shutdown are serialized: a caller either gets the
+  // current client or is refused once the store is closed, never a client that
+  // was swapped out or closed underneath it
+  private Lazy<Task<ConnectionMultiplexer>> Acquire()
   {
-    if (this.closed)
-      throw new ObjectDisposedException(nameof(RedisAcceleratorStore));
-    return (await this.mux.Value).GetDatabase();
+    lock (this.gate)
+    {
+      if (this.closed)
+        throw new ObjectDisposedException(nameof(RedisAcceleratorStore));
+      return this.mux;
+    }
   }
+
+  private async Task<IDatabase> Db() => (await this.Acquire().Value).GetDatabase();
 
   public async Task<string?> Get(string key) => (string?)await (await this.Db()).StringGetAsync(key);
 
@@ -71,42 +82,77 @@ public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStor
 
   public void Replace()
   {
-    Lazy<Task<ConnectionMultiplexer>> old;
     lock (this.gate)
     {
-      old = this.mux;
+      if (this.closed)
+        return;
+      var old = this.mux;
       this.mux = Build(config);
+      if (old.IsValueCreated)
+        this.retired.Add(RetireLater(old.Value));
     }
-    if (old.IsValueCreated)
-      _ = DisposeLater(old.Value);
   }
 
-  private static async Task DisposeLater(Task<ConnectionMultiplexer> t)
+  // returns the failure (if any) so shutdown can observe it
+  private static async Task<Exception?> RetireLater(Task<ConnectionMultiplexer> t)
   {
     try
     {
-      await Task.Delay(TimeSpan.FromSeconds(1));
+      await Task.Delay(TimeSpan.FromSeconds(1)); // let in-flight calls on the old client finish
       var m = await t;
       await m.CloseAsync(false);
       await m.DisposeAsync();
+      return null;
     }
-    catch (Exception) { }
+    catch (Exception e)
+    {
+      return e;
+    }
   }
 
   // explicit async close, including a connection that is still opening
   public async ValueTask DisposeAsync()
   {
     Lazy<Task<ConnectionMultiplexer>> current;
+    Task<Exception?>[] swapped;
     lock (this.gate)
     {
       if (this.closed)
         return; // already closed (explicitly, then again by the host)
       this.closed = true;
       current = this.mux;
+      swapped = [.. this.retired];
     }
-    if (!current.IsValueCreated)
-      return;
-    await DeferredClose.Close(Widen(current.Value), TimeSpan.FromSeconds(1));
+
+    var problems = new List<Exception>();
+    // clients swapped out earlier: wait for their closes and surface their failures
+    try
+    {
+      foreach (var failure in await Task.WhenAll(swapped).WaitAsync(TimeSpan.FromSeconds(2)))
+        if (failure is not null)
+          problems.Add(failure);
+    }
+    catch (TimeoutException)
+    {
+      problems.Add(new TimeoutException("a replaced cache client was still closing at shutdown"));
+    }
+
+    if (current.IsValueCreated)
+    {
+      try
+      {
+        if (await DeferredClose.Close(Widen(current.Value), TimeSpan.FromSeconds(1)) == CloseOutcome.Deferred)
+          problems.Add(new TimeoutException("the cache client was still opening at shutdown; closed when it opens"));
+      }
+      catch (Exception e)
+      {
+        problems.Add(e);
+      }
+    }
+
+    // an incomplete close is reported, not swallowed
+    if (problems.Count > 0)
+      throw new AggregateException("accelerator cache client close incomplete", problems);
   }
 
   private static async Task<IAsyncDisposable> Widen(Task<ConnectionMultiplexer> t) => await t;
