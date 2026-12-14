@@ -17,9 +17,11 @@ public static class DatabaseService
       throw new ApplicationException(
         $"DatabaseOption.Key (Config File) must be in Databases.List (Class): {key}"
       );
-    var connectionString =
-      $"Host={dbOpts.Host};Port={dbOpts.Port};Database={dbOpts.Database};Username={dbOpts.User};Password={dbOpts.Password};";
-    service.UseNpgsql(connectionString);
+    service.UseNpgsql(ConnectionString(dbOpts));
     return service;
   }
+
+  // the one place the connection string (and so the pool identity) is built
+  public static string ConnectionString(DatabaseOption dbOpts) =>
+    $"Host={dbOpts.Host};Port={dbOpts.Port};Database={dbOpts.Database};Username={dbOpts.User};Password={dbOpts.Password};";
 }

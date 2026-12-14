@@ -49,6 +49,8 @@ HttpClient:
 Payment:
   Airwallex:
     Enabled: true # local fake server only; every other profile starts provider-absent
+    Binding: fixture
+    TargetLandscape: local
     BaseAddress: http://127.0.0.1:9988
     ClientId: local-only
     ApiKey: local-only

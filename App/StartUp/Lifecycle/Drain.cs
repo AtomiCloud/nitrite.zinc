@@ -64,17 +64,27 @@ public sealed class ShutdownSequence(
       using var cts = new CancellationTokenSource(timings.InFlightTimeout);
       await stopServer(cts.Token);
     }
-    catch (OperationCanceledException) { }
+    catch (OperationCanceledException)
+    {
+      // in-flight requests outlived the bound: the drain is incomplete
+      failed = true;
+    }
     catch (Exception)
     {
       failed = true;
     }
     finally
     {
-      // 3. close the DB pool (sends Postgres Terminate), then the cache client
+      // 3. close the DB pool (sends Postgres Terminate), THEN the cache client.
+      // One shared deadline. The cache close starts only after the DB close has
+      // finished: if the DB close is still running at the deadline, the cache
+      // close is not started concurrently (ordering is explicit) and the drain
+      // is reported incomplete.
       using var deadline = new CancellationTokenSource(timings.CloseBudget);
-      failed |= !await Close(closeDatabase, deadline.Token);
-      failed |= !await Close(closeCache, deadline.Token);
+      var dbClosed = await Close(closeDatabase, deadline.Token);
+      failed |= !dbClosed;
+      if (dbClosed)
+        failed |= !await Close(closeCache, deadline.Token);
     }
 
     return failed ? 1 : 0;

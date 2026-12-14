@@ -281,7 +281,7 @@ public class WithdrawalController(
   // withdrawer sweep — no caller is assumed, the flow is fully interactive-
   // safe (the tin nightly sweep is being disabled by config; approve then
   // happens on an admin click and behaves identically).
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("{id:guid}/approve")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("{id:guid}/approve")]
   public async Task<ActionResult<WithdrawalPrincipalRes>> Approve(Guid id)
   {
     var x = await service
@@ -289,6 +289,13 @@ public class WithdrawalController(
       .Then(w => w.ToRes(), Errors.MapNone)
       .ThenAwait(enrich.Enrich);
     return this.ReturnResult(x);
+  }
+
+  // caller class: the tin worker (machine). The same behaviour as Approve; admins use the original route.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/{id:guid}/approve")]
+  public Task<ActionResult<WithdrawalPrincipalRes>> MachineApprove(Guid id)
+  {
+    return this.Approve(id);
   }
 
   // The withdrawal settings in effect right now (defaults when never
@@ -345,7 +352,7 @@ public class WithdrawalController(
 
   // Reconciliation sweep entry (tin every 6h, or an admin): looks the
   // transfer up at the gateway and settles/fails/parks accordingly
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("{id:guid}/reconcile")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("{id:guid}/reconcile")]
   public async Task<ActionResult<WithdrawalPrincipalRes>> Reconcile(Guid id)
   {
     var x = await service
@@ -353,6 +360,13 @@ public class WithdrawalController(
       .Then(w => w.ToRes(), Errors.MapNone)
       .ThenAwait(enrich.Enrich);
     return this.ReturnResult(x);
+  }
+
+  // caller class: the tin worker (machine). The same behaviour as Reconcile; admins use the original route.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/{id:guid}/reconcile")]
+  public Task<ActionResult<WithdrawalPrincipalRes>> MachineReconcile(Guid id)
+  {
+    return this.Reconcile(id);
   }
 
   // Admin resolution for a parked withdrawal: back to Pending for another

@@ -22,6 +22,14 @@ public class AirwallexOption : IValidatableObject
   // explicit owner decision to call the live endpoint; sandbox/local otherwise
   public bool AllowLive { get; set; } = false;
 
+  // attestation of WHICH target-owned binding is attached (never inherited from a
+  // source): "fixture" (the local fake server), "sandbox" (an approved target TEST
+  // account) or "live" (serving landscape + AllowLive). Must match the endpoint.
+  public string Binding { get; set; } = string.Empty;
+
+  // the coordinate that owns the binding; must equal App:Landscape
+  public string TargetLandscape { get; set; } = string.Empty;
+
   public string BaseAddress { get; set; } = string.Empty;
 
   public string ClientId { get; set; } = string.Empty;

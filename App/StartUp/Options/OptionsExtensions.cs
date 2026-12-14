@@ -181,6 +181,10 @@ public static class OptionsExtensions
       .Validate(
         c => c.All(x => SmtpProviders.Any(d => d == x.Key)),
         "Smtp.Key (Config File) must be in SmtpProviders (Class)"
+      )
+      .Validate<IOptions<AppOption>>(
+        (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape) is null,
+        "Smtp hosts must be loopback catchers outside a serving landscape (see SmtpTransportPolicy)"
       );
 
     return services;

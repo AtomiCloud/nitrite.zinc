@@ -25,7 +25,7 @@ public class ScheduleController(
   IAuthHelper authHelper
 ) : AtomiControllerBase(authHelper)
 {
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpGet("latest")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("latest")]
   public async Task<ActionResult<LatestScheduleRes>> Latest()
   {
     var result = await service.Latest().Then(x => x?.ToRes(), Errors.MapAll);

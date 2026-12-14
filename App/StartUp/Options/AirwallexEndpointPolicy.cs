@@ -8,15 +8,20 @@ public static class AirwallexEndpointPolicy
 {
   private const string SandboxHost = "api-demo.airwallex.com";
 
-  // the real sandbox over https, or a loopback fixture (local landscapes only)
-  public static bool IsSandbox(string? address, string landscape)
-  {
-    if (!Uri.TryCreate(address, UriKind.Absolute, out var u) || u.UserInfo.Length > 0)
-      return false;
-    if (u.Scheme == Uri.UriSchemeHttps && u.Host.Equals(SandboxHost, StringComparison.OrdinalIgnoreCase) && u.IsDefaultPort)
-      return true;
-    return LandscapePolicy.IsLocal(landscape) && u.IsLoopback;
-  }
+  // the one fixture transport: the local fake Airwallex server (scripts/fake-airwallex)
+  public static readonly string[] FixtureOrigins = ["http://127.0.0.1:9988", "http://localhost:9988"];
+
+  public static bool IsSandboxHost(string? address) =>
+    Uri.TryCreate(address, UriKind.Absolute, out var u)
+    && u.UserInfo.Length == 0
+    && u.Scheme == Uri.UriSchemeHttps
+    && u.Host.Equals(SandboxHost, StringComparison.OrdinalIgnoreCase)
+    && u.IsDefaultPort;
+
+  public static bool IsFixture(string? address) =>
+    Uri.TryCreate(address, UriKind.Absolute, out var u)
+    && u.UserInfo.Length == 0
+    && FixtureOrigins.Contains(u.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase);
 
   public static string? Violation(
     PaymentOption payment,
@@ -31,11 +36,27 @@ public static class AirwallexEndpointPolicy
       return "HttpClient:Airwallex is required when Payment:Airwallex:Enabled";
     if (!SameOrigin(a.BaseAddress, client.BaseAddress))
       return "Payment:Airwallex:BaseAddress must equal HttpClient:Airwallex:BaseAddress (the endpoint adapters call)";
+    if (!string.Equals(a.TargetLandscape, landscape, StringComparison.OrdinalIgnoreCase))
+      return $"Payment:Airwallex:TargetLandscape must equal App:Landscape ('{landscape}'): the binding must be target-owned";
     if (a.AllowLive && !LandscapePolicy.IsServing(landscape))
       return $"Payment:Airwallex:AllowLive is only valid in a serving landscape ('{landscape}' is not)";
-    if (!a.AllowLive && !IsSandbox(client.BaseAddress, landscape))
-      return "Airwallex endpoint must be the https sandbox (or a loopback fixture in a local landscape) unless a serving landscape sets Payment:Airwallex:AllowLive";
-    return null;
+    switch (a.Binding)
+    {
+      case "fixture":
+        if (!LandscapePolicy.IsLocal(landscape) || !IsFixture(client.BaseAddress))
+          return "Payment:Airwallex:Binding 'fixture' needs a local landscape and the fixture origin (http://127.0.0.1:9988)";
+        return null;
+      case "sandbox":
+        return IsSandboxHost(client.BaseAddress)
+          ? null
+          : "Payment:Airwallex:Binding 'sandbox' needs https://api-demo.airwallex.com on the default port";
+      case "live":
+        return a.AllowLive && LandscapePolicy.IsServing(landscape)
+          ? null
+          : "Payment:Airwallex:Binding 'live' needs AllowLive in a serving landscape";
+      default:
+        return "Payment:Airwallex:Binding must be 'fixture', 'sandbox' or 'live' when Enabled";
+    }
   }
 
   private static bool SameOrigin(string x, string y) =>
