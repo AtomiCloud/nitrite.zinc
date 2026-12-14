@@ -248,80 +248,6 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     e is UniqueConstraintException
     || e.GetBaseException() is Npgsql.PostgresException { SqlState: "23505" };
 
-  public async Task<Result<CardActivation>> Activate(Guid cardId, VerifiedCard v)
-  {
-    try
-    {
-      return await this.ActivateOnce(cardId, v);
-    }
-    catch (Exception e) when (IsUniqueViolation(e))
-    {
-      // the consent is already on another card row, or a sibling activation
-      // won the one-current-card slot: whoever committed first made this
-      // consent's card current; report that, do not fail the loser
-      db.ChangeTracker.Clear();
-      var won = await db
-        .SavedCards.AsNoTracking()
-        .FirstOrDefaultAsync(x => x.ConsentId == v.ConsentId);
-      if (won != null)
-        return new CardActivation { Card = won.ToDomain(), Changed = false };
-      logger.LogError(e, "Card {CardId} could not be activated (unique violation)", cardId);
-      return new CardOperationException(
-        CardFailureKind.Conflict,
-        CardCodes.SetupNotPending,
-        "Another card was saved at the same time"
-      );
-    }
-    catch (Exception e)
-    {
-      logger.LogError(e, "Failed to activate card {CardId}", cardId);
-      db.ChangeTracker.Clear();
-      return e;
-    }
-  }
-
-  private async Task<Result<CardActivation>> ActivateOnce(Guid cardId, VerifiedCard v)
-  {
-    await using var tx = await db.Database.BeginTransactionAsync();
-    var card = await db.SavedCards.AsNoTracking().FirstOrDefaultAsync(x => x.Id == cardId);
-    if (card == null)
-      return new CardOperationException(
-        CardFailureKind.NotFound,
-        CardCodes.SetupNotFound,
-        "Card setup not found"
-      );
-
-    if (card.Status is Active or Invalid && card.ConsentId == v.ConsentId)
-      return new CardActivation { Card = card.ToDomain(), Changed = false };
-    if (card.Status != Pending)
-      return new CardOperationException(
-        CardFailureKind.Conflict,
-        CardCodes.SetupNotPending,
-        "This card setup is no longer pending"
-      );
-
-    if (!await this.TouchLiveUser(card.UserId))
-    {
-      await tx.RollbackAsync();
-      return UserGone();
-    }
-    var act = await this.ClaimAndActivate(card, v);
-    if (act == null)
-    {
-      await tx.RollbackAsync();
-      var again = await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == cardId);
-      if (again.Status is Active or Invalid && again.ConsentId == v.ConsentId)
-        return new CardActivation { Card = again.ToDomain(), Changed = false };
-      return new CardOperationException(
-        CardFailureKind.Conflict,
-        CardCodes.SetupNotPending,
-        "This card setup is no longer pending"
-      );
-    }
-    await tx.CommitAsync();
-    return act;
-  }
-
   // Makes the Pending setup the current card, in the CALLER's transaction, which already holds the
   // per-user guard. Null when the setup is not Pending any more.
   private async Task<CardActivation?> ClaimAndActivate(SavedCardData card, VerifiedCard v)
@@ -416,7 +342,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
       await using var tx = await db.Database.BeginTransactionAsync();
       // 1. the per-user guard FIRST (same row the erasure updates first). Everything below is read
       //    AFTER it is held, so no decision rests on a row read before the lock.
-      await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0}", c.UserId);
+      await this.LockUser(c.UserId);
       var live = await db.Users.AsNoTracking().AnyAsync(u => u.Id == c.UserId && u.WipedAt == null);
       if (!live)
       {
@@ -426,24 +352,81 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         return new ConsentResolution { Outcome = ConsentOutcome.UserGone };
       }
 
-      // 2. is this consent already someone's card? (re-read under the lock)
+      // 2. the consent ledger: EVERY consent id ever seen for this user is kept (append only), with the
+      //    latest gateway verdict. A terminal verdict (disabled / rejected) is sticky: an older VERIFIED
+      //    snapshot that arrives later can never undo it.
+      var terminalNow = c.Disabled || c.Verdict == ConsentVerdict.Rejected;
+      var led = await db.CardConsents.FirstOrDefaultAsync(x => x.ConsentId == c.ConsentId);
+      if (led != null && led.UserId != c.UserId)
+      {
+        await tx.RollbackAsync();
+        return Mismatch("This consent belongs to another account");
+      }
+      var terminalBefore = led?.Terminal ?? false;
+      var now = this.Now;
+      if (led == null)
+      {
+        led = new CardConsentData
+        {
+          ConsentId = c.ConsentId,
+          UserId = c.UserId,
+          Verdict = (byte)c.Verdict,
+          ReadAt = c.ReadAt,
+          Terminal = terminalNow,
+          SeenAt = now,
+        };
+        db.CardConsents.Add(led);
+      }
+      else if (terminalNow)
+      {
+        led.Terminal = true;
+        led.Verdict = (byte)(c.Disabled ? ConsentVerdict.Rejected : c.Verdict);
+        if (c.ReadAt > led.ReadAt)
+          led.ReadAt = c.ReadAt;
+      }
+      else if (!led.Terminal && c.ReadAt >= led.ReadAt)
+      {
+        led.Verdict = (byte)c.Verdict;
+        led.ReadAt = c.ReadAt;
+      }
+      await db.SaveChangesAsync();
+      // the effective verdict: a verified snapshot older than a recorded terminal one is dead
+      var verdict = terminalBefore && c.Verdict == ConsentVerdict.Verified ? ConsentVerdict.Rejected : c.Verdict;
+      var dead = terminalNow || terminalBefore;
+
+      // 3. is this consent already someone's card? (re-read under the lock)
       var holder = await db.SavedCards.AsNoTracking().FirstOrDefaultAsync(x => x.ConsentId == c.ConsentId);
       if (holder != null)
       {
         if (holder.Status is Active or Invalid)
         {
+          if (holder.UserId != c.UserId)
+          {
+            await tx.RollbackAsync();
+            return Mismatch("This consent is already attached to another card");
+          }
+          if (dead && holder.Status == Active)
+          {
+            // the gateway disabled the consent behind our back: the card cannot be charged any more.
+            // Invalid (not Removed) pauses its card bookings until the customer adds a new card.
+            await db
+              .SavedCards.Where(x => x.Id == holder.Id && x.Status == Active)
+              .ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.Status, Invalid)
+                  .SetProperty(x => x.InvalidReason, CardCodes.ConsentDisabled)
+                  .SetProperty(x => x.InvalidAt, Ms(now))
+                  .SetProperty(x => x.UpdatedAt, now)
+              );
+            var made = await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == holder.Id);
+            await tx.CommitAsync();
+            return new ConsentResolution { Outcome = ConsentOutcome.Disabled, Card = made.ToDomain() };
+          }
           await tx.RollbackAsync();
-          return holder.UserId == c.UserId
-            ? new ConsentResolution { Outcome = ConsentOutcome.AlreadyActive, Card = holder.ToDomain() }
-            : new ConsentResolution
-            {
-              Outcome = ConsentOutcome.NotBound,
-              Error = new CardOperationException(
-                CardFailureKind.Conflict,
-                CardCodes.ConsentMismatch,
-                "This consent is already attached to another card"
-              ),
-            };
+          return new ConsentResolution
+          {
+            Outcome = dead ? ConsentOutcome.Disabled : ConsentOutcome.AlreadyActive,
+            Card = holder.ToDomain(),
+          };
         }
         // a Removed/Failed card's consent must not stay live at the gateway
         await this.QueueDisable(c.ConsentId, holder.Id);
@@ -451,17 +434,25 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         return new ConsentResolution { Outcome = ConsentOutcome.Revoked };
       }
 
-      // 3. the setup this consent is for, re-read under the lock
+      // 4. a consent that names no setup (strict mode) is recorded, never acted on: the browser decides.
+      //    It is in the ledger above, so an erasure still revokes it.
+      if (c.RequireSetupRef && c.SetupId == null && c.SetupRef == null)
+      {
+        await tx.CommitAsync();
+        return new ConsentResolution { Outcome = ConsentOutcome.Recorded };
+      }
+
+      // 5. the setup this consent is for, re-read under the lock
       var setups = db.SavedCards.AsNoTracking().Where(x => x.UserId == c.UserId && x.Status == Pending);
       var setup = c.SetupId != null
         ? await db.SavedCards.AsNoTracking().FirstOrDefaultAsync(x => x.Id == c.SetupId && x.UserId == c.UserId && x.Status == Pending)
         : c.SetupRef != null
           ? await setups.FirstOrDefaultAsync(x => x.SetupRef == c.SetupRef)
           : await setups.OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync();
-      if (setup == null && c.Verdict == ConsentVerdict.Rejected && !c.FailSetupOnReject)
+      if (setup == null && dead && !c.FailSetupOnReject)
       {
         // a dead consent nobody is waiting for: nothing to keep, nothing worth revoking
-        await tx.RollbackAsync();
+        await tx.CommitAsync();
         return new ConsentResolution { Outcome = ConsentOutcome.Recorded };
       }
       if (setup == null)
@@ -478,14 +469,10 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         await tx.RollbackAsync();
         return new ConsentResolution { Outcome = ConsentOutcome.NotBound, Error = bound };
       }
+      led.CardId = setup.Id;
+      await db.SaveChangesAsync();
 
-      // 4. remember the id on the setup NOW: from here a wipe finds it (it also fails this setup)
-      var now = this.Now;
-      await db
-        .SavedCards.Where(x => x.Id == setup.Id && x.Status == Pending && x.ConsentId == null)
-        .ExecuteUpdateAsync(s => s.SetProperty(x => x.PendingConsentId, c.ConsentId).SetProperty(x => x.UpdatedAt, now));
-
-      switch (c.Verdict)
+      switch (verdict)
       {
         case ConsentVerdict.Pending:
           await tx.CommitAsync();
@@ -518,6 +505,34 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       logger.LogError(e, "Failed to resolve consent for {UserId}", c.UserId);
       db.ChangeTracker.Clear();
+      return e;
+    }
+  }
+
+  private static ConsentResolution Mismatch(string message) =>
+    new()
+    {
+      Outcome = ConsentOutcome.NotBound,
+      Error = new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, message),
+    };
+
+  // the setup row, read under the user lock (null: not this user's, or the user is gone)
+  public async Task<Result<SavedCard?>> GetSetupLocked(string userId, Guid setupId)
+  {
+    try
+    {
+      await using var tx = await db.Database.BeginTransactionAsync();
+      await this.LockUser(userId);
+      var live = await db.Users.AsNoTracking().AnyAsync(u => u.Id == userId && u.WipedAt == null);
+      var row = live
+        ? await db.SavedCards.AsNoTracking().FirstOrDefaultAsync(x => x.Id == setupId && x.UserId == userId)
+        : null;
+      await tx.RollbackAsync();
+      return row?.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read card setup {SetupId}", setupId);
       return e;
     }
   }
@@ -589,25 +604,6 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
   }
 
-  public async Task<Result<Unit>> Fail(Guid cardId)
-  {
-    try
-    {
-      var now = this.Now;
-      await db
-        .SavedCards.Where(x => x.Id == cardId && x.Status == Pending)
-        .ExecuteUpdateAsync(s =>
-          s.SetProperty(x => x.Status, Failed).SetProperty(x => x.UpdatedAt, now)
-        );
-      return new Unit();
-    }
-    catch (Exception e)
-    {
-      logger.LogError(e, "Failed to fail card setup {CardId}", cardId);
-      return e;
-    }
-  }
-
   public async Task<Result<SavedCard?>> RemoveCurrent(string userId)
   {
     try
@@ -638,39 +634,15 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
   }
 
-  public async Task<Result<SavedCard?>> MarkRemoved(Guid cardId)
-  {
-    try
-    {
-      await using var tx = await db.Database.BeginTransactionAsync();
-      var owner = await db.SavedCards.AsNoTracking().Where(x => x.Id == cardId).Select(x => x.UserId).FirstOrDefaultAsync();
-      if (owner == null)
-        return (SavedCard?)null;
-      await this.LockUser(owner);
-      var now = this.Now;
-      var n = await db
-        .SavedCards.Where(x => x.Id == cardId && (x.Status == Active || x.Status == Invalid))
-        .ExecuteUpdateAsync(s =>
-          s.SetProperty(x => x.Status, Removed).SetProperty(x => x.UpdatedAt, now)
-        );
-      if (n == 0)
-        return (SavedCard?)null;
-      var row = await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == cardId);
-      await this.QueueDisable(row.ConsentId, row.Id);
-      await tx.CommitAsync();
-      return row.ToDomain();
-    }
-    catch (Exception e)
-    {
-      logger.LogError(e, "Failed to mark card {CardId} removed", cardId);
-      return e;
-    }
-  }
-
   public async Task<Result<SavedCard?>> MarkInvalid(Guid cardId, string reason, DateTime at)
   {
     try
     {
+      var owner = await db.SavedCards.AsNoTracking().Where(x => x.Id == cardId).Select(x => x.UserId).FirstOrDefaultAsync();
+      if (owner == null)
+        return (SavedCard?)null;
+      await using var tx = await db.Database.BeginTransactionAsync();
+      await this.LockUser(owner);
       var when = Ms(at);
       var r = reason.Length > 256 ? reason[..256] : reason;
       var n = await db
@@ -681,7 +653,9 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
             .SetProperty(x => x.InvalidAt, when)
             .SetProperty(x => x.UpdatedAt, when)
         );
-      return n == 0 ? null : (await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == cardId)).ToDomain();
+      var row = n == 0 ? null : (await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == cardId)).ToDomain();
+      await tx.CommitAsync();
+      return row;
     }
     catch (Exception e)
     {
@@ -710,6 +684,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
           && x.Status == Invalid
           && x.InvalidAt == expected
           && x.Reactivations < max
+          && x.InvalidReason != CardCodes.ConsentDisabled
         )
         .ExecuteUpdateAsync(s =>
           s.SetProperty(x => x.Status, Active)

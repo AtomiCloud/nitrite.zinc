@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261214194504_AddCardOnFile")]
+    [Migration("20261214201142_AddCardOnFile")]
     partial class AddCardOnFile
     {
         /// <inheritdoc />
@@ -337,6 +337,39 @@ namespace App.Migrations
                     b.ToTable("PrioritySettings");
                 });
 
+            modelBuilder.Entity("App.Modules.Cards.Data.CardConsentData", b =>
+                {
+                    b.Property<string>("ConsentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid?>("CardId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("SeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Terminal")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<byte>("Verdict")
+                        .HasColumnType("smallint");
+
+                    b.HasKey("ConsentId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CardConsents");
+                });
+
             modelBuilder.Entity("App.Modules.Cards.Data.ConsentDisableJobData", b =>
                 {
                     b.Property<Guid>("Id")
@@ -434,10 +467,6 @@ namespace App.Migrations
                         .HasColumnType("character varying(4)");
 
                     b.Property<string>("PaymentMethodId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("PendingConsentId")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 

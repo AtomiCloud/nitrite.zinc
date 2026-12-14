@@ -123,7 +123,7 @@ public class CardSetupHardeningTests
 
     await h.Service.Complete("u1", setup.Id, "cst_1");
 
-    h.Repo.PendingConsents[setup.Id].Should().Be("cst_1", "an erasure now knows which consent to revoke");
+    h.Repo.Ledger.Should().ContainKey("cst_1", "an erasure now knows which consent to revoke");
   }
 
   [Fact]
@@ -132,7 +132,7 @@ public class CardSetupHardeningTests
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     await h.Service.HandleConsentEvent("cst_1");
-    h.Repo.PendingConsents.Should().ContainKey(setup.Id);
+    h.Repo.Ledger.Should().ContainKey("cst_1");
   }
 
   [Fact]

@@ -12,6 +12,23 @@ namespace App.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.CreateTable(
+                name: "CardConsents",
+                columns: table => new
+                {
+                    ConsentId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    UserId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    CardId = table.Column<Guid>(type: "uuid", nullable: true),
+                    Verdict = table.Column<byte>(type: "smallint", nullable: false),
+                    ReadAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    Terminal = table.Column<bool>(type: "boolean", nullable: false),
+                    SeenAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_CardConsents", x => x.ConsentId);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "ConsentDisableJobs",
                 columns: table => new
                 {
@@ -66,7 +83,6 @@ namespace App.Migrations
                     InvalidAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     Reactivations = table.Column<int>(type: "integer", nullable: false),
                     SetupRef = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
-                    PendingConsentId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                     CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     UpdatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
                 },
@@ -80,6 +96,11 @@ namespace App.Migrations
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Cascade);
                 });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_CardConsents_UserId",
+                table: "CardConsents",
+                column: "UserId");
 
             migrationBuilder.CreateIndex(
                 name: "IX_ConsentDisableJobs_ConsentId",
@@ -133,6 +154,9 @@ namespace App.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropTable(
+                name: "CardConsents");
+
             migrationBuilder.DropTable(
                 name: "ConsentDisableJobs");
 

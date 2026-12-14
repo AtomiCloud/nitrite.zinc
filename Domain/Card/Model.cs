@@ -134,6 +134,15 @@ public record ConsentClaim
 
   // is this consent really THIS setup's? run on the re-read row, under the lock
   public Func<SavedCard, CardOperationException?>? BoundTo { get; init; }
+
+  // when the gateway snapshot behind this claim was read; an older snapshot never overrides a newer one
+  public DateTime ReadAt { get; init; }
+
+  // the gateway says this consent is DISABLED (terminal: nothing later can make it usable again)
+  public bool Disabled { get; init; }
+
+  // strict mode and the consent names no setup: record it (so an erasure revokes it), never act on it
+  public bool RequireSetupRef { get; init; }
 }
 
 public enum ConsentOutcome
@@ -146,6 +155,8 @@ public enum ConsentOutcome
   Rejected,
   // no live setup (or the user is gone): the consent was queued for revocation
   Revoked,
+  // the gateway disabled it: the active card became Invalid, or an activation was blocked
+  Disabled,
   UserGone,
   NotBound,
 }
@@ -193,6 +204,9 @@ public static class CardCodes
   public const string Disabled = "card_disabled";
   public const string ConsentPredatesSetup = "consent_predates_setup";
   public const string SetupMismatch = "setup_mismatch";
+  // InvalidReason of a card whose consent the gateway disabled: it can never be revived by the customer
+  public const string ConsentDisabled = "consent_disabled";
+
   public const string UserUnavailable = "user_unavailable";
   public const string GatewayUnavailable = "gateway_unavailable";
 }

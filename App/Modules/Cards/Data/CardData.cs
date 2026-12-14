@@ -17,6 +17,29 @@ public class PaymentCustomerData
   public UserData? User { get; set; }
 }
 
+// Every gateway consent id ever seen for a user (append only) with the latest verdict. An erasure revokes
+// all of them; a terminal verdict (disabled / rejected) is sticky and blocks any later activation.
+public class CardConsentData
+{
+  [MaxLength(128)]
+  public string ConsentId { get; set; } = string.Empty;
+
+  [MaxLength(128)]
+  public string UserId { get; set; } = string.Empty;
+
+  public Guid? CardId { get; set; }
+
+  // ConsentVerdict of the newest snapshot
+  public byte Verdict { get; set; }
+
+  // when that snapshot was read from the gateway
+  public DateTime ReadAt { get; set; }
+
+  public bool Terminal { get; set; }
+
+  public DateTime SeenAt { get; set; }
+}
+
 // CARD-V1 section 2.3. Status: 0 Pending, 1 Active, 2 Invalid, 3 Removed, 4 Failed.
 // A unique partial index allows ONE current (Active or Invalid) card per user.
 public class SavedCardData
@@ -58,11 +81,6 @@ public class SavedCardData
   // minted at setup start; the consent must carry it (metadata.setup_ref)
   [MaxLength(64)]
   public string? SetupRef { get; set; }
-
-  // the consent id the moment we first see one for this setup (browser call or webhook), even before
-  // it is verified/activated: an erasure must be able to revoke it
-  [MaxLength(128)]
-  public string? PendingConsentId { get; set; }
 
   public DateTime CreatedAt { get; set; }
 

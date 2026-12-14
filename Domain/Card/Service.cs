@@ -19,7 +19,7 @@ public class CardService(
 
   public Task<Result<SavedCard?>> GetCurrent(string userId) => repo.GetCurrent(userId);
 
-  public bool CanReactivate(SavedCard card) => card.Reactivations < settings.ReactivationsPerCard;
+  public bool CanReactivate(SavedCard card) => card.Reactivations < settings.ReactivationsPerCard && card.InvalidReason != CardCodes.ConsentDisabled;
 
   public string CreateReactivationToken(SavedCard card) =>
     tokens.Create(card.UserId, card.Id, card.InvalidAt ?? card.UpdatedAt);
@@ -96,18 +96,22 @@ public class CardService(
     if (card == null || card.UserId != userId)
       return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.SetupNotFound, "Card setup not found");
 
-    // a webhook (or an earlier call) already activated this setup
-    if (card.Status is SavedCardStatus.Active or SavedCardStatus.Invalid && card.ConsentId != null)
-      return card;
-    if (card.Status != SavedCardStatus.Pending)
-      return Fail<SavedCard>(
-        CardFailureKind.Conflict,
-        CardCodes.SetupNotPending,
-        "This card setup is no longer pending"
-      );
     if (string.IsNullOrWhiteSpace(consentId))
-      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "consentId is required");
+    {
+      // nothing to decide: report the setup as it is NOW, read under the per-user lock
+      var now = await repo.GetSetupLocked(userId, setupId);
+      if (now.IsFailure())
+        return now.FailureOrDefault()!;
+      return now.SuccessOrDefault() switch
+      {
+        { Status: SavedCardStatus.Active or SavedCardStatus.Invalid } done => done,
+        { Status: SavedCardStatus.Pending } => Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "consentId is required"),
+        _ => Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup is no longer pending"),
+      };
+    }
 
+    // when the gateway snapshot below is read: an older snapshot never overrides a newer one
+    var readAt = clock.GetUtcNow().UtcDateTime;
     var consent = await gateway.GetConsent(consentId);
     if (consent.IsFailure())
       return consent.FailureOrDefault()!;
@@ -141,6 +145,8 @@ public class CardService(
         Verdict = verdict,
         Card = verdict == ConsentVerdict.Verified ? ToVerified(view) : null,
         FailSetupOnReject = true,
+        ReadAt = readAt,
+        Disabled = IsDisabled(view),
         BoundTo = s => this.BoundToSetup(s, view),
       }
     );
@@ -156,6 +162,8 @@ public class CardService(
         return r.Card!;
       case ConsentOutcome.AlreadyActive:
         return r.Card!;
+      case ConsentOutcome.Disabled:
+        return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "The card could not be verified");
       case ConsentOutcome.Recorded:
         // the customer is still in 3DS / action: nothing is wrong, the browser may retry
         return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.NotVerified, "The card is not verified yet");
@@ -171,6 +179,9 @@ public class CardService(
         return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup is no longer pending");
     }
   }
+
+  private static bool IsDisabled(ConsentView view) =>
+    view.Status.Equals("DISABLED", StringComparison.OrdinalIgnoreCase);
 
   private static VerifiedCard ToVerified(ConsentView view) =>
     new()
@@ -356,30 +367,13 @@ public class CardService(
       return new Unit();
 
     // never trust the webhook body: read the consent again from the gateway
+    var readAt = clock.GetUtcNow().UtcDateTime;
     var consent = await gateway.GetConsent(consentId);
     if (consent.IsFailure())
       return consent.FailureOrDefault()!;
     var view = consent.SuccessOrDefault();
     if (view == null)
       return new Unit();
-
-    var known = await repo.GetByConsentId(consentId);
-    if (known.IsFailure())
-      return known.FailureOrDefault()!;
-    if (known.SuccessOrDefault() is { } card)
-    {
-      // a consent disabled behind our back (dashboard) cannot be charged any more
-      if (
-        view.Status.Equals("DISABLED", StringComparison.OrdinalIgnoreCase)
-        && card.Status is SavedCardStatus.Active or SavedCardStatus.Invalid
-      )
-      {
-        var r = await repo.MarkRemoved(card.Id);
-        if (r.IsFailure())
-          return r.FailureOrDefault()!;
-      }
-      return new Unit();
-    }
 
     if (view.CustomerId == null)
       return new Unit();
@@ -389,13 +383,6 @@ public class CardService(
     if (user.SuccessOrDefault() is not { } userId)
     {
       logger.LogInformation("Consent {ConsentId} belongs to an unknown customer, ignored", consentId);
-      return new Unit();
-    }
-    // the setup is found by the id the consent carries, never by "newest pending". Without it
-    // (strict) the webhook cannot tell which setup the consent is for: the browser call decides.
-    if (view.SetupRef == null && settings.StrictConsentChecks)
-    {
-      logger.LogInformation("Consent {ConsentId} carries no setup id, left to the browser call", consentId);
       return new Unit();
     }
     var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues);
@@ -409,6 +396,10 @@ public class CardService(
         Verdict = verdict,
         Card = verdict == ConsentVerdict.Verified ? ToVerified(view) : null,
         FailSetupOnReject = false,
+        ReadAt = readAt,
+        Disabled = IsDisabled(view),
+        // strict + no setup id: recorded (an erasure still revokes it), left to the browser call
+        RequireSetupRef = view.SetupRef == null && settings.StrictConsentChecks,
         BoundTo = s => this.BoundToSetup(s, view),
       }
     );

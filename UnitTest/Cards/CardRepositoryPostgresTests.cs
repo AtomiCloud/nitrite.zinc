@@ -319,10 +319,9 @@ public class CardRepositoryPostgresTests
 
     var second = await r.Activate(c2.Id, Verified(consent));
 
-    // the unique consent index turns the race into "the consent is taken"
-    second.IsSuccess().Should().BeTrue();
-    second.SuccessOrDefault()!.Changed.Should().BeFalse();
-    second.SuccessOrDefault()!.Card.UserId.Should().Be(u1, "the consent stays with its first card");
+    // a consent belongs to one user: the other user's claim is refused and the first card is untouched
+    second.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.ConsentMismatch);
+    (await r.GetById(c1.Id)).SuccessOrDefault()!.Status.Should().Be(Domain.Card.SavedCardStatus.Active);
   }
 
   [Fact]
@@ -581,7 +580,113 @@ public class CardRepositoryPostgresTests
     (await Resolve(pendingClaim)).Outcome.Should().Be(ConsentOutcome.Recorded);
 
     await using var check = NewDb();
-    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id)).PendingConsentId.Should().Be(c);
+    (await check.CardConsents.AsNoTracking().SingleAsync(x => x.ConsentId == c)).UserId.Should().Be(user);
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id)).Status.Should().Be((byte)SavedCardStatus.Pending);
+  }
+
+  [Fact]
+  public async Task EveryConsentSeenOnASetupIsKeptNotJustTheLastOne()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var first = Cst();
+    var second = Cst();
+
+    foreach (var c in new[] { first, second })
+      await Resolve(Claim(user, c, setup.SetupRef!) with { Verdict = ConsentVerdict.Pending, Card = null });
+
+    await using var check = NewDb();
+    (await check.CardConsents.Where(x => x.UserId == user).Select(x => x.ConsentId).ToListAsync()).Should().BeEquivalentTo([first, second]);
+  }
+
+  [Fact]
+  public async Task ADisabledVerdictIsStickyAndBlocksALaterActivationFromAnOlderVerifiedSnapshot()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    var older = DateTime.UtcNow.AddSeconds(-5);
+    // the browser read VERIFIED at t0 ... the DISABLED webhook (read at t1) is decided first
+    (await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null, ReadAt = DateTime.UtcNow })).Outcome.Should().Be(ConsentOutcome.Recorded);
+
+    var browser = await Resolve(Claim(user, consent, setup.SetupRef!, setup.Id) with { ReadAt = older });
+
+    browser.Outcome.Should().Be(ConsentOutcome.Rejected);
+    await using var check = NewDb();
+    (await check.SavedCards.CountAsync(x => x.UserId == user && x.Status == 1)).Should().Be(0, "a disabled consent never becomes a card");
+  }
+
+  [Fact]
+  public async Task ADisabledWebhookRacingTheBrowserWinsWhicheverRunsFirst()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    ConsentResolution disabled,
+      browser;
+    await using (var gate = await UserLock.Take(user))
+    {
+      var t1 = Task.Run(() => Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null, ReadAt = DateTime.UtcNow }));
+      await Task.Delay(300);
+      var t2 = Task.Run(() => Resolve(Claim(user, consent, setup.SetupRef!, setup.Id) with { ReadAt = DateTime.UtcNow.AddSeconds(-5) }));
+      await Task.Delay(500);
+      await gate.Commit();
+      (disabled, browser) = (await t1, await t2);
+    }
+
+    disabled.Outcome.Should().Be(ConsentOutcome.Recorded);
+    browser.Outcome.Should().Be(ConsentOutcome.Rejected);
+    await using var check = NewDb();
+    (await check.SavedCards.CountAsync(x => x.UserId == user && x.Status == 1)).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task ADisabledActiveConsentMakesTheCardInvalidAndUnrevivable()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var setup = await Setup(user);
+    var consent = Cst();
+    (await Resolve(Claim(user, consent, setup.SetupRef!))).Outcome.Should().Be(ConsentOutcome.Activated);
+
+    var res = await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null });
+
+    res.Outcome.Should().Be(ConsentOutcome.Disabled);
+    res.Card!.Status.Should().Be(SavedCardStatus.Invalid);
+    res.Card.InvalidReason.Should().Be(CardCodes.ConsentDisabled);
+    var (repo, db) = Repo();
+    await using var _d = db;
+    (await repo.Reactivate(res.Card.Id, res.Card.InvalidAt, 5)).SuccessOrDefault().Should().BeNull("a disabled consent cannot be revived");
+  }
+
+  [Fact]
+  public async Task AStrictConsentWithNoSetupIdIsRecordedAndRevokedIfTheUserIsWiped()
+  {
+    if (Conn == null)
+      return;
+    var live = await NewUser();
+    var gone = await NewUser();
+    var c1 = Cst();
+    var c2 = Cst();
+    var strict = (string u, string c) => new ConsentClaim { UserId = u, ConsentId = c, Verdict = ConsentVerdict.Verified, Card = Verified(c), RequireSetupRef = true, ReadAt = DateTime.UtcNow };
+    var (repo, db) = Repo();
+    await using var _d = db;
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", gone);
+
+    (await Resolve(strict(live, c1))).Outcome.Should().Be(ConsentOutcome.Recorded);
+    (await Resolve(strict(gone, c2))).Outcome.Should().Be(ConsentOutcome.UserGone);
+
+    await using var check = NewDb();
+    (await check.CardConsents.CountAsync(x => x.ConsentId == c1)).Should().Be(1, "kept in the ledger so an erasure can revoke it");
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == c2)).Should().Be(1);
+    (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == c1)).Should().Be(0);
   }
 
   [Fact]

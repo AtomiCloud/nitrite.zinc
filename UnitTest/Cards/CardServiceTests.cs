@@ -353,7 +353,10 @@ public class CardServiceConsentWebhookTests
 
     (await h.Service.HandleConsentEvent("cst_1")).IsSuccess().Should().BeTrue();
 
-    h.Repo.Cards.Single().Status.Should().Be(SavedCardStatus.Removed);
+    var card = h.Repo.Cards.Single();
+    card.Status.Should().Be(SavedCardStatus.Invalid, "Invalid pauses its card bookings; Removed would just lose the card");
+    card.InvalidReason.Should().Be(CardCodes.ConsentDisabled);
+    h.Service.CanReactivate(card).Should().BeFalse("a disabled consent can never be revived by a click");
   }
 
   [Fact]

@@ -121,9 +121,15 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
     return Task.FromResult(((SavedCard?)this.Cards.First(x => x.Id == made.Id)).ToResult());
   }
 
-  public readonly Dictionary<Guid, string> PendingConsents = [];
+  // the consent ledger: every consent id seen per user, terminal verdicts sticky
+  public readonly Dictionary<string, (string UserId, bool Terminal)> Ledger = [];
 
   public readonly HashSet<string> WipedUsers = [];
+
+  public Task<Result<SavedCard?>> GetSetupLocked(string userId, Guid setupId) =>
+    Task.FromResult(
+      (this.WipedUsers.Contains(userId) ? null : this.Cards.FirstOrDefault(x => x.Id == setupId && x.UserId == userId)).ToResult()
+    );
 
   public Task<Result<ConsentResolution>> ResolveConsent(ConsentClaim c)
   {
@@ -135,36 +141,50 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       this.QueueRevocation(c.ConsentId);
       return Task.FromResult(Done(ConsentOutcome.UserGone));
     }
+    var terminalNow = c.Disabled || c.Verdict == ConsentVerdict.Rejected;
+    var before = this.Ledger.GetValueOrDefault(c.ConsentId);
+    if (before.UserId != null && before.UserId != c.UserId)
+      return Task.FromResult(Done(ConsentOutcome.NotBound, err: new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, "taken")));
+    this.Ledger[c.ConsentId] = (c.UserId, before.Terminal || terminalNow);
+    var verdict = before.Terminal && c.Verdict == ConsentVerdict.Verified ? ConsentVerdict.Rejected : c.Verdict;
+    var dead = terminalNow || before.Terminal;
+
     var holder = this.Cards.FirstOrDefault(x => x.ConsentId == c.ConsentId);
     if (holder != null)
     {
       if (Current(holder))
-        return Task.FromResult(
-          holder.UserId == c.UserId
-            ? Done(ConsentOutcome.AlreadyActive, holder)
-            : Done(ConsentOutcome.NotBound, err: new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, "taken"))
-        );
+      {
+        if (holder.UserId != c.UserId)
+          return Task.FromResult(Done(ConsentOutcome.NotBound, err: new CardOperationException(CardFailureKind.Conflict, CardCodes.ConsentMismatch, "taken")));
+        if (dead && holder.Status == SavedCardStatus.Active)
+        {
+          var inv = holder with { Status = SavedCardStatus.Invalid, InvalidReason = CardCodes.ConsentDisabled, InvalidAt = this.Now, UpdatedAt = this.Now };
+          this.Put(inv);
+          return Task.FromResult(Done(ConsentOutcome.Disabled, inv));
+        }
+        return Task.FromResult(Done(dead ? ConsentOutcome.Disabled : ConsentOutcome.AlreadyActive, holder));
+      }
       this.QueueRevocation(c.ConsentId);
       return Task.FromResult(Done(ConsentOutcome.Revoked));
     }
+    if (c.RequireSetupRef && c.SetupId == null && c.SetupRef == null)
+      return Task.FromResult(Done(ConsentOutcome.Recorded));
     var setup = c.SetupId != null
       ? this.Cards.FirstOrDefault(x => x.Id == c.SetupId && x.UserId == c.UserId && x.Status == SavedCardStatus.Pending)
       : c.SetupRef != null
         ? this.Cards.FirstOrDefault(x => x.UserId == c.UserId && x.SetupRef == c.SetupRef && x.Status == SavedCardStatus.Pending)
         : this.Cards.Where(x => x.UserId == c.UserId && x.Status == SavedCardStatus.Pending).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+    if (setup == null && dead && !c.FailSetupOnReject)
+      return Task.FromResult(Done(ConsentOutcome.Recorded));
     if (setup == null)
     {
-      if (c.Verdict == ConsentVerdict.Rejected && !c.FailSetupOnReject)
-        return Task.FromResult(Done(ConsentOutcome.Recorded));
       this.QueueRevocation(c.ConsentId);
       return Task.FromResult(Done(ConsentOutcome.Revoked));
     }
     var bound = c.BoundTo?.Invoke(setup);
     if (bound != null)
       return Task.FromResult(Done(ConsentOutcome.NotBound, err: bound));
-    if (setup.ConsentId == null)
-      this.PendingConsents[setup.Id] = c.ConsentId;
-    switch (c.Verdict)
+    switch (verdict)
     {
       case ConsentVerdict.Pending:
         return Task.FromResult(Done(ConsentOutcome.Recorded, setup));

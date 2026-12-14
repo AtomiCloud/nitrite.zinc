@@ -75,19 +75,13 @@ public interface ICardRepository
   // idempotent: returns the stored customer id if the user already has one
   Task<Result<string>> SaveCustomer(string userId, string customerId);
 
-  // one transaction: the card becomes Active, the old current card Removed.
-  // No-op (Changed=false) when the card is already Active with this consent.
-  Task<Result<CardActivation>> Activate(Guid cardId, VerifiedCard verified);
-
-  Task<Result<Unit>> Fail(Guid cardId);
+  // the setup row read under the per-user lock
+  Task<Result<SavedCard?>> GetSetupLocked(string userId, Guid setupId);
 
   // current card -> Removed; the removed card, or null when there was none
   Task<Result<SavedCard?>> RemoveCurrent(string userId);
 
   // CARD-V1 section 2.5 (used by the decline path): Active -> Invalid
-  // the user's current card is gone for good (gateway said its consent is disabled)
-  Task<Result<SavedCard?>> MarkRemoved(Guid cardId);
-
   Task<Result<SavedCard?>> MarkInvalid(Guid cardId, string reason, DateTime at);
 
   // Invalid -> Active only while InvalidAt still equals expectedInvalidAt (so a

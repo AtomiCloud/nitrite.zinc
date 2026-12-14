@@ -39,6 +39,8 @@ public class MainDbContext(
 
   public DbSet<ConsentDisableJobData> ConsentDisableJobs { get; set; }
 
+  public DbSet<CardConsentData> CardConsents { get; set; }
+
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
   public DbSet<GatewayFeeData> GatewayFees { get; set; }
@@ -290,6 +292,9 @@ public class MainDbContext(
       .IsUnique()
       .HasFilter("\"Status\" = 0")
       .HasDatabaseName("IX_SavedCards_UserId_Pending");
+    var cardConsent = modelBuilder.Entity<CardConsentData>();
+    cardConsent.HasKey(x => x.ConsentId);
+    cardConsent.HasIndex(x => x.UserId);
     var disableJob = modelBuilder.Entity<ConsentDisableJobData>();
     disableJob.HasIndex(x => x.ConsentId).IsUnique();
     disableJob.HasIndex(x => x.DoneAt);
