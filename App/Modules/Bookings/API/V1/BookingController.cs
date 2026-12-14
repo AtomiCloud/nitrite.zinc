@@ -486,7 +486,7 @@ public class BookingController(
   // them): [ApiController] would otherwise infer [FromQuery] for these simple
   // types and silently bind both to null, dropping the amount on every
   // completion
-  [Authorize(Policy = AuthPolicies.AdminOrTin)]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpPost("complete/{id:guid}")]
   [Consumes(MediaTypeNames.Multipart.FormData)]
   public async Task<ActionResult<BookingPrincipalRes>> Complete(
@@ -514,6 +514,13 @@ public class BookingController(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
     );
+  }
+
+  // caller class: the tin worker (machine). The same behaviour as Complete; admins use the original route.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/complete/{id:guid}"), Consumes(MediaTypeNames.Multipart.FormData)]
+  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency)
+  {
+    return this.Complete(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency);
   }
 
   // The tin backfill worklist: bookings of the queried status (default
@@ -662,11 +669,18 @@ public class BookingController(
     );
   }
 
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpGet("counts")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("counts")]
   public async Task<ActionResult<IEnumerable<BookingCountRes>>> CountStatus()
   {
     var x = await service.Count().Then(x => x.Select(c => c.ToRes()), Errors.MapAll);
     return this.ReturnResult(x);
+  }
+
+  // caller class: the tin worker (machine). The same behaviour as CountStatus; admins use the original route.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine/counts")]
+  public Task<ActionResult<IEnumerable<BookingCountRes>>> MachineCountStatus()
+  {
+    return this.CountStatus();
   }
 
   [Authorize, HttpGet("counts/{Direction}/{Date}")]
@@ -700,7 +714,7 @@ public class BookingController(
   // force=false (default, used by the reverter cron) additionally requires the
   // booking to have been in Buying for over 5 minutes; force=true (admin UI)
   // skips the age check and also accepts RequireManualIntervention.
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("revert/{id:guid}")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("revert/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> Revert(Guid id, [FromQuery] bool force = false)
   {
     var x = await service
@@ -711,6 +725,13 @@ public class BookingController(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
     );
+  }
+
+  // caller class: the tin worker (machine). The same behaviour as Revert; admins use the original route.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/revert/{id:guid}")]
+  public Task<ActionResult<BookingPrincipalRes>> MachineRevert(Guid id, [FromQuery] bool force = false)
+  {
+    return this.Revert(id, force);
   }
 
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refund/{id:guid}")]

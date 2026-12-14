@@ -42,12 +42,12 @@ public sealed class CacheBreaker(TimeProvider? clock = null)
     try
     {
       var result = await call().WaitAsync(CallTimeout, this.time);
-      this.Record(true);
+      this.Record(true, force);
       return result;
     }
     catch (Exception)
     {
-      this.Record(false);
+      this.Record(false, force);
       return fallback;
     }
   }
@@ -60,22 +60,27 @@ public sealed class CacheBreaker(TimeProvider? clock = null)
     try
     {
       var result = await call().WaitAsync(CallTimeout, this.time);
-      this.Record(true);
+      this.Record(true, force);
       return (true, result);
     }
     catch (Exception)
     {
-      this.Record(false);
+      this.Record(false, force);
       return (false, fallback);
     }
   }
 
-  private void Record(bool ok)
+  private void Record(bool ok, bool force)
   {
     var opened = false;
     lock (this.gate)
     {
       var now = this.time.GetUtcNow();
+      // a forced call (a write's delete) made while the open window is still
+      // running says nothing about recovery: only a normal trial call AFTER the
+      // window may close the breaker, and a forced result never moves the backoff
+      if (force && this.openUntil is { } window && now < window)
+        return;
       this.recent.Enqueue((now, ok));
       while (this.recent.Count > 0 && now - this.recent.Peek().At > RateWindow)
         this.recent.Dequeue();

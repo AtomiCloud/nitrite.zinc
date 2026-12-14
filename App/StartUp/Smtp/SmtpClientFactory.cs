@@ -20,6 +20,11 @@ public class SmtpClientFactory(
     // Create a new client with logger if the configuration exists
     if (!configurations.TryGetValue(key, out var config)) throw new ApplicationException($"Mailbox not found: {key}");
     
+    // the transport is checked where the client is built too, not only at startup
+    var landscape = serviceProvider.GetRequiredService<IOptions<AppOption>>().Value.Landscape;
+    if (SmtpTransportPolicy.Violation(key, config, landscape) is { } violation)
+      throw new ApplicationException(violation);
+
     var logger = serviceProvider.GetRequiredService<ILogger<NativeSmtpClient>>();
     var native = new NativeSmtpClient(config, key, logger);
     ISmtpClient client = new GatedSmtpClient(

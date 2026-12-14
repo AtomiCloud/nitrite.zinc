@@ -5,7 +5,7 @@ namespace App.StartUp.Options;
 // recipients; every other landscape stays on sandbox/fixtures and allowlists.
 public static class LandscapePolicy
 {
-  public static readonly string[] Local = ["local", "lapras"];
+  public static readonly string[] Local = ["local", "lapras", "tauros"];
 
   public static readonly string[] Serving = ["raichu"];
 

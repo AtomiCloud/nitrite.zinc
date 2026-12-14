@@ -1378,6 +1378,12 @@
             },
             "AllowLive": {
               "type": "boolean"
+            },
+            "Binding": {
+              "type": "string"
+            },
+            "TargetLandscape": {
+              "type": "string"
             }
           }
         }

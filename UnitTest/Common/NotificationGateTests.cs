@@ -2,6 +2,7 @@ using App.StartUp.Options;
 using App.StartUp.Smtp;
 using CSharp_Result;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -131,5 +132,36 @@ public class NotificationGateTests
     t.Sent.Should().Be(0);
     t.Suppressed.Should().Be(3);
     inner.Sent.Should().BeEmpty();
+  }
+
+  [Theory]
+  [InlineData("127.0.0.1", "local", true)]
+  [InlineData("localhost", "tauros", true)]
+  [InlineData("::1", "lapras", true)]
+  [InlineData("smtp.larksuite.com", "pichu", false)]
+  [InlineData("email-smtp.ap-southeast-1.amazonaws.com", "local", false)]
+  [InlineData("email-smtp.ap-southeast-1.amazonaws.com", "raichu", true)]
+  [InlineData("127.0.0.1.evil.test", "pikachu", false)]
+  public void Smtp_transport_must_be_a_loopback_catcher_outside_serving(string host, string landscape, bool ok)
+  {
+    (SmtpTransportPolicy.Violation("TRANSACTIONAL", new SmtpOption { Host = host }, landscape) is null)
+      .Should().Be(ok);
+  }
+
+  [Fact]
+  public void Every_checked_in_landscape_overlay_satisfies_the_transport_and_recipient_policy()
+  {
+    var dir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config");
+    foreach (var landscape in new[] { "local", "lapras", "tauros", "pichu", "pikachu", "raichu" })
+    {
+      var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+        .AddYamlFile(Path.Combine(dir, "settings.yaml"))
+        .AddYamlFile(Path.Combine(dir, $"settings.{landscape}.yaml"), optional: true)
+        .Build();
+      var smtp = cfg.GetSection("Smtp").Get<Dictionary<string, SmtpOption>>()!;
+      SmtpTransportPolicy.Violation(smtp, landscape).Should().BeNull(landscape);
+      NotificationPolicy.Violation(cfg.GetSection("Notification").Get<NotificationOption>()!, landscape)
+        .Should().BeNull(landscape);
+    }
   }
 }

@@ -9,8 +9,8 @@ namespace App.StartUp.Services;
 public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStore, IDisposable
 {
   private const string FillScript =
-    "if redis.call('GET', KEYS[1]) == false then redis.call('SET', KEYS[1], '0') end "
-    + "if tonumber(redis.call('GET', KEYS[1])) == tonumber(ARGV[1]) then "
+    "local v = redis.call('GET', KEYS[1]) if v == false then v = '0' end "
+    + "if tonumber(v) == tonumber(ARGV[1]) then "
     + "redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3]) return 1 end return 0";
 
   private readonly object gate = new();
@@ -52,11 +52,11 @@ public sealed class RedisAcceleratorStore(CacheOption config) : IAcceleratorStor
 
   public async Task<long> Increment(string key) => await (await this.Db()).StringIncrementAsync(key);
 
-  public async Task<bool> SetIfEpoch(string epochKey, long expected, string key, string value, TimeSpan ttl)
+  public async Task<bool> SetIfVersion(string versionKey, long expected, string key, string value, TimeSpan ttl)
   {
     var r = await (await this.Db()).ScriptEvaluateAsync(
       FillScript,
-      [epochKey, key],
+      [versionKey, key],
       [expected, value, (long)ttl.TotalMilliseconds]
     );
     return (long)r == 1;

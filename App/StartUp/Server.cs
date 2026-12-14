@@ -352,11 +352,16 @@ public class Server(
       webapp.Services.GetRequiredService<DrainState>(),
       DrainTimings.Default,
       webapp.StopAsync,
-      async () =>
+      () =>
       {
-        // Npgsql pools are process-global, owned only by this process's DbContexts
-        NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate (offloaded by Close)
-        await Task.CompletedTask;
+        // clear exactly the pools this process owns (its configured databases),
+        // not every Npgsql pool; sends Postgres Terminate
+        foreach (var db in webapp.Services.GetRequiredService<IOptionsMonitor<Dictionary<string, DatabaseOption>>>().CurrentValue.Values)
+        {
+          using var owned = new NpgsqlConnection(DatabaseService.ConnectionString(db));
+          NpgsqlConnection.ClearPool(owned);
+        }
+        return Task.CompletedTask;
       },
       async () =>
       {

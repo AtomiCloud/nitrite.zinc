@@ -2,6 +2,7 @@ using System.Reflection;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Payments.API.V1;
 using App.Modules.Schedules.API.V1;
+using App.Modules.Withdrawals.API.V1;
 using App.StartUp.Options.Auth;
 using App.StartUp.Registry;
 using FluentAssertions;
@@ -52,10 +53,18 @@ public class CallerClassPolicyTests
       { typeof(BookingController), "Refund", AuthPolicies.OnlyAdmin },
       { typeof(BookingController), "CompleteNoCollect", AuthPolicies.OnlyAdmin },
       { typeof(BookingController), "TicketHealth", AuthPolicies.OnlyAdmin },
-      // dual-use by design today: tin's automated path AND the admin manual override
-      { typeof(BookingController), "Complete", AuthPolicies.AdminOrTin },
-      { typeof(BookingController), "Revert", AuthPolicies.AdminOrTin },
-      { typeof(BookingController), "CountStatus", AuthPolicies.AdminOrTin },
+      { typeof(ScheduleController), "Latest", AuthPolicies.OnlyTin },
+      // formerly shared: the admin route and a separate machine entry point per caller class
+      { typeof(BookingController), "Complete", AuthPolicies.OnlyAdmin },
+      { typeof(BookingController), "MachineComplete", AuthPolicies.OnlyTin },
+      { typeof(BookingController), "Revert", AuthPolicies.OnlyAdmin },
+      { typeof(BookingController), "MachineRevert", AuthPolicies.OnlyTin },
+      { typeof(BookingController), "CountStatus", AuthPolicies.OnlyAdmin },
+      { typeof(BookingController), "MachineCountStatus", AuthPolicies.OnlyTin },
+      { typeof(WithdrawalController), "Approve", AuthPolicies.OnlyAdmin },
+      { typeof(WithdrawalController), "MachineApprove", AuthPolicies.OnlyTin },
+      { typeof(WithdrawalController), "Reconcile", AuthPolicies.OnlyAdmin },
+      { typeof(WithdrawalController), "MachineReconcile", AuthPolicies.OnlyTin },
     };
 
   [Theory]
@@ -130,5 +139,37 @@ public class CallerClassPolicyTests
     string policy, string role, bool ok)
   {
     (await Allowed(policy, role)).Should().Be(ok);
+  }
+
+  // no route of any controller may use the shared AdminOrTin policy any more
+  [Fact]
+  public void No_route_uses_the_shared_policy()
+  {
+    var offenders = typeof(BookingController).Assembly
+      .GetTypes()
+      .Where(t => typeof(Microsoft.AspNetCore.Mvc.ControllerBase).IsAssignableFrom(t))
+      .SelectMany(t => t.GetMethods().Select(m => (t, m)))
+      .Where(x => x.m.GetCustomAttributes<AuthorizeAttribute>().Any(a => a.Policy == AuthPolicies.AdminOrTin))
+      .Select(x => $"{x.t.Name}.{x.m.Name}")
+      .ToArray();
+    offenders.Should().BeEmpty();
+  }
+
+  // route-level admission over fixture identities: for every former dual route the
+  // machine entry admits only tin and the admin entry admits only admin
+  [Theory]
+  [InlineData(typeof(BookingController), "Complete", "MachineComplete")]
+  [InlineData(typeof(BookingController), "Revert", "MachineRevert")]
+  [InlineData(typeof(BookingController), "CountStatus", "MachineCountStatus")]
+  [InlineData(typeof(WithdrawalController), "Approve", "MachineApprove")]
+  [InlineData(typeof(WithdrawalController), "Reconcile", "MachineReconcile")]
+  public async Task Each_former_dual_route_admits_exactly_one_caller_class(Type c, string admin, string machine)
+  {
+    var adminPolicy = PolicyOf(c, admin)!;
+    var machinePolicy = PolicyOf(c, machine)!;
+    (await Allowed(adminPolicy, "admin")).Should().BeTrue();
+    (await Allowed(adminPolicy, "tin")).Should().BeFalse();
+    (await Allowed(machinePolicy, "tin")).Should().BeTrue();
+    (await Allowed(machinePolicy, "admin")).Should().BeFalse();
   }
 }

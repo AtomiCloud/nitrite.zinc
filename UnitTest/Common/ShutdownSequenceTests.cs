@@ -63,7 +63,7 @@ public class ShutdownSequenceTests
       }
     );
 
-    (await seq.RunAsync()).Should().Be(0);
+    (await seq.RunAsync()).Should().Be(1, "an in-flight drain timeout is incomplete");
     log.Should().Equal("db", "cache");
   }
 
@@ -84,7 +84,7 @@ public class ShutdownSequenceTests
   }
 
   [Fact]
-  public async Task AHangingDbClose_StillAttemptsTheCacheClose_UnderOneSharedDeadline()
+  public async Task AHangingDbClose_DoesNotStartTheCacheCloseConcurrently_AndIsIncomplete()
   {
     var log = new List<string>();
     var seq = new ShutdownSequence(
@@ -98,8 +98,8 @@ public class ShutdownSequenceTests
     var sw = System.Diagnostics.Stopwatch.StartNew();
     (await seq.RunAsync()).Should().Be(1);
     sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
-    await Task.Delay(200); // the cache close is attempted on the pool, bounded by the same deadline
-    log.Should().Equal("cache");
+    await Task.Delay(200);
+    log.Should().BeEmpty("the cache close must not start while the DB close is still running");
   }
 
   [Fact]
@@ -120,5 +120,21 @@ public class ShutdownSequenceTests
     var sw = System.Diagnostics.Stopwatch.StartNew();
     (await seq.RunAsync()).Should().Be(1);
     sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+  }
+
+  [Fact]
+  public async Task AServerStopTimeout_IsAnIncompleteDrain_ButStillClosesConnections()
+  {
+    var log = new List<string>();
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(1)),
+      async ct => await Task.Delay(Timeout.Infinite, ct),
+      () => { log.Add("db"); return Task.CompletedTask; },
+      () => { log.Add("cache"); return Task.CompletedTask; }
+    );
+
+    (await seq.RunAsync()).Should().Be(1);
+    log.Should().Equal("db", "cache");
   }
 }
