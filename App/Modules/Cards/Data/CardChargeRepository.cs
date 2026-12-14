@@ -309,6 +309,121 @@ public class CardChargeRepository(
     }
   }
 
+  public async Task<Result<CardCharge?>> StartCapture(Guid bookingId)
+  {
+    try
+    {
+      // the per-user lock first (shared with erasure and every card decision); no WipedAt predicate:
+      // the ticket is delivered either way, the erasure refuses while a charge is unsettled
+      await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0})",
+        bookingId
+      );
+      var now = this.Now;
+      var authorized = (byte)CardChargeState.Authorized;
+      var capturing = (byte)CardChargeState.Capturing;
+      var n = await db
+        .CardCharges.Where(x => x.BookingId == bookingId && x.State == authorized && x.IntentId != null)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, capturing)
+            .SetProperty(x => x.UpdatedAt, now)
+            .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
+            .SetProperty(x => x.ReconcileAttempts, 0)
+        );
+      if (n == 0)
+        return (CardCharge?)null;
+      var row = await db.CardCharges.AsNoTracking().FirstAsync(x => x.BookingId == bookingId && x.State == capturing);
+      return row.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to start the capture of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> MarkCaptured(Guid id, decimal amount)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.Capturing;
+      var to = (byte)CardChargeState.Captured;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, to).SetProperty(x => x.CapturedAmount, amount).SetProperty(x => x.UpdatedAt, now)
+        );
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark charge {ChargeId} captured", id);
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> MarkCaptureFailed(Guid id, string? code)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.Capturing;
+      var to = (byte)CardChargeState.CaptureFailed;
+      var c = code is { Length: > 128 } ? code[..128] : code;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, to).SetProperty(x => x.DeclineCode, c).SetProperty(x => x.UpdatedAt, now)
+        );
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark charge {ChargeId} capture-failed", id);
+      return e;
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit)
+  {
+    try
+    {
+      var now = this.Now;
+      var capturing = (byte)CardChargeState.Capturing;
+      var rows = await db
+        .CardCharges.AsNoTracking()
+        .Where(x => x.State == capturing && x.UpdatedAt < olderThan && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
+        .OrderBy(x => x.NextAttemptAt ?? x.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list capturing charges");
+      return e;
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListByState(CardChargeState state, int limit)
+  {
+    try
+    {
+      var st = (byte)state;
+      var rows = await db.CardCharges.AsNoTracking().Where(x => x.State == st).OrderBy(x => x.UpdatedAt).Take(limit).ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list charges by state");
+      return e;
+    }
+  }
+
   public async Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
   {
     try

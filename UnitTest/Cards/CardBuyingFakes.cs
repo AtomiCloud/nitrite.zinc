@@ -176,6 +176,44 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
     return Task.FromResult(n.ToResult());
   }
 
+  public Task<Result<CardCharge?>> StartCapture(Guid bookingId)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null);
+    if (c == null)
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var moved = c with { State = CardChargeState.Capturing };
+    this.Put(moved);
+    return Task.FromResult(((CardCharge?)moved).ToResult());
+  }
+
+  public Task<Result<bool>> MarkCaptured(Guid id, decimal amount)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.Captured, CapturedAmount = amount });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<bool>> MarkCaptureFailed(Guid id, string? code)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.CaptureFailed, DeclineCode = code });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.Capturing && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListByState(CardChargeState state, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == state).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
   public Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
   {
     var c = this.Charges.First(x => x.Id == chargeId);
@@ -195,6 +233,14 @@ public sealed class FakePayGateway : ICardPaymentGateway
 
   public readonly List<CardAuthRequest> Auths = [];
   public readonly List<string> Voids = [];
+  public readonly List<string> Captures = [];
+  public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
+
+  public Task<CaptureOutcome> Capture(CardCharge charge)
+  {
+    this.Captures.Add(charge.IntentId ?? "");
+    return Task.FromResult(this.CaptureAnswer(charge));
+  }
   public bool VoidSucceeds = true;
   public Action? OnAuthorize;
 

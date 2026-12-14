@@ -32,7 +32,8 @@ public class BookingServicePrioritizeTests
     PrioritySettingsRecord? settings = null,
     bool allowlisted = false,
     bool walletInsufficient = false,
-    UserRecord? user = null
+    UserRecord? user = null,
+    Domain.Card.ICardSettlement? settlement = null
   )
   {
     var repo = new FakeBookingRepository(booking);
@@ -52,7 +53,8 @@ public class BookingServicePrioritizeTests
       new FakePrioritySettingsRepository(settings),
       new FakePriorityAccessRepository(allowlisted),
       new FakeUserRepository(user),
-      NullLogger<BookingService>.Instance
+      NullLogger<BookingService>.Instance,
+      settlement: settlement
     );
     return (service, repo, wallet, txn);
   }
@@ -180,6 +182,139 @@ public class BookingServicePrioritizeTests
     result.SuccessOrDefault()!.Priority.Should().BeTrue();
   }
 
+  // ---- CARD-V1 WP6: capture on complete, void on every exit without a ticket ----
+
+  private sealed class FakeSettlement : Domain.Card.ICardSettlement
+  {
+    public readonly List<string> Calls = [];
+    public bool HasCharge = true;
+
+    public Task<Result<Domain.Card.CardCharge?>> BeginCapture(Guid bookingId)
+    {
+      this.Calls.Add("begin");
+      Domain.Card.CardCharge? c = this.HasCharge
+        ? new Domain.Card.CardCharge
+        {
+          Id = Guid.NewGuid(),
+          BookingId = bookingId,
+          SavedCardId = Guid.NewGuid(),
+          UserId = "user-1",
+          Amount = 1m,
+          State = Domain.Card.CardChargeState.Capturing,
+          CreatedAt = DateTime.UtcNow,
+          UpdatedAt = DateTime.UtcNow,
+        }
+        : null;
+      return Task.FromResult(c.ToResult());
+    }
+
+    public Task Capture(Domain.Card.CardCharge charge)
+    {
+      this.Calls.Add("capture");
+      return Task.CompletedTask;
+    }
+
+    public Task ReleaseHold(Guid bookingId)
+    {
+      this.Calls.Add("release");
+      return Task.CompletedTask;
+    }
+
+    public Task<int> RetryCaptures(DateTime olderThan, int limit = 50) => Task.FromResult(0);
+
+    public Task<Result<bool>> AdminVoid(Guid chargeId) => Task.FromResult(true.ToResult());
+  }
+
+  [Fact]
+  public async Task Completing_a_card_booking_starts_the_capture_in_the_transaction_and_captures_after_it_without_touching_the_wallet()
+  {
+    var b = AsCard(BookingWith(BookStatus.Buying));
+    var st = new FakeSettlement();
+    var (service, repo, wallet, txn) = Make(b, settlement: st);
+
+    var r = await service.Complete(b.Principal.Id, "BN", "TN", new MemoryStream());
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    st.Calls.Should().Equal("begin", "capture");
+    wallet.BookEndCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty("a card booking writes no wallet ledger row");
+    repo.StatusWrites.Should().NotBeEmpty();
+  }
+
+  [Fact]
+  public async Task A_card_booking_without_an_authorised_charge_still_completes_and_captures_nothing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Buying));
+    var st = new FakeSettlement { HasCharge = false };
+    var (service, _, _, _) = Make(b, settlement: st);
+
+    var r = await service.Complete(b.Principal.Id, "BN", "TN", new MemoryStream());
+
+    r.IsSuccess().Should().BeTrue("the ticket is delivered either way");
+    st.Calls.Should().Equal("begin");
+  }
+
+  [Fact]
+  public async Task Completing_a_wallet_booking_never_touches_the_card_settlement()
+  {
+    var b = BookingWith(BookStatus.Buying);
+    var st = new FakeSettlement();
+    var (service, _, wallet, _) = Make(b, settlement: st);
+
+    (await service.Complete(b.Principal.Id, "BN", "TN", new MemoryStream())).IsSuccess().Should().BeTrue();
+
+    st.Calls.Should().BeEmpty();
+    wallet.BookEndCalls.Should().Be(1);
+  }
+
+  public static TheoryData<string, BookStatus> Exits =>
+    new()
+    {
+      { "Revert", BookStatus.Buying },
+      { "RecoverRevert", BookStatus.Recovering },
+      { "Cancel", BookStatus.Pending },
+      { "Duplicate", BookStatus.Recovering },
+      { "Refund", BookStatus.Pending },
+    };
+
+  [Theory]
+  [MemberData(nameof(Exits))]
+  public async Task Every_exit_without_a_ticket_releases_the_card_hold_after_the_commit_and_moves_no_wallet_money(string op, BookStatus from)
+  {
+    var b = AsCard(BookingWith(from));
+    var st = new FakeSettlement();
+    var (service, repo, wallet, txn) = Make(b, settlement: st);
+    var id = b.Principal.Id;
+
+    var failure = op switch
+    {
+      "Revert" => (await service.Revert(id, true)).FailureOrDefault(),
+      "RecoverRevert" => (await service.RecoverRevert(id, new RecoveryPolicy { MaxRetries = 5, MaxWindow = TimeSpan.FromDays(365), MinDepartureLead = TimeSpan.FromDays(-3650) })).FailureOrDefault(),
+      "Cancel" => (await service.Cancel(null, id)).FailureOrDefault(),
+      "Duplicate" => (await service.Duplicate(id)).FailureOrDefault(),
+      _ => (await service.Refund(id)).FailureOrDefault(),
+    };
+
+    failure.Should().BeNull();
+    st.Calls.Should().Equal("release");
+    wallet.BookEndCalls.Should().Be(0);
+    wallet.DepositCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.StatusWrites.Should().NotBeEmpty();
+  }
+
+  [Fact]
+  public async Task A_refused_exit_releases_nothing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var st = new FakeSettlement();
+    var (service, _, _, _) = Make(b, settlement: st);
+
+    (await service.Revert(b.Principal.Id, true)).IsFailure().Should().BeTrue();
+
+    st.Calls.Should().BeEmpty();
+  }
+
   // ---- CARD-V1 WP5: a card booking never moves wallet money ----
 
   private static Booking AsCard(Booking b) =>
@@ -230,10 +365,8 @@ public class BookingServicePrioritizeTests
   public static TheoryData<string> Settling_transitions_refuse_a_card_booking_until_capture_and_refund_landData =>
     new()
     {
-      { "Duplicate" },
-      { "Refund" },
       { "Terminate" },
-      { "Complete" },
+      { "CompleteNoCollect" },
     };
 
   [Theory]
@@ -246,10 +379,8 @@ public class BookingServicePrioritizeTests
 
     Result<object?> r = op switch
     {
-      "Duplicate" => (await service.Duplicate(id)).Then(x => (object?)x, Errors.MapNone),
-      "Refund" => (await service.Refund(id)).Then(x => (object?)x, Errors.MapNone),
       "Terminate" => (await service.Terminate("user-1", id, DateTime.UtcNow)).Then(x => (object?)x, Errors.MapNone),
-      _ => (await service.Complete(id, "BN", "TN", new MemoryStream())).Then(x => (object?)x, Errors.MapNone),
+      _ => (await service.CompleteNoCollect(id, "BN", "TN", new MemoryStream())).Then(x => (object?)x, Errors.MapNone),
     };
 
     r.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
@@ -1125,7 +1256,7 @@ public class BookingServicePrioritizeTests
     ) => throw new NotImplementedException();
 
     public Task<Result<BookingPrincipal?>> IncrementRecoveryRetries(Guid id) =>
-      throw new NotImplementedException();
+      Task.FromResult(((BookingPrincipal?)booking?.Principal).ToResult());
 
     public Task<Result<IEnumerable<BookingPrincipal>>> Search(BookingSearch search) =>
       throw new NotImplementedException();

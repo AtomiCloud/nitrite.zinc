@@ -263,6 +263,50 @@ public class AirwallexCardPaymentGateway(
     }
   }
 
+  public async Task<CaptureOutcome> Capture(CardCharge charge)
+  {
+    if (charge.IntentId == null)
+      return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = "no_intent" };
+    try
+    {
+      var r = await client.CaptureCardIntent(
+        charge.IntentId,
+        new AirwallexCaptureCardIntentReq { RequestId = $"ssk_{charge.Id:N}", Amount = charge.Amount }
+      );
+      if (r.IsSuccess())
+      {
+        var i = r.SuccessOrDefault()!;
+        // a 2xx is not proof: the intent must say it captured, for what we asked, in our currency
+        if (i.Status == "SUCCEEDED" && i.CapturedAmount == charge.Amount && i.Currency == Currency)
+          return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = i.CapturedAmount };
+        return await this.ReadBack(charge);
+      }
+      if (r.FailureOrDefault() is AirwallexCardApiException { NotSent: false, Ambiguous: false } a && !a.IsReplay)
+        // a definitive refusal of the capture
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = a.Code ?? "capture_refused" };
+      return await this.ReadBack(charge);
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Capture of intent {IntentId} failed unexpectedly", charge.IntentId);
+      return new CaptureOutcome { Kind = CaptureKind.Unknown };
+    }
+  }
+
+  // after an unclear answer, ask the gateway what the intent really is
+  private async Task<CaptureOutcome> ReadBack(CardCharge charge)
+  {
+    var seen = await client.GetCardIntent(charge.IntentId!);
+    if (
+      seen.IsSuccess()
+      && seen.SuccessOrDefault() is { Status: "SUCCEEDED" } i
+      && i.CapturedAmount == charge.Amount
+      && i.Currency == Currency
+    )
+      return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = i.CapturedAmount };
+    return new CaptureOutcome { Kind = CaptureKind.Unknown };
+  }
+
   public async Task<bool> Void(Guid chargeId, string intentId)
   {
     try

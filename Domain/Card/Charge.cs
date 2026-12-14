@@ -103,6 +103,22 @@ public interface ICardChargeRepository
   // between the gateway call and the result) becomes Unknown, for reconciliation. Returns how many.
   Task<Result<int>> PromoteStaleAuthorizing(DateTime cutoff);
 
+  // INSIDE the caller's transaction, under the per-user lock: the booking's Authorized charge becomes
+  // Capturing. null = it has none (nothing authorised, or already voided).
+  Task<Result<CardCharge?>> StartCapture(Guid bookingId);
+
+  // guarded: Capturing -> Captured with the amount the gateway captured
+  Task<Result<bool>> MarkCaptured(Guid id, decimal amount);
+
+  // guarded: Capturing -> CaptureFailed (the ticket was delivered; an admin chases payment)
+  Task<Result<bool>> MarkCaptureFailed(Guid id, string? code);
+
+  // Capturing charges older than `olderThan` whose back-off is due
+  Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit);
+
+  // admin worklists (Unknown, CaptureFailed, ...)
+  Task<Result<IReadOnlyList<CardCharge>>> ListByState(CardChargeState state, int limit);
+
   // at most one declined email per user per window: claims the send for this
   // charge in ONE guarded statement; false = one was sent recently (or already claimed)
   Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since);
@@ -152,6 +168,9 @@ public interface ICardPaymentGateway
   // create + confirm the intent with the saved consent (merchant-initiated,
   // auto_capture=false) inside request.Timeout; never throws
   Task<CardAuthOutcome> Authorize(CardAuthRequest request);
+
+  // capture the authorisation ("ssk_{chargeId}", idempotent); never throws
+  Task<CaptureOutcome> Capture(CardCharge charge);
 
   // cancel an authorisation ("ssv_{chargeId}"); true when the gateway confirms it is cancelled
   Task<bool> Void(Guid chargeId, string intentId);

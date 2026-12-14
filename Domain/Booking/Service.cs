@@ -25,7 +25,8 @@ public class BookingService(
   ILogger<BookingService> logger,
   TimeProvider? timeProvider = null,
   Domain.Card.ICardBuyer? cardBuyer = null,
-  Domain.User.ITicketDeletionJobs? ticketJobs = null
+  Domain.User.ITicketDeletionJobs? ticketJobs = null,
+  Domain.Card.ICardSettlement? settlement = null
 ) : IBookingService
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -263,7 +264,9 @@ public class BookingService(
               null
             )
           )
-    );
+    )
+      // the attempt ended without a ticket: cancel the open card authorisation (after the commit)
+      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id));
   }
 
   // RecoverRevert recycles a 'Recovering' booking back to 'Pending' so it
@@ -331,7 +334,8 @@ public class BookingService(
             )
           )
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));
+      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
+      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id));
   }
 
   // ExpireRecovery ends every RECYCLED booking (parked in Recovering at least
@@ -547,6 +551,8 @@ public class BookingService(
           () =>
             repo.Get(null, id)
               .NullToError(id.ToString())
+              // a card booking is completed through Complete (it captures the money); this bypass is wallet-only
+              .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.CompleteNoCollect))
               .DoAwait(
                 DoType.MapErrors,
                 b =>
@@ -603,6 +609,8 @@ public class BookingService(
     Stream file,
     BookingKtmbCost? ktmbCost = null)
   {
+    // card booking: the charge flips to Capturing in THIS transaction; the gateway call is after commit
+    Domain.Card.CardCharge? toCapture = null;
     return fileRepo
       .Save(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
@@ -611,7 +619,6 @@ public class BookingService(
             repo.Get(null, id)
               // error if null
               .NullToError(id.ToString())
-              .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.Complete))
               // block completing from terminal/parked states or a booking that
               // already captured a ticket: the reserve is pooled per-wallet, so a
               // second collect would silently take other bookings' holds
@@ -636,20 +643,26 @@ public class BookingService(
                   return Task.FromResult((Result<int>)r);
                 }
               )
-              // move the money
+              // move the money: a card booking moves NO wallet money; its authorisation becomes Capturing
+              // in this same transaction (under the per-user lock), so "ticket delivered" and "capture owed" commit together
               .DoAwait(
                 DoType.MapErrors,
                 b =>
-                  walletRepo
-                    .BookEnd(b.Wallet.Id, 0, b.Transaction.Record.Amount)
-                    .NullToError(b.Wallet.Id.ToString())
+                  IsCard(b)
+                    ? this.BeginCardCapture(b, c => toCapture = c)
+                    : walletRepo
+                      .BookEnd(b.Wallet.Id, 0, b.Transaction.Record.Amount)
+                      .NullToError(b.Wallet.Id.ToString())
+                      .Then(_ => 0, Errors.MapNone)
               )
               // Create transaction from original transaction and booking
               .ThenAwait(b =>
-                transactionRepo.Create(
-                  b.Wallet.Id,
-                  transactionGenerator.CompleteBooking(b.Transaction.Record, b.Principal.Record)
-                )
+                IsCard(b)
+                  ? Task.FromResult(b.Transaction.ToResult())
+                  : transactionRepo.Create(
+                    b.Wallet.Id,
+                    transactionGenerator.CompleteBooking(b.Transaction.Record, b.Principal.Record)
+                  )
               )
               // Update booking
               .ThenAwait(x =>
@@ -681,6 +694,13 @@ public class BookingService(
         )
       )
       .NullToError(id.ToString())
+      // after the commit: the gateway capture (idempotent request id; the worker finishes it after a crash)
+      .DoAwait(DoType.Ignore, async _ =>
+      {
+        if (toCapture != null && settlement != null)
+          await settlement.Capture(toCapture);
+        return new Unit().ToResult();
+      })
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCompleted(x)
           .Match(s => s,
@@ -1000,6 +1020,7 @@ public class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
+      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCancelled(x)
         .Match(s =>
@@ -1044,7 +1065,6 @@ public class BookingService(
           .Get(null, id)
             // error if null
             .NullToError(id.ToString())
-            .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.Duplicate))
             // block marking duplicate unless recovering (automated) or parked for
             // manual intervention (human-approved refund); a booking that already
             // captured a ticket has collected its reserve and must never be refunded
@@ -1066,18 +1086,22 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                walletRepo
-                  .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
-                  .NullToError(b.Wallet.Id.ToString())
+                IsCard(b)
+                  ? Task.FromResult(b.Wallet.ToResult())
+                  : walletRepo
+                    .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
+                    .NullToError(b.Wallet.Id.ToString())
             )
             // Create transaction
             .DoAwait(
               DoType.MapErrors,
               b =>
-                transactionRepo.Create(
-                  b.Wallet.Id,
-                  transactionGenerator.DuplicateBooking(b.Transaction.Record, b.Principal.Record)
-                )
+                IsCard(b)
+                  ? Task.FromResult(b.Transaction.ToResult())
+                  : transactionRepo.Create(
+                    b.Wallet.Id,
+                    transactionGenerator.DuplicateBooking(b.Transaction.Record, b.Principal.Record)
+                  )
             )
             // return the priority fee: no ticket was delivered by us, so the
             // paid-for queue jump was never consumed — same policy as Refund
@@ -1101,6 +1125,7 @@ public class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingDuplicate(x)
         .Match(s =>
           {
@@ -1231,7 +1256,6 @@ public class BookingService(
           .Get(null, id)
             // error if null
             .NullToError(id.ToString())
-            .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.Refund))
             // block terminating if status is NOT complete
             .DoAwait(
               DoType.MapErrors,
@@ -1251,18 +1275,22 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                walletRepo
-                  .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
-                  .NullToError(b.Wallet.Id.ToString())
+                IsCard(b)
+                  ? Task.FromResult(b.Wallet.ToResult())
+                  : walletRepo
+                    .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
+                    .NullToError(b.Wallet.Id.ToString())
             )
             // Create transaction
             .DoAwait(
               DoType.MapErrors,
               b =>
-                transactionRepo.Create(
-                  b.Wallet.Id,
-                  transactionGenerator.RefundBooking(b.Transaction.Record, b.Principal.Record)
-                )
+                IsCard(b)
+                  ? Task.FromResult(b.Transaction.ToResult())
+                  : transactionRepo.Create(
+                    b.Wallet.Id,
+                    transactionGenerator.RefundBooking(b.Transaction.Record, b.Principal.Record)
+                  )
             )
             // return the priority fee: zinc failed to secure the ticket, so
             // the paid-for queue jump delivered nothing
@@ -1284,6 +1312,7 @@ public class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("refund"))
+      .DoAwait(DoType.Ignore, _ => this.ReleaseCardHold(id))
       .DoAwait(DoType.Ignore, notificationService.NotifyBookingRefunded)
       .Then(x => x.Principal, Errors.MapNone);
   }
@@ -1319,9 +1348,37 @@ public class BookingService(
 
   private static bool IsCard(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Card;
 
-  // Card bookings do not move wallet money. Until the capture / void / refund work
-  // packages land, the transitions that settle a ticket refuse a card booking
-  // instead of silently corrupting the wallet reserve.
+  // inside the booking transaction: the charge becomes Capturing; a card booking without an authorised
+  // charge still completes (the ticket is delivered) and is logged for the admin to chase
+  private async Task<Result<int>> BeginCardCapture(Booking b, Action<Domain.Card.CardCharge?> keep)
+  {
+    if (settlement == null)
+      return new InvalidBookingOperationException(
+        "Card bookings cannot be completed: the card payment path is not available",
+        b.Principal.Status.Status,
+        BookingOperations.Complete
+      );
+    var started = await settlement.BeginCapture(b.Principal.Id);
+    if (started.IsFailure())
+      return started.FailureOrDefault()!;
+    var charge = started.SuccessOrDefault();
+    if (charge == null)
+      logger.LogError("Card booking {BookingId} completed without an authorised charge to capture", b.Principal.Id);
+    keep(charge);
+    return 0;
+  }
+
+  // after the commit of a transition that ends the attempt WITHOUT a ticket: cancel the authorisation
+  private async Task<Result<Unit>> ReleaseCardHold(Guid id)
+  {
+    if (settlement != null)
+      await settlement.ReleaseHold(id);
+    return new Unit();
+  }
+
+  // Card bookings do not move wallet money. The wallet-only bypasses (Terminate until the card
+  // refund lands, CompleteNoCollect for good) refuse a card booking instead of silently
+  // corrupting the wallet reserve.
   private static Task<Result<int>> WalletOnly(Booking b, string operation)
   {
     if (!IsCard(b))

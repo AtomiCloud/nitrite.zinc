@@ -285,6 +285,7 @@ public static class DomainServices
     s.AddScoped<ICardBuyer, CardBuyer>().AutoTrace<ICardBuyer>();
     s.AddScoped<ICardWipeGuard, CardWipeGuard>();
     s.AddScoped<CardChargeReconciler>();
+    s.AddScoped<ICardSettlement, CardSettlement>();
     s.AddScoped<ITicketDeletionJobs, TicketDeletionJobs>();
     if (enablePaymentWorkers)
       s.AddHostedService<TicketDeletionWorker>();
