@@ -61,8 +61,11 @@ public record AirwallexEventDataObject
   [JsonPropertyName("id")]
   public string Id { get; set; } = string.Empty;
 
+  // string, not Guid: deposits use a bare Guid, but card charges use "ssa_..." and
+  // dashboard-created objects carry arbitrary text; a Guid here fails model
+  // binding (400) and Airwallex then retries the event for days
   [JsonPropertyName("merchant_order_id")]
-  public Guid MerchantOrderId { get; set; }
+  public string MerchantOrderId { get; set; } = string.Empty;
 
   // refund.* events: the intent the money returned to (absent elsewhere)
   [JsonPropertyName("payment_intent_id")]

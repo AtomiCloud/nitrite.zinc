@@ -18,12 +18,36 @@ public class AirwallexWebhookService(
   ILogger<AirwallexWebhookService> logger
 )
 {
+  // Entry point for the HTTP endpoint: the signature is checked against the
+  // ORIGINAL request bytes, before anything is parsed, so a valid delivery can
+  // never be rejected by our own model binding or re-serialization.
+  public Task<Result<Unit>> ProcessRaw(string timestamp, string rawBody, string signature)
+  {
+    return this.Verify(timestamp, rawBody, signature)
+      .ThenAwait(_ =>
+      {
+        var evt = AirwallexEventParser.Parse(rawBody);
+        if (evt == null)
+        {
+          logger.LogWarning("Ignoring signed Airwallex webhook that is not a JSON object");
+          return Task.FromResult(new Unit().ToResult());
+        }
+        return this.Route(evt);
+      });
+  }
+
+  // Already-parsed entry point (signature over the payload string supplied)
   public Task<Result<Unit>> ProcessEvent(
     AirwallexEvent evt,
     string timestamp,
     string payload,
     string signature
   )
+  {
+    return this.Verify(timestamp, payload, signature).ThenAwait(_ => this.Route(evt));
+  }
+
+  private Task<Result<Unit>> Verify(string timestamp, string payload, string signature)
   {
     return airwallexHmacCalculator
       .Compute(timestamp, payload)
@@ -35,12 +59,35 @@ public class AirwallexWebhookService(
           // the expected HMAC lets anyone forge a valid signature for any
           // payload by sending it once with a wrong signature.
           : new Unauthorized("Incorrect Signature", [], []).ToException()
-      )
-      .ThenAwait(_ =>
-        AirwallexEventAdapter.IsTransferEvent(evt) ? this.ProcessTransfer(evt)
-        : AirwallexEventAdapter.IsRefundEvent(evt) ? this.ProcessRefund(evt)
-        : this.ProcessPayment(evt)
       );
+  }
+
+  private Task<Result<Unit>> Route(AirwallexEvent evt)
+  {
+    var route = AirwallexWebhookRouter.Classify(evt);
+    switch (route)
+    {
+      case WebhookRoute.Transfer:
+        return this.ProcessTransfer(evt);
+      case WebhookRoute.WithdrawalRefund:
+        return this.ProcessRefund(evt);
+      case WebhookRoute.Deposit:
+        return this.ProcessPayment(evt);
+      // Card handlers land with the card-on-file work packages; until then
+      // acknowledge so Airwallex never retries what we cannot yet act on.
+      case WebhookRoute.CardCharge:
+      case WebhookRoute.CardRefund:
+      case WebhookRoute.CardConsent:
+      default:
+        logger.LogInformation(
+          "Airwallex event '{Name}' (id '{Id}', request '{RequestId}') routed to {Route}: acknowledged, no handler",
+          evt.Name,
+          evt.Data?.Object?.Id,
+          evt.Data?.Object?.RequestId,
+          route
+        );
+        return Task.FromResult(new Unit().ToResult());
+    }
   }
 
   // Constant-time compare of the hex digests; empty never matches.
@@ -58,9 +105,46 @@ public class AirwallexWebhookService(
   private Task<Result<Unit>> ProcessPayment(AirwallexEvent evt)
   {
     var (guid, record, complete) = adapter.ProcessEvent(evt);
-    return complete
-      ? paymentService.CompleteById(guid, record).Then(_ => new Unit(), Errors.MapNone)
-      : paymentService.UpdateById(guid, record).Then(_ => new Unit(), Errors.MapNone);
+    // the router only sends bare-Guid request ids here; stay safe regardless
+    if (guid == null)
+      return Task.FromResult(new Unit().ToResult());
+    return complete ? this.CompleteDeposit(guid.Value, record, evt) : this.UpdateDeposit(guid.Value, record);
+  }
+
+  private async Task<Result<Unit>> UpdateDeposit(Guid id, PaymentRecord record) =>
+    await paymentService.UpdateById(id, record).Then(_ => new Unit(), Errors.MapNone);
+
+  // A success event is credited exactly once. Redelivery of an already
+  // credited deposit (the status flips to SUCCEEDED in the same transaction as
+  // the wallet credit) is acknowledged without running the credit path again;
+  // a concurrent duplicate that loses the unique-key race fails (retryable) and
+  // is recognised as a replay on its next delivery.
+  private async Task<Result<Unit>> CompleteDeposit(Guid id, PaymentRecord record, AirwallexEvent evt)
+  {
+    if (record.CapturedAmount <= 0)
+    {
+      logger.LogError(
+        "Airwallex success event '{Name}' for payment '{PaymentId}' carries no captured amount; not crediting",
+        evt.Name,
+        id
+      );
+      return new Unit();
+    }
+    var existing = await paymentService.GetById(id);
+    if (
+      existing.IsSuccess()
+      && existing.SuccessOrDefault() is { } p
+      && string.Equals(p.Principal.Record.Status, "SUCCEEDED", StringComparison.OrdinalIgnoreCase)
+    )
+    {
+      logger.LogInformation(
+        "Airwallex success event '{Name}' for already-credited payment '{PaymentId}': acknowledged as replay",
+        evt.Name,
+        id
+      );
+      return new Unit();
+    }
+    return await paymentService.CompleteById(id, record).Then(_ => new Unit(), Errors.MapNone);
   }
 
   // Payouts: transfer.* events resolve a Withdrawal
