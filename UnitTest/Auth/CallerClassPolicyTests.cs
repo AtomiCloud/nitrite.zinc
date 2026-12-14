@@ -6,8 +6,8 @@ using App.StartUp.Options.Auth;
 using App.StartUp.Registry;
 using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace UnitTest.Auth;
 

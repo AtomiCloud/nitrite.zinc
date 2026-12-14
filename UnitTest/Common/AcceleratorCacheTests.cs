@@ -149,7 +149,7 @@ public class AcceleratorCacheTests
   [Fact]
   public async Task A_fresh_client_is_built_every_time_the_breaker_opens()
   {
-    var (c, store, breaker, clock) = Make();
+    var (c, store, _, clock) = Make();
     store.Down = true;
     for (var i = 0; i < 6; i++)
       await c.Get<string>("k");
