@@ -95,6 +95,27 @@ public class CardChargeRepository(
     }
   }
 
+  public async Task<Result<CardCharge?>> GetCurrentLocked(Guid bookingId)
+  {
+    try
+    {
+      await this.LockUserOfBooking(bookingId);
+      return (
+        await db
+          .CardCharges.AsNoTracking()
+          .Where(x => x.BookingId == bookingId && Live.Contains(x.State))
+          .OrderByDescending(x => x.CreatedAt)
+          .FirstOrDefaultAsync()
+      )?.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read the current charge of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
+    }
+  }
+
   public async Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId)
   {
     try

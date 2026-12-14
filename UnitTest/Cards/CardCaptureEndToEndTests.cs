@@ -713,4 +713,138 @@ public class CardCaptureEndToEndTests
     await w.Settle.OnChargeEvent($"ssa_{c.Id:N}");
     (await Charge(w, id)).State.Should().BeOneOf((byte)CardChargeState.Voiding, (byte)CardChargeState.Voided);
   }
+
+  // ---- review 3: robot transitions carry the attempt they were decided for ----
+
+  private static readonly RecoveryPolicy OpenPolicy = new()
+  {
+    MaxRetries = 5,
+    MaxWindow = TimeSpan.FromDays(3650),
+    MinDepartureLead = TimeSpan.Zero,
+  };
+
+  // booking with attempt A voided and a newer attempt B live in Buying
+  private static async Task<(Guid id, Guid a, Guid b)> TwoAttempts(World w)
+  {
+    var id = await Buying(w);
+    var a = (await Charge(w, id)).Id;
+    (await w.Svc.Revert(id, true)).IsSuccess().Should().BeTrue();
+    await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
+    (await w.Buyer.Buy(id)).IsSuccess().Should().BeTrue();
+    var b = (await Charge(w, id)).Id;
+    b.Should().NotBe(a);
+    return (id, a, b);
+  }
+
+  [Fact]
+  public async Task A_stale_recovery_item_for_an_old_attempt_cannot_park_the_newer_attempts_booking()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, a, b) = await TwoAttempts(w);
+
+    // Act
+    var stale = await w.Svc.Recovering(id, a, true);
+    var missing = await w.Svc.Recovering(id, null, true);
+
+    // Assert
+    stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    missing.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await w.Svc.Recovering(id, b, true)).IsSuccess().Should().BeTrue();
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Recovering);
+  }
+
+  [Fact]
+  public async Task A_stale_recycle_never_voids_the_newer_attempts_live_hold_and_the_current_one_does()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, a, b) = await TwoAttempts(w);
+    (await w.Svc.Recovering(id, b, true)).IsSuccess().Should().BeTrue();
+
+    // Act
+    var stale = await w.Svc.RecoverRevert(id, OpenPolicy, a, true);
+
+    // Assert
+    stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Recovering);
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await w.Svc.RecoverRevert(id, OpenPolicy, b, true)).IsSuccess().Should().BeTrue();
+    await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Voided);
+  }
+
+  [Fact]
+  public async Task A_stale_machine_revert_is_refused_and_the_current_attempt_reverts()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, a, b) = await TwoAttempts(w);
+
+    // Act
+    var stale = await w.Svc.Revert(id, true, a, true);
+    var noAttempt = await w.Svc.Revert(id, true, null, true);
+
+    // Assert
+    stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    noAttempt.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await w.Svc.Revert(id, true, b, true)).IsSuccess().Should().BeTrue();
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Pending);
+  }
+
+  [Fact]
+  public async Task A_stale_recovery_item_racing_a_new_buy_is_decided_under_the_lock_so_only_one_side_wins()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = (await Charge(w, id)).Id;
+
+    var other = NewDb();
+    var svc2 = NewService(other, Settlement(other, new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance)), new Notified());
+
+    // Act: revert A and (stale) recover A at once; at most one transition wins, never a half state
+    var results = await Task.WhenAll(
+      Task.Run(() => w.Svc.Revert(id, true, a, true)),
+      Task.Run(() => svc2.Recovering(id, a, true))
+    );
+
+    // Assert
+    results.Count(r => r.IsSuccess()).Should().BeLessThanOrEqualTo(1, "the second sees the first's outcome under the lock or loses the status guard");
+    var status = await BookingStatus(w, id);
+    status.Should().BeOneOf((byte)BookStatus.Pending, (byte)BookStatus.Recovering);
+  }
+
+  [Fact]
+  public async Task The_machine_read_exposes_the_current_attempt_and_whether_it_is_unresolved()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, _, b) = await TwoAttempts(w);
+
+    // Act
+    var settled = (await w.Svc.MachineGet(id)).SuccessOrDefault()!;
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"State\" = {0} WHERE \"Id\" = {1}", (byte)CardChargeState.Unknown, b);
+    var unsure = (await w.Svc.MachineGet(id)).SuccessOrDefault()!;
+
+    // Assert
+    settled.PaymentAttemptId.Should().Be(b);
+    settled.PaymentAttemptUncertain.Should().BeFalse();
+    unsure.PaymentAttemptId.Should().Be(b);
+    unsure.PaymentAttemptUncertain.Should().BeTrue();
+  }
 }

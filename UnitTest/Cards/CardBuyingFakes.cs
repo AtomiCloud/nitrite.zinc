@@ -90,6 +90,8 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   public Task<Result<CardCharge?>> Get(Guid id) =>
     Task.FromResult(this.Charges.FirstOrDefault(x => x.Id == id).ToResult());
 
+  public Task<Result<CardCharge?>> GetCurrentLocked(Guid bookingId) => this.GetLiveForBooking(bookingId);
+
   public Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId) =>
     Task.FromResult(this.Charges.FirstOrDefault(x => x.BookingId == bookingId && Live(x)).ToResult());
 

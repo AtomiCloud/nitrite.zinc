@@ -225,6 +225,9 @@ public static class CardCodes
   public const string CardDeclined = "card_declined";
   public const string CardAuthUnknown = "card_auth_unknown";
   public const string Stale = "stale";
+
+  // a robot transition carries the buy attempt it was decided for; the booking has moved on to another one
+  public const string StaleAttempt = "stale_attempt";
   public const string CardRequired = "card_required";
   public const string CardExpiresBeforeTrip = "card_expires_before_trip";
 }

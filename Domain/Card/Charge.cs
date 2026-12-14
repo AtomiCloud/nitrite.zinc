@@ -83,6 +83,10 @@ public interface ICardChargeRepository
   // the booking's charge that is live right now, if any
   Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId);
 
+  // the booking's current (live) charge, read under the per-user lock so a guard decided from it cannot race
+  // a concurrent buy / void of the same user
+  Task<Result<CardCharge?>> GetCurrentLocked(Guid bookingId);
+
   // guarded: moves the charge only while it is in `from`; false = it was not
   Task<Result<bool>> Transition(
     Guid id,
