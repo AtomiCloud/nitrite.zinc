@@ -144,6 +144,9 @@ public static class DomainServices
     // Withdrawal
     s.AddScoped<IWithdrawalService, WithdrawalService>().AutoTrace<IWithdrawalService>();
 
+    // extracted behaviours (ZINC-16/20)
+    s.AddDomainBehaviours();
+
     s.AddScoped<WithdrawalRepository>();
     s.AddScoped<IWithdrawalRepository>(sp => sp.GetRequiredService<WithdrawalRepository>())
       .AutoTrace<IWithdrawalRepository>();
