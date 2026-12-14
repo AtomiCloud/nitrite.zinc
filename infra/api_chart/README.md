@@ -30,6 +30,7 @@ A Chart to deploy .NET Microservice
 | nodeSelector | object | `{}` |  |
 | podAnnotations | object | `{}` |  |
 | podSecurityContext | object | `{}` |  |
+| preStopSleepSeconds | int | `3` | preStop sleep so endpoints are removed before SIGTERM (diene-corpus cache-and-drain §2) |
 | readinessProbe | object | `{}` |  |
 | replicaCount | int | `1` |  |
 | resources | object | `{}` |  |
@@ -47,6 +48,7 @@ A Chart to deploy .NET Microservice
 | serviceTree.module | string | `"api"` |  |
 | serviceTree.platform | string | `"nitrite"` |  |
 | serviceTree.service | string | `"dotnet"` |  |
+| terminationGracePeriodSeconds | int | `18` | Seconds the kubelet waits after SIGTERM before SIGKILL (diene-corpus cache-and-drain §2) |
 | tolerations | list | `[]` |  |
 | topologySpreadConstraints | object | `{}` |  |
 

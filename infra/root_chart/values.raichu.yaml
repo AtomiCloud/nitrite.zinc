@@ -75,13 +75,13 @@ api:
     annotations:
       cert-manager.io/cluster-issuer: 'entei-zinc-letsencrypt-issuer'
     hosts:
-      - host: api.zinc.nitrite.raichu.cluster.atomi.cloud
+      - host: api.zinc.nitrite.raichu.cluster.durian.cloud
         paths:
           - path: /
             pathType: ImplementationSpecific
     tls:
       - hosts:
-          - api.zinc.nitrite.raichu.cluster.atomi.cloud
+          - api.zinc.nitrite.raichu.cluster.durian.cloud
         secretName: api-zinc-nitrite-raichu-tls
 
 migration:

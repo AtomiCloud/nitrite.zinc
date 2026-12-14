@@ -34,6 +34,16 @@ spec:
                 name: {{ .Values.envFromSecret }}
           {{- end }}
           env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.pod.uid=$(POD_UID),k8s.pod.name=$(POD_NAME),k8s.container.name={{ .Chart.Name }}"
             - name: OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES
               value: "true"
             - name: ASPNETCORE_ENVIRONMENT
