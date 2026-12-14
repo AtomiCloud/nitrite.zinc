@@ -9,4 +9,4 @@ public record SendFeeAnnouncementReq(string Type, Guid? ChangeId, string? Reason
 // RESP
 public record AnnouncementSentRes(string UserId, string Email);
 
-public record AnnouncementBroadcastRes(int Sent, int Failed, string[] FailedUserIds);
+public record AnnouncementBroadcastRes(int Sent, int Failed, string[] FailedUserIds, int Suppressed = 0);

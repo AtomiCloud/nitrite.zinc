@@ -17,5 +17,5 @@ public static class AnnouncementMapper
     new(user.Id, user.Record.Email ?? string.Empty);
 
   public static AnnouncementBroadcastRes ToRes(this AnnouncementBroadcastResult result) =>
-    new(result.Sent, result.Failed, result.FailedUserIds);
+    new(result.Sent, result.Failed, result.FailedUserIds, result.Suppressed);
 }

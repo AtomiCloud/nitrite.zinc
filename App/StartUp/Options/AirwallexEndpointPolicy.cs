@@ -6,15 +6,22 @@ namespace App.StartUp.Options;
 // explicit Payment:Airwallex:AllowLive owner decision.
 public static class AirwallexEndpointPolicy
 {
-  private static readonly string[] SandboxHosts = ["api-demo.airwallex.com", "localhost", "127.0.0.1"];
+  private const string SandboxHost = "api-demo.airwallex.com";
 
-  public static bool IsSandbox(string? address) =>
-    Uri.TryCreate(address, UriKind.Absolute, out var u)
-    && SandboxHosts.Contains(u.Host, StringComparer.OrdinalIgnoreCase);
+  // the real sandbox over https, or a loopback fixture (local landscapes only)
+  public static bool IsSandbox(string? address, string landscape)
+  {
+    if (!Uri.TryCreate(address, UriKind.Absolute, out var u) || u.UserInfo.Length > 0)
+      return false;
+    if (u.Scheme == Uri.UriSchemeHttps && u.Host.Equals(SandboxHost, StringComparison.OrdinalIgnoreCase) && u.IsDefaultPort)
+      return true;
+    return LandscapePolicy.IsLocal(landscape) && u.IsLoopback;
+  }
 
   public static string? Violation(
     PaymentOption payment,
-    Dictionary<string, HttpClientOption> clients
+    Dictionary<string, HttpClientOption> clients,
+    string landscape
   )
   {
     var a = payment.Airwallex;
@@ -24,8 +31,10 @@ public static class AirwallexEndpointPolicy
       return "HttpClient:Airwallex is required when Payment:Airwallex:Enabled";
     if (!SameOrigin(a.BaseAddress, client.BaseAddress))
       return "Payment:Airwallex:BaseAddress must equal HttpClient:Airwallex:BaseAddress (the endpoint adapters call)";
-    if (!a.AllowLive && !IsSandbox(client.BaseAddress))
-      return "Airwallex endpoint must be sandbox or local unless Payment:Airwallex:AllowLive is set";
+    if (a.AllowLive && !LandscapePolicy.IsServing(landscape))
+      return $"Payment:Airwallex:AllowLive is only valid in a serving landscape ('{landscape}' is not)";
+    if (!a.AllowLive && !IsSandbox(client.BaseAddress, landscape))
+      return "Airwallex endpoint must be the https sandbox (or a loopback fixture in a local landscape) unless a serving landscape sets Payment:Airwallex:AllowLive";
     return null;
   }
 

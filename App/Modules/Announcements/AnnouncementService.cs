@@ -206,36 +206,34 @@ public class AnnouncementService(
         users.Length
       );
 
-      var sent = 0;
-      var failed = new List<string>();
+      var tally = new BroadcastTally();
       foreach (var user in users)
       {
         var r = await this.Send(user.ToPrincipal(), content);
-        if (r.IsSuccess())
-        {
-          sent++;
-        }
-        else
-        {
+        if (!r.IsSuccess())
           logger.LogWarning(
             r.FailureOrDefault(),
             "Failed to send {Type} fee announcement to user {UserId}",
             spec.Type,
             user.Id
           );
-          failed.Add(user.Id);
-        }
+        tally.Record(user.Id, r);
       }
+      var sent = tally.Sent;
+      var suppressed = tally.Suppressed;
+      var failed = tally.Failed;
 
       logger.LogInformation(
-        "{Type} fee announcement broadcast complete: {Sent} sent, {Failed} failed",
+        "{Type} fee announcement broadcast complete: {Sent} sent, {Suppressed} suppressed, {Failed} failed",
         spec.Type,
         sent,
+        suppressed,
         failed.Count
       );
       return new AnnouncementBroadcastResult
       {
         Sent = sent,
+        Suppressed = suppressed,
         Failed = failed.Count,
         FailedUserIds = [.. failed],
       };
@@ -247,7 +245,7 @@ public class AnnouncementService(
     }
   }
 
-  private async Task<Result<Unit>> Send(UserPrincipal user, AnnouncementContent content)
+  private async Task<Result<DeliveryOutcome>> Send(UserPrincipal user, AnnouncementContent content)
   {
     var o = options.CurrentValue;
     var smtpClient = smtpClientFactory.Get(SmtpProviders.Transactional);

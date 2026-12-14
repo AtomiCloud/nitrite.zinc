@@ -84,7 +84,9 @@ public sealed class ShutdownSequence(
   {
     try
     {
-      await close().WaitAsync(deadline);
+      // Task.Run: a close that blocks synchronously before its first await
+      // (ClearAllPools, Dispose) must not hold the caller past the deadline
+      await Task.Run(close, CancellationToken.None).WaitAsync(deadline);
       return true;
     }
     catch (Exception)

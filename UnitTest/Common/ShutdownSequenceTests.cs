@@ -98,6 +98,27 @@ public class ShutdownSequenceTests
     var sw = System.Diagnostics.Stopwatch.StartNew();
     (await seq.RunAsync()).Should().Be(1);
     sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+    await Task.Delay(200); // the cache close is attempted on the pool, bounded by the same deadline
     log.Should().Equal("cache");
+  }
+
+  [Fact]
+  public async Task ASynchronouslyBlockingClose_IsStillBoundedByTheDeadline()
+  {
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(100)),
+      _ => Task.CompletedTask,
+      () =>
+      {
+        Thread.Sleep(3000); // blocks BEFORE returning a task, like a sync Dispose
+        return Task.CompletedTask;
+      },
+      () => Task.CompletedTask
+    );
+
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    (await seq.RunAsync()).Should().Be(1);
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
   }
 }

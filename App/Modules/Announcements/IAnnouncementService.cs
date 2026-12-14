@@ -8,6 +8,9 @@ public record AnnouncementBroadcastResult
 {
   public required int Sent { get; init; }
 
+  // withheld by the Notification policy (default-deny); NOT counted as Sent
+  public int Suppressed { get; init; }
+
   public required int Failed { get; init; }
 
   public required string[] FailedUserIds { get; init; }

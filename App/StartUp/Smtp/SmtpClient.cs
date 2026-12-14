@@ -13,7 +13,7 @@ public class NativeSmtpClient(
   : ISmtpClient
 {
   public string Mailbox { get; } = mailbox;
-  public async Task<Result<Unit>> SendAsync(SmtpEmailMessage email, CancellationToken cancellationToken = default)
+  public async Task<Result<DeliveryOutcome>> SendAsync(SmtpEmailMessage email, CancellationToken cancellationToken = default)
   {
     try
     {
@@ -38,7 +38,7 @@ public class NativeSmtpClient(
       await client.SendMailAsync(message, cancellationToken);
       logger.LogInformation("Email sent successfully via {Mailbox} to {To}", this.Mailbox, email.To);
       
-      return new Unit();
+      return DeliveryOutcome.Delivered;
     }
     catch (Exception ex)
     {
