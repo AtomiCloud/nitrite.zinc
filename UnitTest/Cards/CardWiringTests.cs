@@ -65,6 +65,7 @@ public class CardWiringTests
   [Fact]
   public void CardServiceResolvesAndTakesItsSettingsFromPaymentCard()
   {
+    // Arrange
     using var sp = Build(
       new PaymentOption
       {
@@ -78,8 +79,10 @@ public class CardWiringTests
         },
       }
     );
+    // Act
     using var scope = sp.CreateScope();
 
+    // Assert
     scope.ServiceProvider.GetRequiredService<ICardService>().Should().NotBeNull();
     scope.ServiceProvider.GetRequiredService<ICardRepository>().Should().NotBeNull();
     scope.ServiceProvider.GetRequiredService<ICardGateway>().Should().NotBeNull();
@@ -103,7 +106,9 @@ public class CardWiringTests
   [MemberData(nameof(CardEnabledNeedsAnEmailTokenKeyData))]
   public void CardEnabledNeedsAnEmailTokenKey(bool enabled, string key, bool valid)
   {
+    // Arrange
     var o = new PaymentOption { Card = new CardOption { Enabled = enabled, EmailTokenKey = key } };
+    // Act & Assert
     PaymentOption.CardTokenKeyIsSet(o).Should().Be(valid);
     PaymentOption.CardTokenKeyMessage.Should().Contain("EmailTokenKey");
   }
@@ -124,11 +129,13 @@ public class CardProviderGateTests
   [MemberData(nameof(Cases))]
   public void CardEnabledNeedsTheAirwallexProvider(bool card, bool airwallex, bool valid)
   {
+    // Arrange
     var o = new App.StartUp.Options.PaymentOption
     {
       Card = new App.StartUp.Options.CardOption { Enabled = card },
       Airwallex = new App.StartUp.Options.AirwallexOption { Enabled = airwallex },
     };
+    // Act & Assert
     App.StartUp.Options.PaymentOption.CardHasProvider(o).Should().Be(valid);
   }
 }

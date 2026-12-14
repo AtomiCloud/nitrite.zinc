@@ -162,10 +162,12 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task MigrationAddsThePaymentMethodAndTheChargeTable()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
     await PgMigrate.Once(db);
+    // Act & Assert
     (await db.Database.GetAppliedMigrationsAsync()).Should().Contain(m => m.EndsWith("AddCardBookings"));
     (await db.CardCharges.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
   }
@@ -173,6 +175,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task CreateStoresThePaymentMethodAndDefaultsToWallet()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -181,8 +184,10 @@ public class CardBookingPostgresTests
     var card = await NewBooking(db, f, date, PaymentMethod.Card);
     var wallet = await NewBooking(db, f, date, PaymentMethod.Wallet);
 
+    // Act
     var repo = Bookings(db);
     db.ChangeTracker.Clear();
+    // Assert
     (await repo.Get(null, card)).SuccessOrDefault()!.Principal.PaymentMethod.Should().Be(PaymentMethod.Card);
     (await repo.Get(null, wallet)).SuccessOrDefault()!.Principal.PaymentMethod.Should().Be(PaymentMethod.Wallet);
 
@@ -194,6 +199,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AWalletBookingIsAlwaysPickable()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -201,6 +207,7 @@ public class CardBookingPostgresTests
     var date = UniqueDate();
     var id = await NewBooking(db, f, date, PaymentMethod.Wallet);
 
+    // Act & Assert
     (await Reserve(date)).Should().Be(id);
     (await Count(date)).Should().Be(1);
   }
@@ -208,6 +215,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ACardBookingIsPickableOnlyWithAnActiveCard()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -215,25 +223,30 @@ public class CardBookingPostgresTests
     var date = UniqueDate();
     var id = await NewBooking(db, f, date, PaymentMethod.Card);
 
+    // Act & Assert
     // no card at all
     (await Reserve(date)).Should().BeNull();
     (await Count(date)).Should().Be(0, "paused card bookings must not make tin reserve seats");
 
+    // Act & Assert
     // Active card
     var card = await ActiveCard(db, f);
     (await Reserve(date)).Should().Be(id);
     (await Count(date)).Should().Be(1);
 
+    // Act & Assert
     // declined: Invalid
     var r = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
     await r.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow);
     (await Reserve(date)).Should().BeNull();
     (await Count(date)).Should().Be(0);
 
+    // Act & Assert
     // reactivated: back, and it kept its place
     await r.Reactivate(card.Id, (await r.GetById(card.Id)).SuccessOrDefault()!.InvalidAt, 1);
     (await Reserve(date)).Should().Be(id);
 
+    // Act & Assert
     // removed
     await r.RemoveCurrent(f.UserId);
     (await Reserve(date)).Should().BeNull();
@@ -242,6 +255,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ADeclinedBookingHandsTheSeatToTheNextBookingInTheQueueAndTakesItBackWhenFixed()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -253,20 +267,26 @@ public class CardBookingPostgresTests
     var second = await NewBooking(db, b, date, PaymentMethod.Card, t0.AddMinutes(1));
     var cardA = await ActiveCard(db, a);
     await ActiveCard(db, b);
+    // Act & Assert
     (await Reserve(date)).Should().Be(first);
 
+    // Arrange
     var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
     await cards.MarkInvalid(cardA.Id, "do_not_honor", DateTime.UtcNow);
 
+    // Act & Assert
     (await Reserve(date)).Should().Be(second, "the seat goes to the next booking in the queue");
 
+    // Arrange
     await cards.Reactivate(cardA.Id, (await cards.GetById(cardA.Id)).SuccessOrDefault()!.InvalidAt, 1);
+    // Act & Assert
     (await Reserve(date)).Should().Be(first, "the first booking kept its place");
   }
 
   [Fact]
   public async Task AllOfAUsersWaitingCardBookingsArePausedTogether()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -276,12 +296,15 @@ public class CardBookingPostgresTests
     await NewBooking(db, f, d1, PaymentMethod.Card);
     await NewBooking(db, f, d2, PaymentMethod.Card);
     var card = await ActiveCard(db, f);
+    // Act & Assert
     (await Count(d1)).Should().Be(1);
     (await Count(d2)).Should().Be(1);
 
+    // Act
     var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
     await cards.MarkInvalid(card.Id, "x", DateTime.UtcNow);
 
+    // Assert
     (await Reserve(d1)).Should().BeNull();
     (await Reserve(d2)).Should().BeNull();
   }
@@ -300,6 +323,7 @@ public class CardBookingPostgresTests
   [MemberData(nameof(AnOpenChargeMakesTheBookingUnpickableData))]
   public async Task AnOpenChargeMakesTheBookingUnpickable(CardChargeState state, bool pickable)
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -308,10 +332,12 @@ public class CardBookingPostgresTests
     var id = await NewBooking(db, f, date, PaymentMethod.Card);
     var card = await ActiveCard(db, f);
     var charges = Charges(db);
+    // Act
     var c = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
     if (state != CardChargeState.Authorizing)
       (await charges.Transition(c.Id, CardChargeState.Authorizing, state)).SuccessOrDefault().Should().BeTrue();
 
+    // Act & Assert
     (await Reserve(date)).Should().Be(pickable ? id : null);
     (await Count(date)).Should().Be(pickable ? 1 : 0);
   }
@@ -319,6 +345,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AtMostOneLiveChargePerBookingEvenUnderConcurrency()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -326,6 +353,7 @@ public class CardBookingPostgresTests
     var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
     var card = await ActiveCard(db, f);
 
+    // Act
     var opened = await Task.WhenAll(
       Enumerable
         .Range(0, 8)
@@ -336,12 +364,14 @@ public class CardBookingPostgresTests
         })
     );
 
+    // Assert
     opened.Count(x => x != null).Should().Be(1, "double buying makes one charge");
   }
 
   [Fact]
   public async Task ADeclinedChargeLetsTheBookingBeAuthorisedAgain()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -352,8 +382,10 @@ public class CardBookingPostgresTests
     var first = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
     await charges.Transition(first.Id, CardChargeState.Authorizing, CardChargeState.Declined, null, "do_not_honor", "no");
 
+    // Act
     var second = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault();
 
+    // Assert
     second.Should().NotBeNull("a declined charge is not live");
     (await charges.Get(first.Id)).SuccessOrDefault()!.DeclineCode.Should().Be("do_not_honor");
   }
@@ -361,6 +393,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task TransitionsAreGuardedSoOnlyOneConcurrentWriterWins()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -369,6 +402,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
     var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
 
+    // Act
     var wins = await Task.WhenAll(
       Enumerable
         .Range(0, 8)
@@ -379,6 +413,7 @@ public class CardBookingPostgresTests
         })
     );
 
+    // Assert
     wins.Count(x => x).Should().Be(1);
     // a stale `from` never changes anything
     (await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Voided)).SuccessOrDefault().Should().BeFalse();
@@ -387,6 +422,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task TheDeclineEmailIsClaimedOncePerUserPerWindowEvenUnderConcurrency()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -400,6 +436,7 @@ public class CardBookingPostgresTests
       ids.Add((await Charges(db).OpenAuthorizing(b, card.Id, f.UserId, 10m)).SuccessOrDefault()!.Id);
     }
 
+    // Act
     var since = DateTime.UtcNow.AddHours(-6);
     var claims = await Task.WhenAll(
       ids.Select(async id =>
@@ -409,6 +446,7 @@ public class CardBookingPostgresTests
       })
     );
 
+    // Assert
     claims.Count(x => x).Should().Be(1, "at most one declined email per user per window");
     // the same charge cannot be claimed twice, and a later window allows a new one
     var again = await Charges(db).ClaimDeclineEmail(ids[0], f.UserId, DateTime.UtcNow.AddHours(1));
@@ -418,6 +456,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AuthorizingStartsBuyingInOneGuardedTransaction()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -426,8 +465,10 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
     var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
 
+    // Act
     var intent = "int_" + Guid.NewGuid().ToString("N");
     var res = await Charges(db).AuthorizeAndStartBuying(c.Id, id, intent);
+    // Assert
     res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
     res.SuccessOrDefault().Should().BeTrue();
 
@@ -443,6 +484,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ACancelCommittedByAnotherContextIsNeverOverwritten()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var a = NewDb();
@@ -457,8 +499,10 @@ public class CardBookingPostgresTests
     await using (var b = NewDb())
       await b.Bookings.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.Cancelled));
 
+    // Act & Assert
     (await Charges(a).AuthorizeAndStartBuying(c.Id, id, "int_late")).SuccessOrDefault().Should().BeFalse();
 
+    // Assert
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Cancelled);
     (await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == c.Id)).State
@@ -468,6 +512,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AChargeThatChangedMeanwhileRollsTheBookingBackToo()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -477,8 +522,10 @@ public class CardBookingPostgresTests
     var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
     await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Unknown);
 
+    // Act & Assert
     (await Charges(db).AuthorizeAndStartBuying(c.Id, id, "int_x")).SuccessOrDefault().Should().BeFalse();
 
+    // Assert
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
   }
@@ -486,6 +533,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task StaleAuthorizingChargesBecomeUnknownAndKeepTheBookingOutOfTheQueue()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -496,12 +544,14 @@ public class CardBookingPostgresTests
     var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
 
     // the shared database also holds other tests' FRESH charges: age only this one, cut off in the past
+    // Act
     var cutoff = DateTime.UtcNow.AddMinutes(-30);
     (await Charges(db).PromoteStaleAuthorizing(cutoff)).IsSuccess().Should().BeTrue();
     (await Charges(db).Get(c.Id)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Authorizing, "too fresh");
     await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '1 hour' WHERE \"Id\" = {0}", c.Id);
     (await Charges(db).PromoteStaleAuthorizing(cutoff)).SuccessOrDefault().Should().BeGreaterThanOrEqualTo(1);
 
+    // Assert
     (await Charges(db).Get(c.Id)).SuccessOrDefault()!.State.Should().Be(CardChargeState.Unknown);
     (await Reserve(date)).Should().BeNull();
   }
@@ -509,6 +559,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task WipeIsRefusedWhileACardChargeIsUnsettled()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -517,6 +568,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
     await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m);
     Result<Unit> r;
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -524,6 +576,7 @@ public class CardBookingPostgresTests
       // a refused wipe never completes its transaction
     }
 
+    // Assert
     r.FailureOrDefault().Should().BeOfType<Domain.Exceptions.InvalidUserWipeOperationException>()
       .Which.Reason.Should().Be("card_activity_unsettled");
     await using var check = NewDb();
@@ -542,6 +595,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AFailedWipeChangesNothing()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -550,6 +604,7 @@ public class CardBookingPostgresTests
     var queued = await NewBooking(db, f, date, PaymentMethod.Card);
     var card = await ActiveCard(db, f);
 
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -557,6 +612,7 @@ public class CardBookingPostgresTests
       // the rest of the erasure fails: the scope is disposed without Complete()
     }
 
+    // Assert
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == queued)).Status.Should().Be((byte)BookStatus.Pending);
     (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
@@ -567,6 +623,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AChargeOpenedWhileAWipeIsInFlightCannotSurviveTheWipe()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -575,6 +632,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
 
     Task<Result<CardCharge?>> opener;
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -593,6 +651,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     var opened = await opener;
     opened.IsFailure().Should().BeTrue("the wipe won: the charge must not exist");
     await using var check = NewDb();
@@ -603,6 +662,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AWipeThatRacesAChargeBeingOpenedIsRefusedAndRolledBack()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -612,6 +672,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
 
     Task<Result<Unit>> wipe;
+    // Act
     using (var scope = Wipe())
     {
       await using var odb = NewDb();
@@ -630,6 +691,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     (await wipe).IsFailure().Should().BeTrue("the wipe lost to a charge that committed first");
     await using var check = NewDb();
     (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
@@ -640,6 +702,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ACardThatIsNoLongerActiveCannotBeCharged()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -648,6 +711,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f);
     await new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance).RemoveCurrent(f.UserId);
 
+    // Act & Assert
     (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).IsFailure().Should().BeTrue();
   }
 
@@ -665,6 +729,7 @@ public class CardBookingPostgresTests
   [MemberData(nameof(Drifts))]
   public async Task BuyingIsRefusedWhenWhatWeAuthorisedIsNoLongerWhatTheBookingCosts(string drift)
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -687,8 +752,10 @@ public class CardBookingPostgresTests
           break;
       }
 
+    // Act
     var r = await Charges(db).AuthorizeAndStartBuying(c.Id, id, "int_" + Guid.NewGuid().ToString("N"));
 
+    // Assert
     r.SuccessOrDefault().Should().BeFalse();
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
@@ -698,6 +765,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task WipeRetiresQueuedCardBookingsAndRemovesTheCardWithItsRevocation()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -706,11 +774,14 @@ public class CardBookingPostgresTests
     var queued = await NewBooking(db, f, date, PaymentMethod.Card);
     var walletBooking = await NewBooking(db, f, date.AddDays(1), PaymentMethod.Wallet);
     var card = await ActiveCard(db, f);
+    // Act & Assert
     (await Reserve(date)).Should().Be(queued);
     var guard = new CardWipeGuard(db, TimeProvider.System, NullLogger<CardWipeGuard>.Instance);
 
+    // Act
     (await guard.SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
 
+    // Assert
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == queued)).Status.Should().Be((byte)BookStatus.Cancelled);
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == walletBooking)).Status.Should().Be((byte)BookStatus.Pending, "the wallet path is not this guard's business");
@@ -722,6 +793,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task UnresolvedChargesAreListedWithTheirBookingStatusAndSettleToFinalStates()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -731,8 +803,10 @@ public class CardBookingPostgresTests
     var c = (await Charges(db).OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
     await Charges(db).Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Unknown, "int_" + Guid.NewGuid().ToString("N"));
 
+    // Act
     var listed = (await Charges(db).ListUnresolved(DateTime.UtcNow.AddMinutes(5), 10000)).SuccessOrDefault()!;
 
+    // Assert
     listed.Should().Contain(x => x.Charge.Id == c.Id && x.BookingStatus == BookStatus.Pending);
     (await Charges(db).ListUnresolved(DateTime.UtcNow.AddHours(-1), 10000)).SuccessOrDefault()!.Should().NotContain(x => x.Charge.Id == c.Id);
     (await Charges(db).Transition(c.Id, CardChargeState.Unknown, CardChargeState.Voided)).SuccessOrDefault().Should().BeTrue();
@@ -742,6 +816,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task CaptureOwnedHoldsNeverStarveTheReconcilerPage()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -759,8 +834,10 @@ public class CardBookingPostgresTests
     await Charges(db).Transition(sc.Id, CardChargeState.Authorizing, CardChargeState.Unknown, "int_" + Guid.NewGuid().ToString("N"));
     await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '2 hours' WHERE \"Id\" IN ({0}, {1})", oc.Id, sc.Id);
 
+    // Act
     var all = (await Charges(db).ListUnresolved(DateTime.UtcNow.AddHours(-1), 100000)).SuccessOrDefault()!;
 
+    // Assert
     all.Should().NotContain(x => x.Charge.Id == oc.Id, "capture-owned holds are filtered before the limit");
     all.Should().Contain(x => x.Charge.Id == sc.Id);
   }
@@ -768,6 +845,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AChargeThatBacksOffIsNotListedAgainUntilItsTimeComes()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -780,8 +858,10 @@ public class CardBookingPostgresTests
     var cutoff = DateTime.UtcNow.AddHours(-1);
     (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().Contain(x => x.Charge.Id == c.Id);
 
+    // Act
     await Charges(db).Backoff(c.Id);
 
+    // Assert
     (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().NotContain(x => x.Charge.Id == c.Id);
     await db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"Id\" = {0}", c.Id);
     (await Charges(db).ListUnresolved(cutoff, 100000)).SuccessOrDefault()!.Should().Contain(x => x.Charge.Id == c.Id);
@@ -790,6 +870,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ASetupStartedWhileAWipeIsInFlightCannotSurviveIt()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -802,6 +883,7 @@ public class CardBookingPostgresTests
       await using var wdb = NewDb();
       (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
       await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      // Act
       setup = Task.Run(async () =>
       {
         await using var sdb = NewDb();
@@ -812,6 +894,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     (await setup).IsFailure().Should().BeTrue("a wiped account cannot start a card setup");
     await using var check = NewDb();
     (await check.SavedCards.CountAsync(x => x.UserId == f.UserId && x.Status == 0)).Should().Be(0);
@@ -820,6 +903,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AWipeRacingASetupThatCommittedFirstFailsAndRollsBack()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -836,9 +920,11 @@ public class CardBookingPostgresTests
       using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         (await new CardRepository(setupRepoDb, TimeProvider.System, NullLogger<CardRepository>.Instance)
           .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).IsSuccess().Should().BeTrue();
+      // Act
       wipe = Task.FromResult(await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId));
     }
 
+    // Assert
     (await wipe).IsFailure().Should().BeTrue("the erasure's snapshot predates the setup: it must fail, not miss it");
     await using var check = NewDb();
     (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == card.Id)).Status.Should().Be((byte)SavedCardStatus.Active);
@@ -848,6 +934,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task TicketDeletionJobsAreQueuedWithTheCommitAndRetriedUntilTheStorageConfirms()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -857,6 +944,7 @@ public class CardBookingPostgresTests
     var key = "bookings/" + Guid.NewGuid().ToString("N") + ".pdf";
 
     // rolled back with the erasure: nothing queued, nothing removed
+    // Act
     using (var scope = Wipe())
     {
       await using var jdb = NewDb();
@@ -864,10 +952,13 @@ public class CardBookingPostgresTests
       (await inTx.Enqueue([key])).IsSuccess().Should().BeTrue();
     }
     await using var check = NewDb();
+    // Assert
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == key)).Should().Be(0);
 
     // committed: queued; a storage outage keeps it, the next drain removes it
+    // Act
     (await jobs.Enqueue([key, key])).IsSuccess().Should().BeTrue();
+    // Assert
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == key)).Should().Be(1, "idempotent per key");
     storage.Down = true;
     await jobs.Drain(100000);
@@ -884,6 +975,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task PersistentlyFailingTicketDeletionsBackOffAndNeverBlockNewerJobs()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -900,11 +992,15 @@ public class CardBookingPostgresTests
     await jobs.Enqueue([fresh]);
 
     // a page as big as the failing set: they fail, back off ...
+    // Act
     await jobs.Drain(3);
+    // Assert
     storage.Removed.Should().NotContain(fresh, "the failing jobs filled the first page");
     // ... so the NEXT pass reaches the newer job instead of retrying the same failures
+    // Act
     for (var pass = 0; pass < 20 && !storage.Removed.Contains(fresh); pass++)
       await jobs.Drain(3);
+    // Assert
     storage.Removed.Should().Contain(fresh);
     await using var check = NewDb();
     (await check.TicketDeletionJobs.AsNoTracking().Where(j => bad.Contains(j.ObjectKey)).AllAsync(j => j.DoneAt == null && j.NextAttemptAt > DateTime.UtcNow)).Should().BeTrue();
@@ -913,6 +1009,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ABookingCannotBeCreatedForAWipedUserNorCommitAlongsideAWipe()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -928,6 +1025,7 @@ public class CardBookingPostgresTests
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
+      // Act
       (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
       await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
       create = Task.Run(async () =>
@@ -939,6 +1037,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     (await create).IsFailure().Should().BeTrue("no booking with passenger data may be created after a wipe");
     await using var check = NewDb();
     (await check.Bookings.CountAsync(x => x.TransactionId == tx.Id)).Should().Be(0);
@@ -947,6 +1046,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task WipeRevokesEveryConsentTheUserEverPutOnASetupIncludingOnesStillPending()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -958,6 +1058,7 @@ public class CardBookingPostgresTests
     var strayConsent = "cst_" + Guid.NewGuid().ToString("N");
     await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = strayConsent, SetupId = pending.Id, Verdict = ConsentVerdict.Pending });
 
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -965,6 +1066,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     await using var check = NewDb();
     var queued = await check.ConsentDisableJobs.AsNoTracking().Select(j => j.ConsentId).ToListAsync();
     queued.Should().Contain(card.ConsentId!).And.Contain(strayConsent);
@@ -974,6 +1076,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task WipeScrubsTheLedgerByWhatTheRowsAreNotByMatchingNames()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -994,8 +1097,10 @@ public class CardBookingPostgresTests
     await NewBooking(db, other, UniqueDate(), PaymentMethod.Wallet);
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Transactions\" SET \"Description\" = 'Purchased for ''Keep Me'' ok' WHERE \"WalletId\" = {0}", other.WalletId);
 
+    // Act
     await Bookings(db).WipePersonalData(f.UserId);
 
+    // Assert
     await using var check = NewDb();
     var mine = await check.Transactions.AsNoTracking().Where(t => t.WalletId == f.WalletId && t.Id != deposit).Select(t => t.Description).ToListAsync();
     mine.Should().OnlyContain(d => !d.Contains("Somebody") && d.Contains("erased"));
@@ -1006,6 +1111,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AWebhookRacingTheRealWipeIsRevokedAndNoCardSurvives()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1015,6 +1121,7 @@ public class CardBookingPostgresTests
     var consent = "cst_" + Guid.NewGuid().ToString("N");
 
     Task<Result<ConsentResolution>> hook;
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -1032,6 +1139,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     (await hook).SuccessOrDefault()!.Outcome.Should().Be(ConsentOutcome.UserGone);
     await using var check = NewDb();
     (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1);
@@ -1041,6 +1149,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task WipeRevokesEveryConsentSeenOnTheSetupNotJustTheLastOne()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1051,6 +1160,7 @@ public class CardBookingPostgresTests
     foreach (var id in ids)
       await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = id, SetupRef = setup.SetupRef, Verdict = ConsentVerdict.Pending, ReadAt = DateTime.UtcNow });
 
+    // Act
     using (var scope = Wipe())
     {
       await using var wdb = NewDb();
@@ -1058,6 +1168,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     await using var check = NewDb();
     (await check.ConsentDisableJobs.Where(j => ids.Contains(j.ConsentId)).CountAsync()).Should().Be(2);
   }
@@ -1065,6 +1176,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ADisabledConsentMakesTheCardInvalidAndPausesItsBookings()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1075,8 +1187,10 @@ public class CardBookingPostgresTests
     (await Reserve(date)).Should().Be(id);
     var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
 
+    // Act
     var res = await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = card.ConsentId!, Verdict = ConsentVerdict.Rejected, Disabled = true, ReadAt = DateTime.UtcNow });
 
+    // Assert
     res.SuccessOrDefault()!.Outcome.Should().Be(ConsentOutcome.Disabled);
     (await Reserve(date)).Should().BeNull("the card is Invalid: its bookings are paused");
   }
@@ -1084,6 +1198,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AHoldCannotBeAdoptedWhileTheCardIsBeingInvalidatedUnderTheUserLock()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1104,6 +1219,7 @@ public class CardBookingPostgresTests
         cmd.Parameters.AddWithValue("c", card.Id);
         await cmd.ExecuteNonQueryAsync();
       }
+      // Act
       adopt = Task.Run(async () =>
       {
         await using var adb = NewDb();
@@ -1114,6 +1230,7 @@ public class CardBookingPostgresTests
       await tx.CommitAsync();
     }
 
+    // Assert
     (await adopt).SuccessOrDefault().Should().BeFalse("the card is no longer Active once the lock is released");
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Status.Should().Be((byte)BookStatus.Pending);
@@ -1122,6 +1239,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ANewTicketReferenceCannotBeWrittenForAWipedUserNorCommitAlongsideAWipe()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1129,9 +1247,12 @@ public class CardBookingPostgresTests
     var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
     var principal = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
 
+    // Act
     // a live user: the reference is written
+    // Assert
     (await Bookings(db).Update(null, id, null, null, principal.Complete with { Ticket = "bookings/ok.pdf" })).IsSuccess().Should().BeTrue();
 
+    // Arrange
     // the erasure holds the user row; the repair waits, then is refused
     Task<Result<BookingPrincipal?>> attach;
     using (var scope = Wipe())
@@ -1139,6 +1260,7 @@ public class CardBookingPostgresTests
       await using var wdb = NewDb();
       (await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId)).IsSuccess().Should().BeTrue();
       await wdb.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", f.UserId);
+      // Act
       attach = Task.Run(async () =>
       {
         using var _own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
@@ -1150,6 +1272,7 @@ public class CardBookingPostgresTests
       scope.Complete();
     }
 
+    // Assert
     (await attach).IsFailure().Should().BeTrue("no PDF reference may appear after a wipe");
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Ticket.Should().NotBe("bookings/late.pdf");
@@ -1158,6 +1281,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ReplacingATicketQueuesTheOldObjectInTheSameTransaction()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1166,20 +1290,28 @@ public class CardBookingPostgresTests
     var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
     var first = "bookings/old-" + Guid.NewGuid().ToString("N") + ".pdf";
     var second = "bookings/new-" + Guid.NewGuid().ToString("N") + ".pdf";
+    // Act
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = first });
     await using var check = NewDb();
+    // Assert
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(0, "nothing replaced yet");
 
+    // Arrange
     // rolled back: neither the reference nor the job changes
     using (var scope = Wipe())
     {
       await using var rdb = NewDb();
+      // Act
       await Bookings(rdb).Update(null, id, null, null, p.Complete with { Ticket = second });
     }
+    // Assert
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(0);
 
+    // Arrange
     // committed: the old object is queued with the change
+    // Act
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = second });
+    // Assert
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == first)).Should().Be(1);
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).Ticket.Should().Be(second);
   }
@@ -1187,6 +1319,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AnUploadWhoseWriteWasRefusedIsDeletedAfterTheGraceButAReferencedOneNever()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -1202,14 +1335,18 @@ public class CardBookingPostgresTests
     await jobs.EnqueueOrphanCandidate(kept, TimeSpan.FromMinutes(15));
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = kept });
 
+    // Act
     for (var i = 0; i < 5; i++)
       await jobs.Drain(100000);
+    // Assert
     storage.Removed.Should().NotContain([orphan, kept], "inside the grace period nothing is touched");
 
+    // Act
     await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" IN ({0}, {1})", orphan, kept);
     for (var i = 0; i < 5; i++)
       await jobs.Drain(100000);
 
+    // Assert
     storage.Removed.Should().Contain(orphan);
     storage.Removed.Should().NotContain(kept, "a booking points at it");
   }
@@ -1217,6 +1354,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AnErasedAccountsBookingsAreNotOnTheTicketRepairWorklist()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
@@ -1227,8 +1365,10 @@ public class CardBookingPostgresTests
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0}, \"Ticket\" = NULL WHERE \"Id\" IN ({1}, {2})", (byte)BookStatus.Completed, liveId, goneId);
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", gone.UserId);
 
+    // Act
     var found = (await Bookings(db).Search(new BookingSearch { MissingTicket = true, Limit = 100000 })).SuccessOrDefault()!.Select(b => b.Id).ToList();
 
+    // Assert
     found.Should().Contain(liveId);
     found.Should().NotContain(goneId);
   }
@@ -1236,6 +1376,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task ATicketObjectIsDeletedAfterItsReferenceIsRemovedWhateverItsJobHistory()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -1256,18 +1397,22 @@ public class CardBookingPostgresTests
         await jobs.Drain(100000);
     }
 
+    // Act
     // 1. uploaded (candidate), the booking write committed: the grace passes, the object is kept
     await jobs.EnqueueOrphanCandidate(a, TimeSpan.FromMinutes(15));
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = a });
     await Due(a);
     await DrainAll();
+    // Assert
     storage.Removed.Should().NotContain(a);
     (await check.TicketDeletionJobs.CountAsync(j => j.ObjectKey == a)).Should().Be(0, "a used candidate leaves no done row behind");
 
     // 2. replaced by b (also a candidate first): a is reopened and deleted, b is kept
+    // Act
     await jobs.EnqueueOrphanCandidate(b, TimeSpan.FromMinutes(15));
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = b });
     await DrainAll();
+    // Assert
     storage.Removed.Should().Contain(a);
     storage.Removed.Should().NotContain(b);
     await Due(b);
@@ -1275,16 +1420,19 @@ public class CardBookingPostgresTests
     storage.Removed.Should().NotContain(b, "still referenced");
 
     // 3. a stale DONE job for b (e.g. from an earlier lifecycle) is reopened by the wipe
+    // Act
     await db.Database.ExecuteSqlRawAsync("INSERT INTO \"TicketDeletionJobs\" (\"Id\",\"ObjectKey\",\"Attempts\",\"Generation\",\"CreatedAt\",\"DoneAt\") VALUES ({0}, {1}, 0, 0, NOW(), NOW())", Guid.NewGuid(), b);
     await Bookings(db).WipePersonalData(f.UserId);
     await jobs.Enqueue([b]);
     await DrainAll();
+    // Assert
     storage.Removed.Should().Contain(b, "the wipe reopened the existing job");
   }
 
   [Fact]
   public async Task AReopenBetweenTheDrainsReadAndItsDecisionAlwaysWins()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -1301,6 +1449,7 @@ public class CardBookingPostgresTests
     var jobs = new App.Modules.Bookings.Data.TicketDeletionJobs(other, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
 
     // a is a used candidate (referenced by the booking) and due
+    // Act
     await jobs.EnqueueOrphanCandidate(a, TimeSpan.FromMinutes(15));
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = a });
     await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute' WHERE \"ObjectKey\" = {0}", a);
@@ -1325,6 +1474,7 @@ public class CardBookingPostgresTests
 
     // ... so the stale decision changed nothing: the job is alive and the PDF is deleted
     await using var check = NewDb();
+    // Assert
     var job = await check.TicketDeletionJobs.AsNoTracking().SingleOrDefaultAsync(j => j.ObjectKey == a);
     job.Should().NotBeNull("the drain's stale drop must not delete a reopened job");
     drainJobs.AfterRead = null;
@@ -1337,6 +1487,7 @@ public class CardBookingPostgresTests
   [Fact]
   public async Task AReplacementRacingTheDrainsDropNeverLosesTheJobInEitherOrder()
   {
+    // Arrange
     if (Conn == null)
       return;
     var storage = new FlakyStorage();
@@ -1349,6 +1500,7 @@ public class CardBookingPostgresTests
     var current = "bookings/start-" + Guid.NewGuid().ToString("N") + ".pdf";
     await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = current });
 
+    // Act
     for (var i = 0; i < 12; i++)
     {
       var next = "bookings/n" + i + "-" + Guid.NewGuid().ToString("N") + ".pdf";
@@ -1370,6 +1522,7 @@ public class CardBookingPostgresTests
       });
       await Task.WhenAll(drain, replace);
 
+      // Assert
       // whichever statement ran first, the replaced object still has a job (pending, or done once deleted)
       var job = await check.TicketDeletionJobs.AsNoTracking().SingleOrDefaultAsync(j => j.ObjectKey == old);
       job.Should().NotBeNull($"iteration {i}: the job of the replaced object must exist");
@@ -1377,9 +1530,11 @@ public class CardBookingPostgresTests
     }
 
     // and every replaced object ends up deleted
+    // Act
     var drainAll = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
     for (var i = 0; i < 5; i++)
       await drainAll.Drain(100000);
+    // Assert
     storage.Removed.Should().NotContain(current, "the live object is never deleted");
     storage.Removed.Count(k => k.StartsWith("bookings/n") || k.StartsWith("bookings/start")).Should().BeGreaterThanOrEqualTo(12);
   }

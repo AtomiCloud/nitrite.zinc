@@ -232,14 +232,17 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task Completing_through_BookingService_captures_the_exact_charge_and_notifies_without_touching_the_wallet()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
     var id = await Buying(w);
     var before = await Charge(w, id);
 
+    // Act
     var r = await Complete(w.Svc, id);
 
+    // Assert
     r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Completed);
     var after = await Charge(w, id);
@@ -253,14 +256,17 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_capture_the_issuer_refuses_still_delivers_the_ticket_lists_CaptureFailed_and_releases_the_hold_on_its_own_track()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("0341");
     var id = await Buying(w);
     var before = await Charge(w, id);
 
+    // Act
     var r = await Complete(w.Svc, id);
 
+    // Assert
     r.IsSuccess().Should().BeTrue("D4: the ticket is delivered");
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Completed);
     w.Mail.Completed.Should().Be(1);
@@ -279,6 +285,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_capture_on_an_intent_that_was_cancelled_is_CaptureFailed_with_nothing_to_release()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -287,8 +294,10 @@ public class CardCaptureEndToEndTests
     using (var http = new HttpClient())
       (await http.PostAsJsonAsync(Fake + $"/api/v1/pa/payment_intents/{c.IntentId}/cancel", new { request_id = "manual_" + c.Id.ToString("N") })).EnsureSuccessStatusCode();
 
+    // Act
     (await Complete(w.Svc, id)).IsSuccess().Should().BeTrue();
 
+    // Assert
     var after = await Charge(w, id);
     after.State.Should().Be((byte)CardChargeState.CaptureFailed);
     after.ReleasePending.Should().BeFalse("a cancelled intent holds nothing");
@@ -298,6 +307,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task Capturing_the_same_charge_twice_is_idempotent_and_the_worker_finishes_a_crash_left_claim()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -315,15 +325,18 @@ public class CardCaptureEndToEndTests
     }
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '5 minutes' WHERE \"Id\" = {0}", claimed.Id);
 
+    // Act
     (await w.Settle.RetryCaptures(DateTime.UtcNow.AddMinutes(-1))).Should().BeGreaterThanOrEqualTo(1);
     await w.Settle.Capture(claimed);
 
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Captured);
   }
 
   [Fact]
   public async Task A_Complete_that_fails_after_the_claim_rolls_the_claim_back_and_captures_nothing()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -334,8 +347,10 @@ public class CardCaptureEndToEndTests
     await w.Db.Database.ExecuteSqlRawAsync($"CREATE TRIGGER {trg} BEFORE UPDATE ON \"Bookings\" FOR EACH ROW EXECUTE FUNCTION {trg}()");
     try
     {
+      // Act
       var r = await Complete(w.Svc, id, c.Id);
 
+      // Assert
       r.IsFailure().Should().BeTrue("the booking write failed after the claim");
       (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Authorized, "the claim rolled back with the booking transaction");
       (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
@@ -352,10 +367,12 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_claim_in_a_transaction_that_rolls_back_leaves_the_charge_Authorized()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
     var id = await Buying(w);
+    // Act
     {
       using var scope = new System.Transactions.TransactionScope(
         System.Transactions.TransactionScopeOption.Required,
@@ -365,12 +382,14 @@ public class CardCaptureEndToEndTests
       (await w.Settle.BeginCompletion(id, null)).SuccessOrDefault()!.Capture.Should().NotBeNull();
       // no scope.Complete(): the booking transaction failed
     }
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Authorized);
   }
 
   [Fact]
   public async Task Concurrent_complete_and_revert_never_both_win_the_same_authorisation()
   {
+    // Arrange
     if (Off)
       return;
     for (var round = 0; round < 6; round++)
@@ -381,12 +400,14 @@ public class CardCaptureEndToEndTests
       var other = NewDb();
       var svc2 = NewService(other, Settlement(other, new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance)), new Notified());
 
+      // Act
       var done = await Task.WhenAll(
         Task.Run(() => Complete(w.Svc, id)),
         Task.Run(() => svc2.Revert(id, true))
       );
       await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
 
+      // Assert
       var completed = done[0].IsSuccess();
       var reverted = done[1].IsSuccess();
       (completed ^ reverted).Should().BeTrue($"exactly one of capture and void claims the authorisation; complete={done[0].FailureOrDefault()} revert={done[1].FailureOrDefault()}");
@@ -410,12 +431,14 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task Reverting_voids_exactly_that_charge_and_a_replacement_attempt_is_never_touched()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
     var id = await Buying(w);
     var first = await Charge(w, id);
 
+    // Act
     (await w.Svc.Revert(id, true)).IsSuccess().Should().BeTrue();
     (await Charge(w, id)).State.Should().BeOneOf((byte)CardChargeState.Voiding, (byte)CardChargeState.Voided);
     (await w.Buyer.Buy(id)).IsSuccess().Should().BeTrue("the booking is bought again with a NEW charge");
@@ -424,6 +447,7 @@ public class CardCaptureEndToEndTests
 
     await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
 
+    // Assert
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == first.Id)).State.Should().Be((byte)CardChargeState.Voided);
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Authorized, "the replacement attempt keeps its hold");
   }
@@ -431,6 +455,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task An_unconfirmed_void_stays_Voiding_and_the_worker_finishes_it_with_the_same_request_id()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -448,8 +473,10 @@ public class CardCaptureEndToEndTests
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Voiding);
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '5 minutes' WHERE \"Id\" = {0}", c.Id);
 
+    // Act
     (await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(-1))).Should().BeGreaterThanOrEqualTo(1);
 
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Voided);
     (await FakeLog()).Should().Contain($"ssv_{c.Id:N}");
   }
@@ -457,21 +484,25 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task Admin_void_refuses_a_hold_whose_booking_is_buying_and_a_capture_claim_blocks_every_void()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
     var id = await Buying(w);
     var c = await Charge(w, id);
 
+    // Act
     (await w.Settle.AdminVoid(c.Id)).SuccessOrDefault().Should().BeFalse("the booking is buying");
     (await Complete(w.Svc, id)).IsSuccess().Should().BeTrue();
     (await w.Settle.AdminVoid(c.Id)).SuccessOrDefault().Should().BeFalse("it is captured now");
+    // Assert
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == c.Id)).State.Should().Be((byte)CardChargeState.Captured);
   }
 
   [Fact]
   public async Task A_charge_webhook_settles_a_Capturing_charge_from_the_provider_truth()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -489,22 +520,26 @@ public class CardCaptureEndToEndTests
     using (var http = new HttpClient())
       (await http.PostAsJsonAsync(Fake + $"/api/v1/pa/payment_intents/{c.IntentId}/capture", new { request_id = $"ssk_{c.Id:N}", amount = 26.4m })).EnsureSuccessStatusCode();
 
+    // Act
     await w.Settle.OnChargeEvent($"ssa_{c.Id:N}");
     await w.Settle.OnChargeEvent("ssa_not-a-guid");
     await w.Settle.OnChargeEvent("something-else");
 
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Captured);
   }
 
   [Fact]
   public async Task Revenue_follows_what_was_captured_and_a_refused_capture_still_counts_the_delivered_ticket()
   {
+    // Arrange
     if (Off)
       return;
     var ok = await NewWorld("4242");
     var bad = await NewWorld("0341");
     var okId = await Buying(ok);
     var badId = await Buying(bad);
+    // Act
     await Complete(ok.Svc, okId);
     await Complete(bad.Svc, badId);
 
@@ -512,6 +547,7 @@ public class CardCaptureEndToEndTests
       .SqlQuery<RevenueRow>($"SELECT \"BookingId\", \"Revenue\", \"Collected\" FROM \"BookingRevenue\" WHERE \"BookingId\" IN ({okId}, {badId})")
       .ToListAsync();
 
+    // Assert
     rows.Single(x => x.BookingId == okId).Collected.Should().Be(26.4m);
     rows.Single(x => x.BookingId == okId).Revenue.Should().Be(26.4m, "a card boost is part of what was captured, never subtracted");
     rows.Single(x => x.BookingId == badId).Collected.Should().Be(0m, "nothing was collected from the refused card");
@@ -528,6 +564,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public void The_admin_card_routes_are_OnlyAdmin()
   {
+    // Act & Assert
     foreach (var name in new[] { nameof(App.Modules.Cards.API.V1.CardController.Charges), nameof(App.Modules.Cards.API.V1.CardController.VoidCharge), nameof(App.Modules.Cards.API.V1.CardController.ResolveCharge) })
       typeof(App.Modules.Cards.API.V1.CardController).GetMethod(name)!
         .GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
@@ -539,13 +576,16 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task Buying_returns_the_attempt_id_and_the_robot_route_refuses_a_completion_without_it()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
     var id = await Buying(w);
     var c = await Charge(w, id);
 
+    // Act
     (await Complete(w.Svc, id, null, required: true)).FailureOrDefault().Should().BeOfType<Domain.Exceptions.InvalidBookingOperationException>();
+    // Assert
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
 
     (await Complete(w.Svc, id, c.Id, required: true)).IsSuccess().Should().BeTrue();
@@ -555,6 +595,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task The_Buying_response_carries_the_attempt_id()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -563,8 +604,10 @@ public class CardCaptureEndToEndTests
     (await w.Svc.Revert(id, true)).IsSuccess().Should().BeTrue();
     await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
 
+    // Act
     var again = (await w.Buyer.Buy(id)).SuccessOrDefault()!;
 
+    // Assert
     again.PaymentAttemptId.Should().Be((await Charge(w, id)).Id);
     again.PaymentAttemptId.Should().NotBe(first.Id);
   }
@@ -572,6 +615,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_late_ticket_for_a_voided_attempt_is_delivered_and_recorded_for_collection_never_silently_unpaid()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -580,8 +624,10 @@ public class CardCaptureEndToEndTests
     (await w.Svc.Revert(id, true)).IsSuccess().Should().BeTrue();
     await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
 
+    // Act
     var r = await Complete(w.Svc, id, a.Id, required: true);
 
+    // Assert
     r.IsSuccess().Should().BeTrue("the ticket was really bought at KTMB");
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Completed);
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == a.Id)).State.Should().Be((byte)CardChargeState.Voided, "the voided attempt is never captured");
@@ -594,6 +640,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_late_ticket_for_an_old_attempt_never_captures_the_replacement_hold_and_releases_it()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -605,9 +652,11 @@ public class CardCaptureEndToEndTests
     var b = await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.BookingId == id && x.State == (byte)CardChargeState.Authorized);
     b.Id.Should().NotBe(a.Id);
 
+    // Act
     (await Complete(w.Svc, id, a.Id, required: true)).IsSuccess().Should().BeTrue();
     await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
 
+    // Assert
     (await FakeLog()).Should().NotContain($"ssk_{b.Id:N}", "attempt B was never bought");
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b.Id)).State.Should().Be((byte)CardChargeState.Voided, "nothing will ever capture B");
     (await w.Db.CardCharges.AsNoTracking().CountAsync(x => x.BookingId == id && x.DeclineCode == "late_ticket_unpaid")).Should().Be(1);
@@ -616,6 +665,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_delayed_authorisation_event_never_voids_a_hold_parked_for_manual_intervention()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -625,6 +675,7 @@ public class CardCaptureEndToEndTests
     // even past the orphan age: the operator has not decided yet
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '1 hour' WHERE \"Id\" = {0}", c.Id);
 
+    // Act
     await w.Settle.OnChargeEvent($"ssa_{c.Id:N}");
     (await w.Settle.AdminVoid(c.Id)).SuccessOrDefault().Should().BeFalse();
     var rec = new CardChargeReconciler(
@@ -635,6 +686,7 @@ public class CardCaptureEndToEndTests
     );
     await rec.Run(DateTime.UtcNow.AddMinutes(1));
 
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Authorized);
     // the operator resolves it as bought: the ticket captures the very hold that was kept
     (await Complete(w.Svc, id, c.Id)).IsSuccess().Should().BeTrue();
@@ -644,6 +696,7 @@ public class CardCaptureEndToEndTests
   [Fact]
   public async Task A_fresh_authorisation_event_does_not_void_an_idle_booking_s_hold_before_the_orphan_age()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld("4242");
@@ -651,7 +704,9 @@ public class CardCaptureEndToEndTests
     var c = await Charge(w, id);
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Pending, id);
 
+    // Act
     await w.Settle.OnChargeEvent($"ssa_{c.Id:N}");
+    // Assert
     (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Authorized, "too young to be an orphan");
 
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = NOW() - interval '1 hour' WHERE \"Id\" = {0}", c.Id);

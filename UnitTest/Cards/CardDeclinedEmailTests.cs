@@ -68,10 +68,13 @@ public class CardDeclinedEmailTests
   [Fact]
   public async Task RendersTheCardDeclinedTemplateWithTheTokenButton()
   {
+    // Arrange
     var (a, r) = Make();
 
+    // Act
     var res = await a.Rendering(Request("tok.sig"));
 
+    // Assert
     r.Id.Should().Be("card-declined");
     var (subject, _) = res.SuccessOrDefault();
     subject.Should().Be("Your card was declined: your SnatcherSeal booking is paused");
@@ -84,10 +87,13 @@ public class CardDeclinedEmailTests
   [Fact]
   public async Task WithoutATokenThereIsNoReactivateButtonOnlyManageCard()
   {
+    // Arrange
     var (a, r) = Make();
 
+    // Act
     await a.Rendering(Request(null));
 
+    // Assert
     Var(r.Vars!, "hasReactivate").Should().Be(false);
     Var(r.Vars!, "reactivateUrl").Should().Be("");
     Var(r.Vars!, "manageCardUrl").Should().Be("https://site.test/payment-methods");
@@ -96,8 +102,11 @@ public class CardDeclinedEmailTests
   [Fact]
   public void CardDeclinedIsAlwaysSentLikeTheTicketEmail()
   {
+    // Arrange
     var optedOut = new UserRecord { Username = "u", Email = "a@b.c", EmailNotifications = false };
+    // Act
     BookingEmailPolicy.ShouldSend(optedOut, BookingEmailNotificationType.CardDeclined).Should().BeTrue();
+    // Assert
     BookingEmailPolicy.AlwaysSent(BookingEmailNotificationType.CardDeclined).Should().BeTrue();
     BookingEmailPolicy.ShouldSend(optedOut with { Email = null }, BookingEmailNotificationType.CardDeclined).Should().BeFalse();
   }
@@ -116,13 +125,16 @@ public class CardDeclinedEmailTests
   [Fact]
   public async Task NotificationServiceSendsACardDeclinedRequestWithTheCardAndToken()
   {
+    // Arrange
     var spy = new Spy();
     var svc = new CardNotificationService(spy, NullLogger<CardNotificationService>.Instance);
     var booking = BuyingHarness.MakeBooking(BookStatus.Pending, 26m, null);
     var req = Request("t");
 
+    // Act
     await svc.NotifyCardDeclined(new CardDeclinedNotice { Booking = booking, Card = req.Card!, ReactivationToken = "t" });
 
+    // Assert
     var sent = spy.Sent.Single();
     sent.Type.Should().Be(BookingEmailNotificationType.CardDeclined);
     sent.Card!.Last4.Should().Be("0002");
@@ -133,13 +145,16 @@ public class CardDeclinedEmailTests
   [Fact]
   public async Task NotificationServiceSkipsAUserWithoutAnEmail()
   {
+    // Arrange
     var spy = new Spy();
     var svc = new CardNotificationService(spy, NullLogger<CardNotificationService>.Instance);
     var booking = BuyingHarness.MakeBooking(BookStatus.Pending, 26m, null);
     booking = booking with { User = booking.User with { Record = booking.User.Record with { Email = null } } };
 
+    // Act
     var r = await svc.NotifyCardDeclined(new CardDeclinedNotice { Booking = booking, Card = Request(null).Card! });
 
+    // Assert
     r.IsSuccess().Should().BeTrue();
     spy.Sent.Should().BeEmpty();
   }

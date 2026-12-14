@@ -45,40 +45,50 @@ public class WebhookRawBytesTests
   [Fact]
   public void ADecodedAndReEncodedBodyWouldHaveADifferentSignature()
   {
+    // Arrange
     var (_, calc, _) = Make();
     var raw = OddBody();
     var viaString = Encoding.UTF8.GetBytes(new UTF8Encoding(false).GetString(raw));
 
+    // Act & Assert
     calc.Compute("1", raw).SuccessOrDefault().Should().NotBe(calc.Compute("1", viaString).SuccessOrDefault());
   }
 
   [Fact]
   public async Task ASignatureOverTheOriginalBytesIsAccepted()
   {
+    // Arrange
     var (svc, calc, _) = Make();
     var raw = OddBody();
 
+    // Act
     var r = await svc.ProcessRaw("1700000000000", raw, calc.Compute("1700000000000", raw).SuccessOrDefault()!);
 
+    // Assert
     r.IsSuccess().Should().BeTrue();
   }
 
   [Fact]
   public async Task ASignatureOverTheReEncodedBodyIsRejected()
   {
+    // Arrange
     var (svc, calc, _) = Make();
     var raw = OddBody();
     var viaString = Encoding.UTF8.GetBytes(new UTF8Encoding(false).GetString(raw));
 
+    // Act
     var r = await svc.ProcessRaw("1700000000000", raw, calc.Compute("1700000000000", viaString).SuccessOrDefault()!);
 
+    // Assert
     r.IsFailure().Should().BeTrue();
   }
 
   [Fact]
   public void TheBytesOverloadMatchesTheStringOverloadForPlainAscii()
   {
+    // Arrange
     var (_, calc, _) = Make();
+    // Act & Assert
     calc.Compute("5", Encoding.UTF8.GetBytes("{\"a\":1}")).SuccessOrDefault()
       .Should().Be(calc.Compute("5", "{\"a\":1}").SuccessOrDefault());
   }

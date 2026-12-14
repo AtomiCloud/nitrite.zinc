@@ -87,10 +87,12 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task MigrationsApplyAndTheCardTablesExist()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
     await PgMigrate.Once(db);
+    // Act & Assert
     (await db.Database.GetAppliedMigrationsAsync()).Should().Contain(m => m.EndsWith("AddCardOnFile"));
     (await db.SavedCards.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
     (await db.PaymentCustomers.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
@@ -99,12 +101,15 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task OnlyOneLiveSetupAndNewestWins()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
     var (r, _) = Repo();
+    // Act
     var a = (await r.CreatePending(u)).SuccessOrDefault()!;
     var b = (await r.CreatePending(u)).SuccessOrDefault()!;
+    // Assert
     (await r.GetById(a.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Failed);
     (await r.GetLatestPending(u)).SuccessOrDefault()!.Id.Should().Be(b.Id);
     (await r.CountSetupsSince(u, DateTime.UtcNow.AddDays(-1))).SuccessOrDefault().Should().Be(2);
@@ -113,18 +118,24 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ActivatingANewCardRemovesTheOldOne()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
     var (r, _) = Repo();
+    // Act
     var c1 = (await r.CreatePending(u)).SuccessOrDefault()!;
     var a1 = (await r.Activate(c1.Id, Verified(Cst()))).SuccessOrDefault()!;
+    // Assert
     a1.Changed.Should().BeTrue();
     a1.Replaced.Should().BeNull();
 
+    // Arrange
     var c2 = (await r.CreatePending(u)).SuccessOrDefault()!;
+    // Act
     var a2 = (await r.Activate(c2.Id, Verified(Cst(), "0002"))).SuccessOrDefault()!;
 
+    // Assert
     a2.Replaced!.Id.Should().Be(c1.Id);
     (await r.GetById(c1.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Removed);
     (await r.GetCurrent(u)).SuccessOrDefault()!.Last4.Should().Be("0002");
@@ -133,6 +144,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task TheDatabaseItselfRefusesTwoCurrentCardsForOneUser()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
@@ -150,14 +162,17 @@ public class CardRepositoryPostgresTests
     db.SavedCards.AddRange(Row(1), Row(3), Row(3), Row(4));
     await db.SaveChangesAsync(); // Active + any number of Removed/Failed is fine
 
+    // Act
     db.SavedCards.Add(Row(2)); // Invalid is also "current": a second current card
     var act = async () => await db.SaveChangesAsync();
+    // Assert
     await act.Should().ThrowAsync<Exception>();
   }
 
   [Fact]
   public async Task ConcurrentActivationOfOneConsentActivatesOnce()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
@@ -165,6 +180,7 @@ public class CardRepositoryPostgresTests
     var card = (await seed.CreatePending(u)).SuccessOrDefault()!;
     var consent = Cst();
 
+    // Act
     var results = await Task.WhenAll(
       Enumerable
         .Range(0, 6)
@@ -176,6 +192,7 @@ public class CardRepositoryPostgresTests
         })
     );
 
+    // Assert
     results.Should().OnlyContain(x => x.IsSuccess());
     results.Count(x => x.SuccessOrDefault()!.Changed).Should().Be(1, "exactly one caller activates");
     (await seed.GetCurrent(u)).SuccessOrDefault()!.ConsentId.Should().Be(consent);
@@ -184,6 +201,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ConcurrentReactivationsOfOneInvalidCardOnlyOneWins()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
@@ -192,6 +210,7 @@ public class CardRepositoryPostgresTests
     await seed.Activate(card.Id, Verified(Cst()));
     var invalid = (await seed.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
 
+    // Act
     var results = await Task.WhenAll(
       Enumerable
         .Range(0, 8)
@@ -203,6 +222,7 @@ public class CardRepositoryPostgresTests
         })
     );
 
+    // Assert
     results.Count(x => x.SuccessOrDefault() != null).Should().Be(1);
     var now = (await seed.GetById(card.Id)).SuccessOrDefault()!;
     now.Status.Should().Be(SavedCardStatus.Active);
@@ -213,6 +233,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ReactivateIsRefusedAtTheLimitAndForAStaleInvalidAt()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
@@ -221,10 +242,12 @@ public class CardRepositoryPostgresTests
     await r.Activate(card.Id, Verified(Cst()));
     var first = (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow)).SuccessOrDefault()!;
 
+    // Act & Assert
     // wrong timestamp = a stale link
     (await r.Reactivate(card.Id, first.InvalidAt!.Value.AddSeconds(-1), 1)).SuccessOrDefault().Should().BeNull();
     (await r.Reactivate(card.Id, first.InvalidAt, 1)).SuccessOrDefault().Should().NotBeNull();
 
+    // Act & Assert
     // declined again: the counter now blocks a second revival (D2)
     var second = (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow.AddSeconds(1))).SuccessOrDefault()!;
     (await r.Reactivate(card.Id, second.InvalidAt, 1)).SuccessOrDefault().Should().BeNull();
@@ -234,6 +257,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task AnInvalidTimestampSurvivesTheDatabaseSoTheEmailTokenStillMatches()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
@@ -256,7 +280,9 @@ public class CardRepositoryPostgresTests
     var marked = (await r.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
     var token = svc.CreateReactivationToken(marked);
 
+    // Act
     var peek = await svc.PeekToken(token);
+    // Assert
     peek.IsSuccess().Should().BeTrue();
     var back = await svc.Reactivate(null, token);
     back.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
@@ -267,15 +293,18 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task RemoveCurrentAndMarkInvalidBehave()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
     var (r, _) = Repo();
+    // Act & Assert
     (await r.RemoveCurrent(u)).SuccessOrDefault().Should().BeNull();
     var card = (await r.CreatePending(u)).SuccessOrDefault()!;
     // a Pending card cannot be declined
     (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow)).SuccessOrDefault().Should().BeNull();
     await r.Activate(card.Id, Verified(Cst()));
+    // Act & Assert
     (await r.MarkInvalid(card.Id, new string('x', 400), DateTime.UtcNow)).SuccessOrDefault()!.InvalidReason!.Length.Should().Be(256);
     (await r.RemoveCurrent(u)).SuccessOrDefault()!.Id.Should().Be(card.Id);
     (await r.GetCurrent(u)).SuccessOrDefault().Should().BeNull();
@@ -284,9 +313,11 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task TheCustomerIsStoredOnceAndConcurrentSavesAgree()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u = await NewUser();
+    // Act
     var ids = await Task.WhenAll(
       Enumerable
         .Range(0, 5)
@@ -297,6 +328,7 @@ public class CardRepositoryPostgresTests
           return (await r.SaveCustomer(u, $"cus_{u}_{i}")).SuccessOrDefault()!;
         })
     );
+    // Assert
     ids.Distinct().Should().HaveCount(1, "the first stored customer wins for everyone");
     var (rr, _) = Repo();
     (await rr.GetCustomerId(u)).SuccessOrDefault().Should().Be(ids[0]);
@@ -307,6 +339,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ACardConsentCanBelongToOnlyOneCardRow()
   {
+    // Arrange
     if (Conn == null)
       return;
     var u1 = await NewUser();
@@ -317,8 +350,10 @@ public class CardRepositoryPostgresTests
     var c2 = (await r.CreatePending(u2)).SuccessOrDefault()!;
     (await r.Activate(c1.Id, Verified(consent))).IsSuccess().Should().BeTrue();
 
+    // Act
     var second = await r.Activate(c2.Id, Verified(consent));
 
+    // Assert
     // a consent belongs to one user: the other user's claim is refused and the first card is untouched
     second.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.ConsentMismatch);
     (await r.GetById(c1.Id)).SuccessOrDefault()!.Status.Should().Be(Domain.Card.SavedCardStatus.Active);
@@ -327,15 +362,18 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ThePartialUniqueIndexesThatEnforceOnePendingAndOneCurrentCardReallyExist()
   {
+    // Arrange
     if (Conn == null)
       return;
     await using var db = NewDb();
     await PgMigrate.Once(db);
 
+    // Act
     var defs = await db
       .Database.SqlQueryRaw<string>("SELECT indexdef AS \"Value\" FROM pg_indexes WHERE tablename = 'SavedCards'")
       .ToListAsync();
 
+    // Assert
     defs.Should().Contain(d => d.Contains("IX_SavedCards_UserId_Pending") && d.Contains("UNIQUE") && d.Contains("\"Status\" = 0"));
     defs.Should().Contain(d => d.Contains("IX_SavedCards_UserId_Current") && d.Contains("UNIQUE"));
     defs.Should().Contain(d => d.Contains("IX_SavedCards_SetupRef") && d.Contains("UNIQUE"));
@@ -344,6 +382,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task TwoPendingRowsForOneUserAreRefusedByTheDatabaseItself()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -353,14 +392,17 @@ public class CardRepositoryPostgresTests
     await db.SaveChangesAsync();
     db.SavedCards.Add(new SavedCardData { Id = Guid.NewGuid(), UserId = user, Status = 0, SetupRef = Guid.NewGuid().ToString("N"), CreatedAt = now, UpdatedAt = now });
 
+    // Act
     var act = async () => await db.SaveChangesAsync();
 
+    // Assert
     await act.Should().ThrowAsync<Exception>("the raw second Pending row must hit the partial unique index");
   }
 
   [Fact]
   public async Task APendingSetupIsFoundByItsSetupRefAndOnlyWhileItIsPending()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -369,16 +411,21 @@ public class CardRepositoryPostgresTests
     var reference = "ref_" + Guid.NewGuid().ToString("N");
     var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, reference)).SuccessOrDefault()!;
 
+    // Act
     (await repo.GetPendingBySetupRef(reference)).SuccessOrDefault()!.Id.Should().Be(made.Id);
+    // Assert
     (await repo.GetPendingBySetupRef("nope")).SuccessOrDefault().Should().BeNull();
 
+    // Act
     await repo.Activate(made.Id, Verified(Cst()));
+    // Act & Assert
     (await repo.GetPendingBySetupRef(reference)).SuccessOrDefault().Should().BeNull("used up");
   }
 
   [Fact]
   public async Task NothingCanBeSetUpOrActivatedForAWipedUser()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -388,7 +435,9 @@ public class CardRepositoryPostgresTests
 
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", user);
 
+    // Act
     var again = await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"));
+    // Assert
     again.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.UserUnavailable);
     var act = await repo.Activate(made.Id, Verified(Cst()));
     act.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.UserUnavailable);
@@ -398,6 +447,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task PersistentlyFailingRevocationsBackOffAndNeverBlockNewerOnes()
   {
+    // Arrange
     if (Conn == null)
       return;
     var (repo, db) = Repo();
@@ -411,11 +461,13 @@ public class CardRepositoryPostgresTests
     await repo.QueueRevocation(fresh);
 
     // a page as big as the failing set; the whole database may hold other old jobs, so read them all
+    // Act
     var all = (await repo.ListDisableJobs(100000)).SuccessOrDefault()!;
     foreach (var j in all.Where(j => bad.Contains(j.ConsentId)))
       await repo.FailDisableJob(j.Id, "gateway says no");
 
     var next = (await repo.ListDisableJobs(100000)).SuccessOrDefault()!;
+    // Assert
     next.Should().NotContain(j => bad.Contains(j.ConsentId), "backed off");
     next.Should().Contain(j => j.ConsentId == fresh, "newer revocations still get their turn");
   }
@@ -423,15 +475,18 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task AStrayConsentIsQueuedOnceWithoutACard()
   {
+    // Arrange
     if (Conn == null)
       return;
     var (repo, db) = Repo();
     await using var _d = db;
     var c = Cst();
 
+    // Act
     await repo.QueueRevocation(c);
     await repo.QueueRevocation(c);
 
+    // Act & Assert
     (await repo.ListDisableJobs(100000)).SuccessOrDefault()!.Count(j => j.ConsentId == c && j.CardId == null).Should().Be(1);
   }
 
@@ -492,6 +547,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task AWebhookRacingAWipeIsRevokedNotLost()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -504,6 +560,7 @@ public class CardRepositoryPostgresTests
       await erasure.Run("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = @u", user);
       await erasure.Run("UPDATE \"SavedCards\" SET \"Status\" = 4 WHERE \"UserId\" = @u AND \"Status\" = 0", user);
       // the webhook read the setup as Pending BEFORE the erasure committed, and now resolves it
+      // Act
       var webhook = Task.Run(() => Resolve(Claim(user, consent, setup.SetupRef!)));
       await Task.Delay(700);
       webhook.IsCompleted.Should().BeFalse("it waits for the erasure's lock");
@@ -511,6 +568,7 @@ public class CardRepositoryPostgresTests
       res = await webhook;
     }
 
+    // Assert
     res.Outcome.Should().Be(ConsentOutcome.UserGone);
     await using var check = NewDb();
     (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1, "the consent is queued for revocation");
@@ -521,6 +579,7 @@ public class CardRepositoryPostgresTests
   [MemberData(nameof(Pairs))]
   public async Task TwoHandlersOfTheSameConsentActivateOnceAndNeverRevokeAnActiveCard(bool firstIsBrowser, bool secondIsBrowser)
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -531,15 +590,19 @@ public class CardRepositoryPostgresTests
       b;
     await using (var gate = await UserLock.Take(user))
     {
+      // Act
       var t1 = Task.Run(() => Resolve(Make(firstIsBrowser)));
       var t2 = Task.Run(() => Resolve(Make(secondIsBrowser)));
       await Task.Delay(700);
+      // Assert
       t1.IsCompleted.Should().BeFalse();
       t2.IsCompleted.Should().BeFalse();
+      // Act
       await gate.Commit();
       (a, b) = (await t1, await t2);
     }
 
+    // Assert
     new[] { a.Outcome, b.Outcome }.Should().BeEquivalentTo([ConsentOutcome.Activated, ConsentOutcome.AlreadyActive]);
     await using var check = NewDb();
     (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(0, "an active card is never revoked");
@@ -552,6 +615,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task AConsentNoLiveSetupWantsIsRevokedOnlyAfterTheLockAndOnlyIfNotActive()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -560,8 +624,10 @@ public class CardRepositoryPostgresTests
     // the setup is superseded while a (stale) webhook is in flight
     await Setup(user);
 
+    // Act
     var res = await Resolve(Claim(user, consent, setup.SetupRef!));
 
+    // Assert
     res.Outcome.Should().Be(ConsentOutcome.Revoked);
     await using var check = NewDb();
     (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == consent)).Should().Be(1);
@@ -570,6 +636,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ThePendingConsentIsRememberedOnTheSetupUnderTheLock()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -577,8 +644,10 @@ public class CardRepositoryPostgresTests
     var c = Cst();
     var pendingClaim = Claim(user, c, setup.SetupRef!) with { Verdict = ConsentVerdict.Pending, Card = null };
 
+    // Act
     (await Resolve(pendingClaim)).Outcome.Should().Be(ConsentOutcome.Recorded);
 
+    // Assert
     await using var check = NewDb();
     (await check.CardConsents.AsNoTracking().SingleAsync(x => x.ConsentId == c)).UserId.Should().Be(user);
     (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id)).Status.Should().Be((byte)SavedCardStatus.Pending);
@@ -587,6 +656,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task EveryConsentSeenOnASetupIsKeptNotJustTheLastOne()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -594,9 +664,11 @@ public class CardRepositoryPostgresTests
     var first = Cst();
     var second = Cst();
 
+    // Act
     foreach (var c in new[] { first, second })
       await Resolve(Claim(user, c, setup.SetupRef!) with { Verdict = ConsentVerdict.Pending, Card = null });
 
+    // Assert
     await using var check = NewDb();
     (await check.CardConsents.Where(x => x.UserId == user).Select(x => x.ConsentId).ToListAsync()).Should().BeEquivalentTo([first, second]);
   }
@@ -604,6 +676,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ADisabledVerdictIsStickyAndBlocksALaterActivationFromAnOlderVerifiedSnapshot()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -613,8 +686,10 @@ public class CardRepositoryPostgresTests
     // the browser read VERIFIED at t0 ... the DISABLED webhook (read at t1) is decided first
     (await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null, ReadAt = DateTime.UtcNow })).Outcome.Should().Be(ConsentOutcome.Recorded);
 
+    // Act
     var browser = await Resolve(Claim(user, consent, setup.SetupRef!, setup.Id) with { ReadAt = older });
 
+    // Assert
     browser.Outcome.Should().Be(ConsentOutcome.Rejected);
     await using var check = NewDb();
     (await check.SavedCards.CountAsync(x => x.UserId == user && x.Status == 1)).Should().Be(0, "a disabled consent never becomes a card");
@@ -623,6 +698,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ADisabledWebhookRacingTheBrowserWinsWhicheverRunsFirst()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -630,6 +706,7 @@ public class CardRepositoryPostgresTests
     var consent = Cst();
     ConsentResolution disabled,
       browser;
+    // Act
     await using (var gate = await UserLock.Take(user))
     {
       var t1 = Task.Run(() => Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null, ReadAt = DateTime.UtcNow }));
@@ -640,6 +717,7 @@ public class CardRepositoryPostgresTests
       (disabled, browser) = (await t1, await t2);
     }
 
+    // Assert
     disabled.Outcome.Should().Be(ConsentOutcome.Recorded);
     browser.Outcome.Should().Be(ConsentOutcome.Rejected);
     await using var check = NewDb();
@@ -649,6 +727,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ADisabledActiveConsentMakesTheCardInvalidAndUnrevivable()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -656,8 +735,10 @@ public class CardRepositoryPostgresTests
     var consent = Cst();
     (await Resolve(Claim(user, consent, setup.SetupRef!))).Outcome.Should().Be(ConsentOutcome.Activated);
 
+    // Act
     var res = await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null });
 
+    // Assert
     res.Outcome.Should().Be(ConsentOutcome.Disabled);
     res.Card!.Status.Should().Be(SavedCardStatus.Invalid);
     res.Card.InvalidReason.Should().Be(CardCodes.ConsentDisabled);
@@ -669,6 +750,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ADisabledVerdictForAnAlreadyDeclinedCardPersistsAndBlocksTheEmailLinkRevival()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -680,8 +762,10 @@ public class CardRepositoryPostgresTests
     // a decline made it Invalid (its email link carries this InvalidAt)
     var declined = (await repo.MarkInvalid(setup.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
 
+    // Act
     var res = await Resolve(Claim(user, consent, setup.SetupRef!) with { Verdict = ConsentVerdict.Rejected, Disabled = true, Card = null });
 
+    // Assert
     res.Outcome.Should().Be(ConsentOutcome.Disabled);
     await using var check = NewDb();
     var row = await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == setup.Id);
@@ -695,6 +779,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task AStrictConsentWithNoSetupIdIsRecordedAndRevokedIfTheUserIsWiped()
   {
+    // Arrange
     if (Conn == null)
       return;
     var live = await NewUser();
@@ -707,9 +792,11 @@ public class CardRepositoryPostgresTests
     await using var _d = db;
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", gone);
 
+    // Act
     (await Resolve(strict(live, c1))).Outcome.Should().Be(ConsentOutcome.Recorded);
     (await Resolve(strict(gone, c2))).Outcome.Should().Be(ConsentOutcome.UserGone);
 
+    // Assert
     await using var check = NewDb();
     (await check.CardConsents.CountAsync(x => x.ConsentId == c1)).Should().Be(1, "kept in the ledger so an erasure can revoke it");
     (await check.ConsentDisableJobs.CountAsync(j => j.ConsentId == c2)).Should().Be(1);
@@ -719,11 +806,13 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task ParallelSetupsRespectTheDailyLimitAndLeaveOneLivePendingRow()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
     var since = DateTime.UtcNow.AddDays(-1);
 
+    // Act
     var made = await Task.WhenAll(
       Enumerable
         .Range(0, 12)
@@ -735,6 +824,7 @@ public class CardRepositoryPostgresTests
         })
     );
 
+    // Assert
     made.Count(x => x != null).Should().Be(5, "the limit holds under concurrency");
     var (r, d2) = Repo();
     await using var _d2 = d2;
@@ -744,6 +834,7 @@ public class CardRepositoryPostgresTests
   [Fact]
   public async Task RemovingAndReplacingACardPersistsTheRevocationInTheSameTransaction()
   {
+    // Arrange
     if (Conn == null)
       return;
     var user = await NewUser();
@@ -756,17 +847,21 @@ public class CardRepositoryPostgresTests
     var c2 = Cst();
     await repo.Activate(second.Id, Verified(c2));
 
+    // Act
     (await repo.ListDisableJobs(1000)).SuccessOrDefault()!.Should().Contain(j => j.ConsentId == c1, "the replaced consent is queued");
 
     await repo.RemoveCurrent(user);
     var jobs = (await repo.ListDisableJobs(1000)).SuccessOrDefault()!;
+    // Assert
     jobs.Should().Contain(j => j.ConsentId == c2);
     // a second remove does not queue it twice
+    // Act
     await repo.RemoveCurrent(user);
     (await repo.ListDisableJobs(1000)).SuccessOrDefault()!.Count(j => j.ConsentId == c2).Should().Be(1);
 
     var job = jobs.First(j => j.ConsentId == c2);
     await repo.FailDisableJob(job.Id, "gateway down");
+    // Assert
     (await db.ConsentDisableJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Attempts.Should().Be(1);
     (await repo.ListDisableJobs(100000)).SuccessOrDefault()!.Should().NotContain(j => j.Id == job.Id, "backed off after the failure");
     await repo.CompleteDisableJob(job.Id);
