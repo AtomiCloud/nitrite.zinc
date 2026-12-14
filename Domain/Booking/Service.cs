@@ -308,6 +308,7 @@ public class BookingService(
       () =>
         repo.Get(null, id)
           .NullToError(id.ToString())
+          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(
             DoType.MapErrors,
             b =>
@@ -340,7 +341,6 @@ public class BookingService(
               return Task.FromResult((Result<int>)0);
             }
           )
-          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ => repo.IncrementRecoveryRetries(id))
           .NullToError(id.ToString())
@@ -483,7 +483,7 @@ public class BookingService(
   // transaction so the guard read cannot go stale against a concurrent
   // transition (a blind write here could resurrect a refunded booking into
   // a refund-eligible state and double-refund the pooled reserve)
-  public Task<Result<BookingPrincipal?>> ManualIntervention(Guid id)
+  public Task<Result<BookingPrincipal?>> ManualIntervention(Guid id, Guid? attemptId = null, bool attemptRequired = false)
   {
     return transaction.Start(
       () =>
@@ -513,6 +513,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .ThenAwait(_ =>
             repo.Update(
               null,
@@ -1073,7 +1074,7 @@ public class BookingService(
 
   // When the recoverer confirms the user already holds this ticket via another
   // channel: full refund (same money flow as Cancel), terminal 'Duplicate' status
-  public Task<Result<BookingPrincipal?>> Duplicate(Guid id) =>
+  public Task<Result<BookingPrincipal?>> Duplicate(Guid id, Guid? attemptId = null, bool attemptRequired = false) =>
     this.DuplicateWhen(
       id,
       b =>
@@ -1081,7 +1082,9 @@ public class BookingService(
           is BookStatus.Recovering
             or BookStatus.RequireManualIntervention
         && b.Principal.Complete.BookingNumber == null,
-      "Marking duplicate requires an uncompleted booking in 'Recovering' or 'RequireManualIntervention' Status"
+      "Marking duplicate requires an uncompleted booking in 'Recovering' or 'RequireManualIntervention' Status",
+      attemptId,
+      attemptRequired
     );
 
   // the Duplicate money flow behind a caller-supplied guard, evaluated inside
@@ -1089,7 +1092,9 @@ public class BookingService(
   private Task<Result<BookingPrincipal?>> DuplicateWhen(
     Guid id,
     Func<Booking, bool> allowed,
-    string refusal
+    string refusal,
+    Guid? attemptId = null,
+    bool attemptRequired = false
   )
   {
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
@@ -1120,6 +1125,7 @@ public class BookingService(
                 return Task.FromResult((Result<int>)r);
               }
             )
+            .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
             .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
             // move the money
             .DoAwait(
@@ -1402,7 +1408,7 @@ public class BookingService(
       return required
         ? new Domain.Card.CardOperationException(
           Domain.Card.CardFailureKind.Conflict,
-          Domain.Card.CardCodes.StaleAttempt,
+          Domain.Card.CardCodes.AttemptRequired,
           "This card booking transition requires the buy attempt id (attemptId)"
         )
         : 0;
@@ -1457,10 +1463,10 @@ public class BookingService(
       );
     // the robot must say which buy attempt the ticket was bought for
     if (attemptRequired && attemptId == null)
-      return new InvalidBookingOperationException(
-        "Completing a card booking requires the buy attempt id (attemptId) returned by buying",
-        b.Principal.Status.Status,
-        BookingOperations.Complete
+      return new Domain.Card.CardOperationException(
+        Domain.Card.CardFailureKind.Conflict,
+        Domain.Card.CardCodes.AttemptRequired,
+        "Completing a card booking requires the buy attempt id (attemptId) returned by buying"
       );
     var started = await settlement.BeginCompletion(b.Principal.Id, attemptId);
     if (started.IsFailure())

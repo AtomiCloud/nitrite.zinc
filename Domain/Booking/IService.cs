@@ -42,9 +42,9 @@ public interface IBookingService
 
   Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
-  Task<Result<BookingPrincipal?>> Duplicate(Guid id);
+  Task<Result<BookingPrincipal?>> Duplicate(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
-  Task<Result<BookingPrincipal?>> ManualIntervention(Guid id);
+  Task<Result<BookingPrincipal?>> ManualIntervention(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
   Task<Result<BookingPrincipal?>> Revert(Guid id, bool force, Guid? attemptId = null, bool attemptRequired = false);
 
