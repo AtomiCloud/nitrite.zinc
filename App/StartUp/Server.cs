@@ -150,13 +150,15 @@ public class Server(
         ]
       )
     );
-    services.AddSingleton<IAcceleratorCache>(sp => new AcceleratorCache(
+    services.AddSingleton(sp => new AcceleratorCache(
       sp.GetRequiredService<IAcceleratorStore>(),
       sp.GetRequiredService<CacheBreaker>(),
       shared: new RedisPendingStore(
         () => sp.GetRequiredService<IRedisClientFactory>().GetRedisClient(Caches.Stream).Db0.Database
       )
     ));
+    services.AddSingleton<IAcceleratorCache>(sp => sp.GetRequiredService<AcceleratorCache>());
+    services.AddHostedService<AcceleratorPendingRefresher>();
 
     // Block Storage Configuration
     services
@@ -369,15 +371,21 @@ public class Server(
         }
         return Task.CompletedTask;
       },
-      async () =>
-      {
-        // owned cache clients first (accelerator, then the durable-signal pool), then the host
-        if (webapp.Services.GetService<IAcceleratorStore>() is IAsyncDisposable accelerator)
-          await accelerator.DisposeAsync();
-        if (webapp.Services.GetService<IRedisConnectionPoolManager>() is { } signalling)
-          await Task.Run(signalling.Dispose); // explicit offloaded close of the signalling pool; a failure propagates
-        await webapp.DisposeAsync();
-      }
+      () =>
+        // independent closers: a failure in one never skips the rest; all are reported
+        Closers.RunAll(
+          async () =>
+          {
+            if (webapp.Services.GetService<IAcceleratorStore>() is IAsyncDisposable accelerator)
+              await accelerator.DisposeAsync();
+          },
+          async () =>
+          {
+            if (webapp.Services.GetService<IRedisConnectionPoolManager>() is { } signalling)
+              await Task.Run(signalling.Dispose); // offloaded close of the signalling pool
+          },
+          async () => await webapp.DisposeAsync()
+        )
     );
     return await sequence.RunAsync();
   }

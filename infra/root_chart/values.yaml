@@ -224,9 +224,12 @@ streamcache:
     existingSecret: *target
     existingSecretPasswordKey: ATOMI_CACHE__STREAM__PASSWORD
 
+  # the STREAM cache is the durable-signal dependency (queues, accelerator repair
+  # records): it must survive a restart, so it keeps a persistent volume
   master:
     persistence:
-      enabled: false
+      enabled: true
+      size: 1Gi
 
   replica:
     persistence:

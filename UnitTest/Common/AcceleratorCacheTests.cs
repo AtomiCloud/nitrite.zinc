@@ -54,14 +54,22 @@ public class AcceleratorCacheTests
       return Task.FromResult(this.Data.Remove(key));
     }
 
-    public Task<long> Increment(string key)
+    // when set, the NEXT version increment waits here (consumed once)
+    public TaskCompletionSource? IncrementGate { get; set; }
+
+    public async Task<long> Increment(string key)
     {
       this.Gate();
-      if (this.FailIncrement.Any(key.Contains) || (this.FailIncrement.Contains("*")))
+      var fail = this.FailIncrement.Any(key.Contains) || this.FailIncrement.Contains("*");
+      var gate = this.IncrementGate;
+      this.IncrementGate = null;
+      if (gate is not null)
+        await gate.Task;
+      if (fail)
         throw new InvalidOperationException("increment failed");
       var n = long.Parse(this.Data.GetValueOrDefault(key, "0")) + 1;
       this.Data[key] = n.ToString();
-      return Task.FromResult(n);
+      return n;
     }
 
     public Task<bool> SetIfVersion(string versionKey, long expected, string key, string value, TimeSpan ttl)
@@ -281,13 +289,25 @@ public class AcceleratorCacheTests
 
     public Task Add(string key, string token)
     {
+      if (this.BlockSynchronouslyFor > TimeSpan.Zero) Thread.Sleep(this.BlockSynchronouslyFor);
       if (this.Down) throw new InvalidOperationException("pending store down");
       this.Entries[key] = token;
       return Task.CompletedTask;
     }
 
+    // simulates a store whose first call does synchronous connection setup (a cold client factory)
+    public TimeSpan BlockSynchronouslyFor { get; set; }
+
+    public Task EnsurePresent(string key, string token)
+    {
+      if (this.Down) throw new InvalidOperationException("pending store down");
+      this.Entries.TryAdd(key, token);
+      return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyDictionary<string, string>> List()
     {
+      if (this.BlockSynchronouslyFor > TimeSpan.Zero) Thread.Sleep(this.BlockSynchronouslyFor);
       if (this.Down) throw new InvalidOperationException("pending store down");
       return Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(this.Entries));
     }
@@ -362,6 +382,7 @@ public class AcceleratorCacheTests
     store.FailIncrement.Clear();
     store.FailDelete = false;
     var podB = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await podB.RefreshShared(); // repair discovery runs off the request path
     (await podB.Get<string>("k")).Should().BeNull("it picked the pending repair up from the shared home and replayed it");
     podB.PendingInvalidations.Should().Be(0);
     shared.Entries.Should().BeEmpty();
@@ -472,6 +493,91 @@ public class AcceleratorCacheTests
     b.IsOpen.Should().BeTrue();
     clock.Now += TimeSpan.FromSeconds(3);
     b.IsOpen.Should().BeTrue("the second window is 4 s, not reset to 2 s by the forced write");
+  }
+
+  // ZINC-11: a peer that was ALREADY RUNNING (its first listing was empty) discovers the
+  // repair another pod recorded later, without a restart
+  [Fact]
+  public async Task A_running_peer_discovers_pending_repairs_recorded_after_its_first_listing()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    var peer = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    var writer = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    await peer.Fill("k", "old", TimeSpan.FromMinutes(1));
+    await peer.RefreshShared(); // first listing: empty
+    peer.PendingInvalidations.Should().Be(0);
+
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await writer.Invalidate("k"); // the writer departs with the repair undone
+    store.FailIncrement.Clear();
+    store.FailDelete = false;
+
+    await peer.RefreshShared(); // a LATER listing on the running peer
+    (await peer.Get<string>("k")).Should().BeNull("the running peer adopted and replayed the repair");
+    shared.Entries.Should().BeEmpty();
+  }
+
+  // ZINC-11: the audit's second reproduction — an older SUCCESSFUL invalidation must
+  // not remove the newer pending token recorded while it was awaiting
+  [Fact]
+  public async Task An_older_successful_invalidation_cannot_clear_a_newer_pending_token()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending();
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await pod.Invalidate("k"); // earlier failure: token T1 pending
+    var t1 = shared.Entries["k"];
+
+    store.FailIncrement.Clear();
+    store.FailDelete = false;
+    store.IncrementGate = new TaskCompletionSource(); // the next (older) operation stalls at its increment
+    var gate = store.IncrementGate;
+    var older = pod.Invalidate("k"); // observed T1; will SUCCEED once released
+    await Task.Delay(50);
+
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    await pod.Invalidate("k"); // newer operation fails -> token T2 pending
+    var t2 = shared.Entries["k"];
+    t2.Should().NotBe(t1);
+
+    store.FailIncrement.Clear();
+    store.FailDelete = false;
+    gate.SetResult();
+    await older;
+
+    shared.Entries["k"].Should().Be(t2, "the newer pending token survived the older success");
+    pod.PendingInvalidations.Should().Be(1);
+  }
+
+  // ZINC-R7-02: connection setup that blocks synchronously cannot stall a request
+  [Fact]
+  public async Task A_shared_home_that_blocks_synchronously_cannot_stall_a_request_or_the_refresh_beyond_the_deadline()
+  {
+    var clock = new Clock();
+    var store = new FakeStore();
+    var shared = new MemoryPending { BlockSynchronouslyFor = TimeSpan.FromSeconds(3) };
+    var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
+
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    (await pod.Get<string>("k")).Should().BeNull(); // request path: never touches the shared home
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(200));
+
+    store.FailIncrement.Add("*");
+    store.FailDelete = true;
+    sw.Restart();
+    await pod.Invalidate("k"); // records pending: the shared Add blocks, but is bounded
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1.5));
+
+    sw.Restart();
+    await pod.RefreshShared();
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1.5));
   }
 }
 
