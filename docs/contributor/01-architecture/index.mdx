@@ -1,0 +1,32 @@
+---
+title: 'Architecture'
+description: 'Layers, runtime topology and boundaries of the zinc API'
+---
+
+Zinc is a three-layer .NET solution. Domain holds pure types and services, `App` wires them to HTTP and infrastructure, and the tests mirror the layers.
+
+## Layers
+
+```mermaid
+flowchart LR
+  Client[argon / tin / helium] -->|JWT bearer| API[App: controllers]
+  API --> Svc[Domain: services]
+  Svc --> Repo[Domain: repository interfaces]
+  Repo -.implemented by.-> Data[App: EF Core / Redis / S3 / Airwallex]
+```
+
+| Layer    | Project                | Rule                                                              |
+| -------- | ---------------------- | ----------------------------------------------------------------- |
+| Domain   | `Domain/`              | Records, Principals, Models, services and interfaces. No I/O.      |
+| App      | `App/`                 | Controllers, validators, repository and gateway adapters, startup. |
+| Tests    | `UnitTest/`            | Unit tests for Domain and App logic.                               |
+
+## Runtime topology
+
+One container image runs in two modes selected by `App.Mode`: `Server` (the HTTP API, deployed by `infra/api_chart`) and `Migration` (a Helm hook job from `infra/migration_chart`). Both read the same settings tree copied from `App/Config`.
+
+## Related
+
+- Naming: every technical identifier uses the platform code `nitrite`. The brand "SnatcherSeal" only appears in customer-facing text.
+- Authentication: [Auth module](../auth/overview.mdx).
+- Vocabulary: [Domain vocabulary](../../developer/ul/README.md).

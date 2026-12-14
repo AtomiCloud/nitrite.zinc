@@ -1,0 +1,21 @@
+---
+title: 'Development'
+description: 'Dev setup, workflow and where to find commands'
+---
+
+Work in a fresh git worktree off `main`. CI is disabled, so run the checks locally before opening a PR.
+
+## Setup
+
+1. `direnv allow` (loads the Nix dev shell with dotnet, helm, bun, sg, shellcheck).
+2. `dotnet restore --use-lock-file && dotnet tool restore`.
+3. For local auth: `scripts/local/logto-up.sh --zinc` (see [Local Logto stack](../auth/features/local-logto-stack.mdx)).
+
+## Workflow
+
+1. Branch from `origin/main`, small focused commits.
+2. Commits follow the [generated commit conventions](../../developer/CommitConventions.md).
+3. Run build, lint and tests ([commands](./commands.mdx)).
+4. Open a PR against `main`; never merge your own.
+
+See also [folder structure](./folder-structure.mdx).

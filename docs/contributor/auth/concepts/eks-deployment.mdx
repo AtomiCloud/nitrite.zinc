@@ -1,0 +1,29 @@
+---
+title: 'EKS deployment notes'
+description: 'Prerequisites for running self-hosted Logto on a cluster later'
+date: 2026-12-14
+status: draft
+type: prereq
+tags: [auth, logto, deployment]
+related:
+  - ../features/local-logto-stack.mdx
+---
+
+No cloud resources exist yet. When the owner provisions a cluster, use the self-hosted chart in `AtomiCloud/aldehyde.lithium` (`chart/`, `docs/DEPLOYMENT.md`, `docs/developer/SecretSpec.md` and its management bootstrap job).
+
+## Before deploying
+
+1. Persistent PostgreSQL, Logto's `DB_URL` Secret, and backups of signing keys.
+2. Chart Redis and storage configuration as applicable.
+3. `app.endpoint`, `app.adminEndpoint` and TLS ingresses on the chosen domain. Restrict the admin endpoint.
+4. Zinc's resource, roles, apps and customizers created with the same contract as the local seed.
+5. Every placeholder hostname, callback and logout URL, and service environment value replaced.
+
+## Rules
+
+- Keep production metadata validation enabled.
+- Distribute each client secret through the chart's secret references or `envFromSecret`, never committed YAML.
+- Changing `ENDPOINT` changes the token issuer: update zinc and the site together.
+- Rotate credentials per client and renew tokens after role changes.
+- The local management-secret reset, test users and impersonation are not a provisioning strategy; adapt the lithium bootstrap.
+- Logto subjects differ from old identity IDs, so migrating existing users and wallet ownership needs an explicit data migration.

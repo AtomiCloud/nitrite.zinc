@@ -1,0 +1,45 @@
+---
+title: 'Local Logto stack'
+description: 'Run, seed and verify a local Logto plus zinc dependencies with docker compose'
+date: 2026-12-14
+status: stable
+tags: [auth, logto, local, docker]
+concepts:
+  - ../concepts/logto-token-claims.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/bearer-authentication.mdx
+---
+
+A local-only compose stack starts Logto 1.46.0 with its PostgreSQL, optionally a separate zinc PostgreSQL, Redis and MinIO, seeds the roles, apps and customizers zinc expects, and proves the tokens with scripts. Files: `infra/local/logto/` (compose and seed fixtures) and `scripts/local/` (entry points).
+
+## Run and verify
+
+Run from the repo root with Docker, Docker Compose, Bun and .NET 8:
+
+```sh
+scripts/local/logto-up.sh --zinc
+bun infra/local/logto/seed.ts
+bun infra/local/logto/customizer-test.ts
+bun infra/local/logto/verify.ts
+bun scripts/local/logto-run.ts
+```
+
+With zinc running, in another terminal: `bun scripts/local/logto-smoke.ts`. Stop with `scripts/local/logto-down.sh`; `--wipe` deletes only this stack's volumes and ignored credentials.
+
+## What each script does
+
+| Script                | Role                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| `logto-up.sh`         | Generates `.env` secrets once, starts compose, runs the seed                                  |
+| `seed.ts`             | Idempotently provisions resource, roles, apps, users and customizers; retains IDs on re-seed  |
+| `verify.ts`           | Mints tokens for both robots and both users; verifies role revocation and restoration         |
+| `customizer-test.ts`  | Tests the JWT customizer scripts                                                             |
+| `logto-run.ts`        | Starts `dotnet run` with `LANDSCAPE=local`, local Redis/MinIO, payment workers disabled      |
+| `logto-smoke.ts`      | 19 HTTP assertions against the running API (200, 401 and 403 paths, token sync rejections)   |
+
+Generated passwords and client credentials live only in `infra/local/logto/.env` (gitignored, mode 0600). Never print or commit it. No robot pipeline starts and no KTMB access is involved.
+
+## Limits
+
+The seed resets the admin tenant's management client secret directly in the local database. This bootstrap is only for the isolated compose database; never run it against an existing deployment. `verify.ts` uses Logto's subject-token exchange via the site app, so it does not test interactive login or refresh.

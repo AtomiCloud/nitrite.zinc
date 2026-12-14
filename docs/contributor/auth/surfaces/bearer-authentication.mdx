@@ -1,0 +1,25 @@
+---
+title: 'Bearer authentication'
+description: 'Authorization header contract and error behavior for protected zinc endpoints'
+date: 2026-12-14
+status: stable
+type: api
+method: ANY
+path: /api/v{version}/*
+tags: [auth, jwt]
+related:
+  - ../features/jwt-validation.mdx
+  - ./user-token-sync.mdx
+---
+
+Protected endpoints require `Authorization: Bearer <Logto access token>` for the zinc resource.
+
+## Responses
+
+| Case                                                                 | Status |
+| -------------------------------------------------------------------- | ------ |
+| Missing, malformed, expired, wrong issuer or wrong audience token     | 401    |
+| Valid token that fails a policy (`OnlyAdmin`, `AdminOrTin`, robot guard) | 403    |
+| Valid token and policy                                               | per endpoint |
+
+A regular user is authenticated (200 on own data) but fails admin and robot gates with 403. Forged, different-subject and wrong-audience tokens are rejected with 401.

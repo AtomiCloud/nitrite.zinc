@@ -1,0 +1,29 @@
+---
+title: 'Logto token claims'
+description: 'Logto emits no roles claim by default; two JWT customizers add it to user and machine tokens'
+date: 2026-12-14
+status: stable
+type: design
+tags: [auth, logto, roles]
+related:
+  - ../features/jwt-validation.mdx
+  - ./machine-clients.mdx
+---
+
+Zinc's policies read a `roles` array, but Logto does not emit it on its own. The seed installs two JWT customizers that add it.
+
+## The two customizers
+
+| Token kind                   | Source of `roles`                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| User access token            | `context.user.roles`: only the user's own role assignments, never application permissions |
+| Client-credentials token     | The Logto-verified `tin` permission in `token.scope`, mapped to the `tin` role    |
+
+The machine role `tin` grants that permission on the zinc resource to both robot apps. Removing the machine role removes the claim from newly issued tokens. Existing tokens stay valid until expiry (3600 seconds).
+
+## Consequences
+
+- Robots must request `scope=tin`. The `all` scope belongs only to the Management API and must never be given to robots.
+- Additional pricing roles can be Logto user roles; the customizer preserves their names.
+- Role changes take effect on the next token, not the current one.
+- Because the customizer decides what is in `roles`, a seed or customizer change is an authorization change and needs `customizer-test.ts` and `verify.ts`.
