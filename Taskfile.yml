@@ -95,3 +95,11 @@ tasks:
         vars:
           NAME: redis
           OCI: registry-1.docker.io/bitnamicharts/redis
+  test:unit:
+    desc: Runs unit tests, writes reports/unit/cobertura.xml
+    cmds:
+      - ./scripts/ci/test.sh unit
+  test:integration:
+    desc: Runs integration tests, writes reports/integration/cobertura.xml
+    cmds:
+      - ./scripts/ci/test.sh integration

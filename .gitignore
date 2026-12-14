@@ -687,3 +687,5 @@ Temporary Items
 **/.react-email/**
 **/node_modules/**
 **/App/Templates/Email/templates/**
+# per-tier test reports (scripts/ci/test.sh)
+/reports/

@@ -4,6 +4,8 @@ App:
   Landscape: pichu
   EnableSwagger: true
   GenerateConfig: false
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Swagger:
   Title: Pichu Nitrite Zinc API
 Brand:

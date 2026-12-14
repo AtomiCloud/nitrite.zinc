@@ -422,7 +422,7 @@ public class WithdrawalExporterTests
   {
     await using var serviceProvider = new ServiceCollection()
       .AddLogging()
-      .AddProblemDetailsService(new ErrorPortalOption { Enabled = false }, new AppOption())
+      .AddProblemDetailsService(new ErrorPortalOption { Url = "https://errors.test" }, new AppOption())
       .AddControllers()
       .Services.BuildServiceProvider();
     await using var responseBody = new MemoryStream();
@@ -535,7 +535,7 @@ public class WithdrawalExporterTests
     await using var serviceProvider = new ServiceCollection()
       .AddLogging()
       .AddProblemDetailsService(
-        new ErrorPortalOption { Enabled = false },
+        new ErrorPortalOption { Url = "https://errors.test" },
         new AppOption()
       )
       .BuildServiceProvider();

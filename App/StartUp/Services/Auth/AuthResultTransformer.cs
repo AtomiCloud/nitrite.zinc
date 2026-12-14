@@ -2,6 +2,7 @@ using System.Net;
 using App.Error;
 using App.StartUp.Options;
 using App.StartUp.Registry;
+using App.StartUp.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Mvc;
@@ -40,11 +41,7 @@ public class AuthorizationResultTransformer(IOptions<ErrorPortalOption> ep, IOpt
             Title = problem.Title,
             Extensions = { ["data"] = problem },
           };
-          if (ep.Value.Enabled)
-          {
-            p.Type =
-              $"{ep.Value.Scheme}://{ep.Value.Host}/docs/{ap.Value.Landscape}/{ap.Value.Platform}/{ap.Value.Service}/{ap.Value.Module}/{problem.Version}/{problem.Id}";
-          }
+          p.Type = ProblemTypeUri.Build(ep.Value, ap.Value, problem.Version, problem.Id);
           p.Status = (int)HttpStatusCode.Forbidden;
           p.Extensions.Add(
             new KeyValuePair<string, object?>("traceId", httpContext.TraceIdentifier)

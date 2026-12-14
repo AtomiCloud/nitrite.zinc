@@ -21,11 +21,7 @@ public static class ProblemDetailsService
           return;
         context.ProblemDetails.Detail = problem.Detail;
         context.ProblemDetails.Title = problem.Title;
-        if (ep.Enabled)
-        {
-          context.ProblemDetails.Type =
-            $"{ep.Scheme}://{ep.Host}/docs/{ap.Landscape}/{ap.Platform}/{ap.Service}/{ap.Module}/{problem.Version}/{problem.Id}";
-        }
+        context.ProblemDetails.Type = ProblemTypeUri.Build(ep, ap, problem.Version, problem.Id);
         context.ProblemDetails.Extensions["data"] = problem;
       }
     );

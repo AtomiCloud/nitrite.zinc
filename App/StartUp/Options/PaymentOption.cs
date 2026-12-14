@@ -13,19 +13,46 @@ public class PaymentOption
   public WalletOption Wallet { get; set; } = new();
 }
 
-public class AirwallexOption
+public class AirwallexOption : IValidatableObject
 {
-  [Required, Url]
+  // Provider-absent by default (environments.md §0.7 C5): a fork starts with no
+  // payment provider; only an approved TEST binding is attached explicitly.
+  public bool Enabled { get; set; } = false;
+
   public string BaseAddress { get; set; } = string.Empty;
 
-  [Required, MinLength(1)]
   public string ClientId { get; set; } = string.Empty;
 
-  [Required, MinLength(1)]
   public string ApiKey { get; set; } = string.Empty;
 
-  [Required, MinLength(16)]
   public string WebhookKey { get; set; } = string.Empty;
+
+  // credentials are required only when a provider is attached
+  public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+  {
+    if (!Enabled)
+      yield break;
+    if (!Uri.TryCreate(BaseAddress, UriKind.Absolute, out _))
+      yield return new ValidationResult(
+        "Payment:Airwallex:BaseAddress must be an absolute URL when Enabled",
+        [nameof(BaseAddress)]
+      );
+    if (string.IsNullOrEmpty(ClientId))
+      yield return new ValidationResult(
+        "Payment:Airwallex:ClientId is required when Enabled",
+        [nameof(ClientId)]
+      );
+    if (string.IsNullOrEmpty(ApiKey))
+      yield return new ValidationResult(
+        "Payment:Airwallex:ApiKey is required when Enabled",
+        [nameof(ApiKey)]
+      );
+    if (WebhookKey.Length < 16)
+      yield return new ValidationResult(
+        "Payment:Airwallex:WebhookKey must be at least 16 characters when Enabled",
+        [nameof(WebhookKey)]
+      );
+  }
 }
 
 // Pay-by-saved-card settings (CARD-V1 section 2.2)

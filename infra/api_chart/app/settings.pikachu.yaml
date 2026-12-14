@@ -4,6 +4,8 @@ App:
   Landscape: pikachu
   EnableSwagger: true
   GenerateConfig: false
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Swagger:
   Title: Pikachu Nitrite Zinc API
 Brand:

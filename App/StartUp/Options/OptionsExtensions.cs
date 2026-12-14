@@ -4,6 +4,8 @@ using App.StartUp.Options.Metrics;
 using App.StartUp.Options.Swagger;
 using App.StartUp.Options.Traces;
 using App.StartUp.Registry;
+using App.StartUp.Services;
+using Microsoft.Extensions.Options;
 using App.Utility;
 
 namespace App.StartUp.Options;
@@ -57,6 +59,10 @@ public static class OptionsExtensions
     // Register App Options
     services
       .RegisterOption<AppOption>(AppOption.Key)
+      .Validate(
+        app => ProblemTypeUri.IdentityMatches(app),
+        $"Option App:Platform/App:Service must be '{ProblemTypeUri.Platform}'/'{ProblemTypeUri.Service}' (the Problem identity)"
+      )
       .Validate(
         app => CorsPolicies.Any(x => x == app.DefaultCors),
         "Option App:DefaultCors (Config) must be in CorsPolicies (Class)"
@@ -125,7 +131,12 @@ public static class OptionsExtensions
       );
 
     // Register Error Portal Configurations
-    services.RegisterOption<ErrorPortalOption>(ErrorPortalOption.Key);
+    services
+      .RegisterOption<ErrorPortalOption>(ErrorPortalOption.Key)
+      .Validate<IOptions<AppOption>>(
+        (o, app) => ErrorPortalOption.IsValidOrigin(o.Url, app.Value.Landscape),
+        "ErrorPortal:Url must be an https origin (http only in the local landscape) with no path, query or fragment"
+      );
 
     // Register Auth Configurations
     services

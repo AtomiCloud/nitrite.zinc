@@ -4,6 +4,8 @@ App:
   Landscape: raichu
   EnableSwagger: true
   GenerateConfig: false
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Swagger:
   Title: Raichu Nitrite Zinc API
 # OTEL

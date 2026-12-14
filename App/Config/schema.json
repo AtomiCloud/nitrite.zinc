@@ -466,8 +466,8 @@
             "ExportInterval": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             }
           }
         },
@@ -490,32 +490,32 @@
             "ExportInterval": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Timeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "BatchSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "QueueSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Delay": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Headers": {
               "type": "string",
@@ -635,26 +635,26 @@
             "Timeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "BatchSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "QueueSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Delay": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Headers": {
               "type": "string",
@@ -754,26 +754,26 @@
             "Timeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "BatchSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "QueueSize": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Delay": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "ProcessorType": {
               "type": "string"
@@ -955,8 +955,8 @@
             "Port": {
               "type": "integer",
               "format": "int32",
-              "maximum": 65535.0,
-              "minimum": 0.0
+              "maximum": 65535,
+              "minimum": 0
             },
             "Database": {
               "type": "string",
@@ -968,8 +968,8 @@
             "Timeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             }
           }
         }
@@ -1042,8 +1042,8 @@
             "Port": {
               "type": "integer",
               "format": "int32",
-              "maximum": 65535.0,
-              "minimum": 0.0
+              "maximum": 65535,
+              "minimum": 0
             },
             "Scheme": {
               "type": "string",
@@ -1089,14 +1089,14 @@
             "ConnectRetry": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "ConnectTimeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "SSL": {
               "type": "boolean"
@@ -1108,8 +1108,8 @@
             "SyncTimeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "Endpoints": {
               "type": "array",
@@ -1144,8 +1144,8 @@
             "Timeout": {
               "type": "integer",
               "format": "int32",
-              "maximum": 2147483647.0,
-              "minimum": 0.0
+              "maximum": 2147483647,
+              "minimum": 0
             },
             "BearerAuth": {
               "type": [
@@ -1162,25 +1162,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "Enabled",
-        "EnableExceptionResponse",
-        "Scheme",
-        "Host"
+        "Url",
+        "EnableExceptionResponse"
       ],
       "properties": {
-        "Enabled": {
-          "type": "boolean"
+        "Url": {
+          "type": "string",
+          "minLength": 1
         },
         "EnableExceptionResponse": {
           "type": "boolean"
-        },
-        "Scheme": {
-          "type": "string",
-          "minLength": 1
-        },
-        "Host": {
-          "type": "string",
-          "minLength": 1
         }
       }
     },
@@ -1335,14 +1326,14 @@
             "AuthTimeoutSeconds": {
               "type": "integer",
               "format": "int32",
-              "maximum": 120.0,
-              "minimum": 1.0
+              "maximum": 120,
+              "minimum": 1
             },
             "ReactivationsPerCard": {
               "type": "integer",
               "format": "int32",
-              "maximum": 100.0,
-              "minimum": 0.0
+              "maximum": 100,
+              "minimum": 0
             }
           }
         },
@@ -1364,25 +1355,19 @@
         "AirwallexOption": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "BaseAddress",
-            "ClientId",
-            "ApiKey",
-            "WebhookKey"
-          ],
+          "required": [],
           "properties": {
+            "Enabled": {
+              "type": "boolean"
+            },
             "BaseAddress": {
-              "type": "string",
-              "format": "uri",
-              "minLength": 1
+              "type": "string"
             },
             "ClientId": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "ApiKey": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "WebhookKey": {
               "type": "string",
@@ -1408,8 +1393,8 @@
         "MinBuffer": {
           "type": "integer",
           "format": "int32",
-          "maximum": 3600.0,
-          "minimum": 0.0
+          "maximum": 3600,
+          "minimum": 0
         }
       }
     },
@@ -1440,20 +1425,20 @@
         "MaxRetries": {
           "type": "integer",
           "format": "int32",
-          "maximum": 1000.0,
-          "minimum": 0.0
+          "maximum": 1000,
+          "minimum": 0
         },
         "MaxWindowMinutes": {
           "type": "integer",
           "format": "int32",
-          "maximum": 10080.0,
-          "minimum": 1.0
+          "maximum": 10080,
+          "minimum": 1
         },
         "MinDepartureLeadMinutes": {
           "type": "integer",
           "format": "int32",
-          "maximum": 10080.0,
-          "minimum": 0.0
+          "maximum": 10080,
+          "minimum": 0
         }
       }
     },
@@ -1468,8 +1453,8 @@
         "RefundWindowDays": {
           "type": "integer",
           "format": "int32",
-          "maximum": 3650.0,
-          "minimum": 1.0
+          "maximum": 3650,
+          "minimum": 1
         }
       }
     },
@@ -1499,8 +1484,8 @@
             "Port": {
               "type": "integer",
               "format": "int32",
-              "maximum": 65535.0,
-              "minimum": 1.0
+              "maximum": 65535,
+              "minimum": 1
             },
             "Username": {
               "type": "string",

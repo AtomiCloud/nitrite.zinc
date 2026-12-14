@@ -4,6 +4,8 @@ App:
   Landscape: lapras
   EnableSwagger: true
   GenerateConfig: true
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Swagger:
   Title: Lapras Nitrite Zinc API
 Brand:

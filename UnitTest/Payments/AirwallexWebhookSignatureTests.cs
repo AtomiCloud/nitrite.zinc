@@ -20,6 +20,7 @@ public class AirwallexWebhookSignatureTests
         {
           Airwallex = new AirwallexOption
           {
+            Enabled = true,
             WebhookKey = key,
             ApiKey = "",
             BaseAddress = "",

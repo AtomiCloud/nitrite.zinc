@@ -128,9 +128,7 @@ Cors:
       - PUT
 
 ErrorPortal:
-  Enabled: true
-  Scheme: http
-  Host: localhost:3000
+  Url: https://errors.atomi.cloud
   EnableExceptionResponse: true
 Database:
   Main:

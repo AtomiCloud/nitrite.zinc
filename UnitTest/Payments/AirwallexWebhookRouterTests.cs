@@ -218,6 +218,7 @@ public class AirwallexWebhookRouterTests
         {
           Airwallex = new App.StartUp.Options.AirwallexOption
           {
+            Enabled = true,
             WebhookKey = "k",
             ApiKey = "",
             BaseAddress = "",
@@ -290,6 +291,7 @@ public class AirwallexWebhookRouterTests
         {
           Airwallex = new App.StartUp.Options.AirwallexOption
           {
+            Enabled = true,
             WebhookKey = "k",
             ApiKey = "",
             BaseAddress = "",

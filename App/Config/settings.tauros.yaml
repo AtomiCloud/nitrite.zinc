@@ -4,6 +4,8 @@ App:
   Landscape: tauros
   EnableSwagger: true
   GenerateConfig: false
+ErrorPortal:
+  Url: https://errors.atomi.cloud
 Swagger:
   Title: Tauros Nitrite Zinc API
 # OTEL

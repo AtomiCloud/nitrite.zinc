@@ -144,20 +144,15 @@ public class PaymentFeatureFlagTests
   {
     var o = new AirwallexOption
     {
+      Enabled = true,
       BaseAddress = "https://api.airwallex.com",
       ClientId = "c",
       ApiKey = "k",
       WebhookKey = key,
     };
-    System
-      .ComponentModel.DataAnnotations.Validator.TryValidateObject(
-        o,
-        new System.ComponentModel.DataAnnotations.ValidationContext(o),
-        [],
-        validateAllProperties: true
-      )
+    o.Validate(new System.ComponentModel.DataAnnotations.ValidationContext(o))
       .Should()
-      .Be(ok);
+      .HaveCount(ok ? 0 : 1);
   }
 
   [Fact]
