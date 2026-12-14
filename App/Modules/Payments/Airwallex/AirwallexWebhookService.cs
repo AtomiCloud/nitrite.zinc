@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using App.Error.Common;
 using App.Error.V1;
 using App.Utility;
@@ -27,19 +29,29 @@ public class AirwallexWebhookService(
       .Compute(timestamp, payload)
       .ToAsyncResult()
       .Then(x =>
-        x == signature
+        SignatureMatches(x, signature)
           ? new Unit().ToResult()
-          : new Unauthorized(
-            "Incorrect Signature",
-            [new Scope("x-signature", signature)],
-            [new Scope("x-signature", x)]
-          ).ToException()
+          // Never echo the computed digest (or the supplied one): returning
+          // the expected HMAC lets anyone forge a valid signature for any
+          // payload by sending it once with a wrong signature.
+          : new Unauthorized("Incorrect Signature", [], []).ToException()
       )
       .ThenAwait(_ =>
         AirwallexEventAdapter.IsTransferEvent(evt) ? this.ProcessTransfer(evt)
         : AirwallexEventAdapter.IsRefundEvent(evt) ? this.ProcessRefund(evt)
         : this.ProcessPayment(evt)
       );
+  }
+
+  // Constant-time compare of the hex digests; empty never matches.
+  public static bool SignatureMatches(string expected, string? supplied)
+  {
+    if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(supplied))
+      return false;
+    return CryptographicOperations.FixedTimeEquals(
+      Encoding.UTF8.GetBytes(expected),
+      Encoding.UTF8.GetBytes(supplied.Trim().ToLowerInvariant())
+    );
   }
 
   // Deposits: payment_intent.* events resolve a Payment
