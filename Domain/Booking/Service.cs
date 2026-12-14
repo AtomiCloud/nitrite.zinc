@@ -201,7 +201,7 @@ public class BookingService(
                 : status == BookStatus.Buying
                   && uncaptured
                   && b.Principal.Status.LastBuyingAt != null
-                  && DateTime.UtcNow - b.Principal.Status.LastBuyingAt > StuckThreshold;
+                  && DateTimeOffset.UtcNow - b.Principal.Status.LastBuyingAt > StuckThreshold;
               if (allowed)
                 return Task.FromResult((Result<int>)0);
               var r = new InvalidBookingOperationException(

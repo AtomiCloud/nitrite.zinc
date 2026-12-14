@@ -7,7 +7,7 @@ using Domain.Booking;
 
 namespace UnitTest.Bookings;
 
-// ZINC-18: Booking.CreatedAt and Status.FirstRecoveringAt are DateTimeOffset
+// ZINC-18: Booking.CreatedAt, Status.FirstRecoveringAt and Status.LastBuyingAt are DateTimeOffset
 // instants in the domain. The database column and the public JSON are
 // unchanged, so the conversion happens only at the adapter edges.
 public class BookingTimestampUtcTests
@@ -116,6 +116,42 @@ public class BookingTimestampUtcTests
 
     actual.Should().Contain("\"CreatedAt\":\"2026-07-01T03:04:05.678Z\"");
     actual.Should().NotContain("+08:00");
+  }
+
+  [Theory]
+  [ClassData(typeof(StoredKinds))]
+  public void A_stored_last_buying_stamp_is_read_as_the_same_utc_instant(DateTimeKind kind)
+  {
+    var data = Data(StoredUtc, null);
+    data.LastBuyingAt = DateTime.SpecifyKind(StoredUtc, kind);
+
+    var actual = data.ToPrincipal().Status.LastBuyingAt;
+
+    actual!.Value.Offset.Should().Be(TimeSpan.Zero);
+    actual.Value.UtcDateTime.Should().Be(StoredUtc);
+  }
+
+  [Fact]
+  public void A_row_that_predates_the_last_buying_column_has_no_instant()
+  {
+    Data(StoredUtc, null).ToPrincipal().Status.LastBuyingAt.Should().BeNull();
+  }
+
+  [Fact]
+  public void Entering_buying_stamps_a_utc_instant_that_reads_back_as_now()
+  {
+    var data = Data(StoredUtc, null);
+    data.Status = (byte)BookStatus.Pending;
+    var before = DateTimeOffset.UtcNow;
+
+    var stamped = data.UpdateData(
+      new BookingStatus { Status = BookStatus.Buying, CompletedAt = null }
+    );
+
+    stamped.LastBuyingAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
+    var read = data.ToPrincipal().Status.LastBuyingAt!.Value;
+    read.Offset.Should().Be(TimeSpan.Zero);
+    read.Should().BeOnOrAfter(before).And.BeOnOrBefore(DateTimeOffset.UtcNow);
   }
 
   private static BookingData Data(DateTime createdAt, DateTime? firstRecoveringAt) =>

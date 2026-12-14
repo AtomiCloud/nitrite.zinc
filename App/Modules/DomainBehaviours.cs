@@ -24,6 +24,15 @@ public static class DomainBehaviours
 
     s.AddScoped<IWithdrawalReserve, WithdrawalReserve>().AutoTrace<IWithdrawalReserve>();
 
+    // Withdrawal: state-machine guards, manual-settlement money safety,
+    // payout reconciliation sweeps
+    s.AddScoped<IWithdrawalStateGuard, WithdrawalStateGuard>().AutoTrace<IWithdrawalStateGuard>();
+
+    s.AddScoped<IManualSettlementGuard, ManualSettlementGuard>()
+      .AutoTrace<IManualSettlementGuard>();
+
+    s.AddScoped<IPayoutReconciler, PayoutReconciler>().AutoTrace<IPayoutReconciler>();
+
     return s;
   }
 }

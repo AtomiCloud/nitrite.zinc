@@ -42,6 +42,8 @@ public class WithdrawalSettingsPolicyTests
     var transactionManager = new PassThroughTransactionManager();
     var generator = new TransactionGenerator();
     var pool = new RefundablePoolReader(refunds, refundGateway);
+    var payNowGateway = new UnusedPayoutGateway();
+    var stateGuard = new WithdrawalStateGuard();
     var service = new WithdrawalService(
       repo,
       wallet,
@@ -50,14 +52,16 @@ public class WithdrawalSettingsPolicyTests
       new UnusedWithdrawalStorage(),
       transactionManager,
       new FourPercentFeeCalculator(),
-      new UnusedPayoutGateway(),
+      payNowGateway,
       refunds,
-      refundGateway,
       settingsRepo,
       pool,
       new WithdrawalMethodPolicy(settingsRepo, pool),
       new CardRefundApprover(repo, refunds, refundGateway, pool, transactionManager),
-      new WithdrawalReserve(wallet, txn, generator)
+      new WithdrawalReserve(wallet, txn, generator),
+      stateGuard,
+      new ManualSettlementGuard(refunds, pool, payNowGateway, stateGuard),
+      new PayoutReconciler(repo, refunds, refundGateway, payNowGateway, transactionManager)
     );
     return new Harness
     {

@@ -14,13 +14,13 @@ public static class PaymentMapper
       p.Reference.Id,
       p.Reference.ExternalReference,
       p.Reference.Gateway,
-      p.CreatedAt,
-      p.Statuses,
+      p.CreatedAt.ToUtc(),
+      p.Statuses.ToUtcStatuses(),
       p.Record.Amount,
       p.Record.CapturedAmount,
       p.Record.Currency,
       p.Record.Status,
-      p.Record.LastUpdated,
+      p.Record.LastUpdated.ToUtc(),
       p.Record.AdditionalData
     );
 
@@ -30,12 +30,12 @@ public static class PaymentMapper
       p.Reference.ExternalReference,
       p.Reference.Gateway,
       secret.Secret,
-      p.CreatedAt,
-      p.Statuses,
+      p.CreatedAt.ToUtc(),
+      p.Statuses.ToUtcStatuses(),
       p.Record.Amount,
       p.Record.Currency,
       p.Record.Status,
-      p.Record.LastUpdated,
+      p.Record.LastUpdated.ToUtc(),
       p.Record.AdditionalData
     );
 
@@ -43,7 +43,7 @@ public static class PaymentMapper
     new(p.Principal.ToRes(), p.Wallet.ToRes(), p.Transaction?.ToRes());
 
   public static CapturedPaymentRes ToRes(this CapturedPayment p) =>
-    new(p.PaymentIntentId, p.CapturedAmount, p.Currency, p.CreatedAt, p.Status);
+    new(p.PaymentIntentId, p.CapturedAmount, p.Currency, p.CreatedAt.ToUtc(), p.Status);
 
   public static GatewayFeeSyncRes ToRes(this GatewayFeeSyncResult r) =>
     new(r.Synced, r.Missing, r.HasMore);

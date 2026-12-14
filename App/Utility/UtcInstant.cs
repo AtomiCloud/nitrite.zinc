@@ -22,4 +22,10 @@ public static class UtcInstant
   public static DateTime ToUtc(this DateTimeOffset value) => value.UtcDateTime;
 
   public static DateTime? ToUtc(this DateTimeOffset? value) => value?.UtcDateTime;
+
+  // A status history (status -> when it last changed) at the public edge:
+  // same keys, each instant as the UTC DateTime the response always carried.
+  public static Dictionary<string, DateTime> ToUtcStatuses(
+    this IReadOnlyDictionary<string, DateTimeOffset> value
+  ) => value.ToDictionary(x => x.Key, x => x.Value.UtcDateTime);
 }

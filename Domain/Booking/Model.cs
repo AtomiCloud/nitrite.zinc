@@ -195,7 +195,7 @@ public record BookingStatus
 
   // when the booking last entered Buying; stamped by the data layer on the
   // Pending -> Buying transition (read-only for callers)
-  public DateTime? LastBuyingAt { get; init; }
+  public DateTimeOffset? LastBuyingAt { get; init; }
 
   // when the booking was FIRST parked in Recovering (its first
   // duplicate-passport rejection); stamped once by the data layer and never

@@ -44,6 +44,7 @@ public class WithdrawalCardRefundTests
     var payNowGateway = new FakePayoutGateway();
     var transactionManager = new PassThroughTransactionManager();
     var generator = new TransactionGenerator();
+    var stateGuard = new WithdrawalStateGuard();
     // both rails wide open: this suite exercises the card rail's money
     // mechanics, not the method policy (WithdrawalSettingsPolicyTests)
     var settings = new FakeWithdrawalSettingsRepository(
@@ -65,12 +66,14 @@ public class WithdrawalCardRefundTests
       new FourPercentFeeCalculator(),
       payNowGateway,
       refunds,
-      gateway,
       settings,
       pool,
       new WithdrawalMethodPolicy(settings, pool),
       new CardRefundApprover(repo, refunds, gateway, pool, transactionManager),
-      new WithdrawalReserve(wallet, txn, generator)
+      new WithdrawalReserve(wallet, txn, generator),
+      stateGuard,
+      new ManualSettlementGuard(refunds, pool, payNowGateway, stateGuard),
+      new PayoutReconciler(repo, refunds, gateway, payNowGateway, transactionManager)
     );
     return new Harness
     {
@@ -1138,7 +1141,7 @@ public class WithdrawalCardRefundTests
   public async Task Reconcile_accepted_refunds_do_not_count_a_strike_and_record_progress()
   {
     var (h, w) = await ProcessingCardWithdrawal(
-      reconcileAttempts: WithdrawalService.MaxReconcileAttempts - 1
+      reconcileAttempts: IPayoutReconciler.MaxReconcileAttempts - 1
     );
     foreach (var f in h.Refunds.Fragments)
       h.Gateway.Statuses[f.AirwallexRefundId!] = Gateway(
@@ -1218,9 +1221,9 @@ public class WithdrawalCardRefundTests
   public async Task Reconcile_refund_in_flight_past_the_window_counts_and_parks_at_the_cap()
   {
     var (h, w) = await ProcessingCardWithdrawal(
-      reconcileAttempts: WithdrawalService.MaxReconcileAttempts - 1
+      reconcileAttempts: IPayoutReconciler.MaxReconcileAttempts - 1
     );
-    var old = DateTime.UtcNow - WithdrawalService.MaxCardRefundInFlight - TimeSpan.FromDays(1);
+    var old = DateTime.UtcNow - IPayoutReconciler.MaxCardRefundInFlight - TimeSpan.FromDays(1);
     for (var i = 0; i < h.Refunds.Fragments.Count; i++)
     {
       h.Refunds.Fragments[i] = h.Refunds.Fragments[i] with { CreatedAt = old };
@@ -1232,7 +1235,7 @@ public class WithdrawalCardRefundTests
 
     (await h.Service.Reconcile(w.Principal.Id)).IsSuccess().Should().BeTrue();
 
-    h.Repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(WithdrawalService.MaxReconcileAttempts);
+    h.Repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(IPayoutReconciler.MaxReconcileAttempts);
     h.Repo.StatusWrites.Should().ContainSingle(s => s.Status == WithdrawStatus.RequireManualIntervention);
   }
 
@@ -1259,7 +1262,7 @@ public class WithdrawalCardRefundTests
   )
   {
     var (h, w) = await ProcessingCardWithdrawal(
-      reconcileAttempts: WithdrawalService.MaxReconcileAttempts - 1
+      reconcileAttempts: IPayoutReconciler.MaxReconcileAttempts - 1
     );
     foreach (var f in h.Refunds.Fragments)
       h.Gateway.Statuses[f.AirwallexRefundId!] = Gateway(
@@ -1269,7 +1272,7 @@ public class WithdrawalCardRefundTests
 
     (await h.Service.Reconcile(w.Principal.Id)).IsSuccess().Should().BeTrue();
 
-    h.Repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(WithdrawalService.MaxReconcileAttempts);
+    h.Repo.LastPayoutWritten!.ReconcileAttempts.Should().Be(IPayoutReconciler.MaxReconcileAttempts);
     h.Repo.StatusWrites.Should().ContainSingle(s => s.Status == WithdrawStatus.RequireManualIntervention);
   }
 

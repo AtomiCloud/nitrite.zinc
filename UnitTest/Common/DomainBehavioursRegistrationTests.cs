@@ -18,6 +18,9 @@ public class DomainBehavioursRegistrationTests
       this.Add(typeof(IWithdrawalMethodPolicy), typeof(WithdrawalMethodPolicy));
       this.Add(typeof(ICardRefundApprover), typeof(CardRefundApprover));
       this.Add(typeof(IWithdrawalReserve), typeof(WithdrawalReserve));
+      this.Add(typeof(IWithdrawalStateGuard), typeof(WithdrawalStateGuard));
+      this.Add(typeof(IManualSettlementGuard), typeof(ManualSettlementGuard));
+      this.Add(typeof(IPayoutReconciler), typeof(PayoutReconciler));
     }
   }
 

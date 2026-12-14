@@ -97,16 +97,26 @@ public class PaymentRepository(MainDbContext db, ILogger<PaymentRepository> logg
         .OrderByDescending(x => x.CreatedAt)
         .ThenBy(x => x.Id)
         .Take(query.Limit)
+        // project the raw columns in SQL; the instant conversion is client-side
+        .Select(x => new
+        {
+          x.ExternalReference,
+          x.CapturedAmount,
+          x.Currency,
+          x.CreatedAt,
+          x.Status,
+        })
+        .ToArrayAsync();
+      return result
         .Select(x => new CapturedPayment
         {
           PaymentIntentId = x.ExternalReference,
           CapturedAmount = x.CapturedAmount,
           Currency = x.Currency,
-          CreatedAt = x.CreatedAt,
+          CreatedAt = x.CreatedAt.ToInstant(),
           Status = x.Status,
         })
-        .ToArrayAsync();
-      return result.AsEnumerable().ToResult();
+        .ToResult();
     }
     catch (Exception e)
     {
@@ -213,7 +223,7 @@ public class PaymentRepository(MainDbContext db, ILogger<PaymentRepository> logg
 
       v1 = v1.UpdateData(v2);
       v1.Statuses.Statuses.Add(
-        new PaymentStatusEntryData { Status = v2.Status, Updated = v2.LastUpdated }
+        new PaymentStatusEntryData { Status = v2.Status, Updated = v2.LastUpdated.ToUtc() }
       );
 
       var updated = db.Payments.Update(v1);
@@ -266,7 +276,7 @@ public class PaymentRepository(MainDbContext db, ILogger<PaymentRepository> logg
 
       v1 = v1.UpdateData(v2);
       v1.Statuses.Statuses.Add(
-        new PaymentStatusEntryData { Status = v2.Status, Updated = v2.LastUpdated }
+        new PaymentStatusEntryData { Status = v2.Status, Updated = v2.LastUpdated.ToUtc() }
       );
 
       var updated = db.Payments.Update(v1);

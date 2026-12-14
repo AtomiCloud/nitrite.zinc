@@ -53,7 +53,7 @@ public record CapturedPayment
 
   public required string Currency { get; init; }
 
-  public required DateTime CreatedAt { get; init; }
+  public required DateTimeOffset CreatedAt { get; init; }
 
   public required string Status { get; init; }
 }
@@ -80,9 +80,9 @@ public record PaymentPrincipal
 {
   public required PaymentReference Reference { get; init; }
   public required PaymentRecord Record { get; init; }
-  public required DateTime CreatedAt { get; init; }
+  public required DateTimeOffset CreatedAt { get; init; }
 
-  public required Dictionary<string, DateTime> Statuses { get; init; }
+  public required Dictionary<string, DateTimeOffset> Statuses { get; init; }
 }
 
 public record PaymentRecord
@@ -92,7 +92,7 @@ public record PaymentRecord
 
   public required string Currency { get; init; }
 
-  public required DateTime LastUpdated { get; init; }
+  public required DateTimeOffset LastUpdated { get; init; }
 
   public required string Status { get; init; }
 

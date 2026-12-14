@@ -16,12 +16,14 @@ public class WithdrawalService(
   IFeeCalculator feeCalculator,
   IPayoutGateway payoutGateway,
   IWithdrawalRefundRepository refundRepo,
-  IRefundGateway refundGateway,
   IWithdrawalSettingsRepository settingsRepo,
   IRefundablePoolReader refundablePool,
   IWithdrawalMethodPolicy methodPolicy,
   ICardRefundApprover cardRefundApprover,
-  IWithdrawalReserve reserve
+  IWithdrawalReserve reserve,
+  IWithdrawalStateGuard stateGuard,
+  IManualSettlementGuard manualSettlement,
+  IPayoutReconciler reconciler
 ) : IWithdrawalService
 {
   private const int DefaultRefundWindowDays = IWithdrawalService.DefaultRefundWindowDays;
@@ -107,7 +109,7 @@ public class WithdrawalService(
       () =>
         repo.Get(id, userId)
           .NullToError(id.ToString())
-          .DoAwait(DoType.MapErrors, w => GuardStatus(w, WithdrawalOperations.Cancel))
+          .DoAwait(DoType.MapErrors, w => stateGuard.Require(w, WithdrawalOperations.Cancel))
           // update wallet
           .DoAwait(
             DoType.MapErrors,
@@ -155,7 +157,7 @@ public class WithdrawalService(
           .DoAwait(
             DoType.MapErrors,
             w =>
-              GuardStatus(
+              stateGuard.Require(
                 w,
                 WithdrawalOperations.Reject,
                 WithdrawStatus.Pending,
@@ -207,7 +209,7 @@ public class WithdrawalService(
   // A parked card-refund withdrawal must not keep phantom claims on the
   // refundable pool, so its open fragments are released (marked Failed) in
   // the same transaction — but only after the gateway proved them dead: see
-  // GuardCardManualComplete, which runs before anything is written.
+  // IManualSettlementGuard.VetCardComplete, which runs before anything is written.
   public async Task<Result<WithdrawalPrincipal>> Complete(
     Guid id,
     string completerId,
@@ -222,16 +224,16 @@ public class WithdrawalService(
 
     // null = no card fragments were vetted (not a parked card withdrawal)
     List<WithdrawalRefundFragment>? release = null;
-    if (IsParkedCardRefund(current))
+    if (stateGuard.IsParkedCardRefund(current))
     {
-      var guard = await this.GuardCardManualComplete(current);
+      var guard = await manualSettlement.VetCardComplete(current);
       if (guard.IsFailure())
         return guard.FailureOrDefault();
       release = guard.SuccessOrDefault();
     }
     else if (current.Principal.Status.Status == WithdrawStatus.RequireManualIntervention)
     {
-      var guard = await this.GuardPayNowManualComplete(current);
+      var guard = await manualSettlement.VetPayNowComplete(current);
       if (guard.IsFailure())
         return guard.FailureOrDefault();
     }
@@ -243,14 +245,14 @@ public class WithdrawalService(
           .DoAwait(
             DoType.MapErrors,
             w =>
-              GuardStatus(
+              stateGuard.Require(
                 w,
                 WithdrawalOperations.Complete,
                 WithdrawStatus.Pending,
                 WithdrawStatus.RequireManualIntervention
               )
           )
-          .DoAwait(DoType.MapErrors, w => this.ReleaseVettedFragments(w, release))
+          .DoAwait(DoType.MapErrors, w => manualSettlement.ReleaseVetted(w, release))
           .ThenAwait(async w =>
           {
             // manual completion charges the same fee as the automated payout:
@@ -535,7 +537,7 @@ public class WithdrawalService(
               return (Result<WithdrawalPrincipal>)w.Principal;
 
             if (status != WithdrawStatus.Processing)
-              return await Stale(
+              return await stateGuard.Stale(
                 $"settled refund event for fragment '{requestId}' but withdrawal '{id}' is '{status}'"
               );
 
@@ -551,7 +553,7 @@ public class WithdrawalService(
             // current one — its refunds are not the money in flight now (the
             // evidence recorded above stands either way)
             if (attempt != null && attempt != payout.Attempt)
-              return await Stale(
+              return await stateGuard.Stale(
                 $"settled refund event for attempt {attempt} of withdrawal '{id}', current attempt is {payout.Attempt}"
               );
 
@@ -565,7 +567,7 @@ public class WithdrawalService(
               .OrderBy(f => f.RequestId, StringComparer.Ordinal)
               .ToList();
             if (siblings.Count == 0)
-              return await Stale(
+              return await stateGuard.Stale(
                 $"settled refund event for withdrawal '{id}' with no fragments for attempt {payout.Attempt}"
               );
             if (siblings.Any(f => f.Status != RefundFragmentStatus.Settled))
@@ -690,12 +692,12 @@ public class WithdrawalService(
               return Task.FromResult((Result<WithdrawalPrincipal>)w.Principal);
 
             if (status != WithdrawStatus.Processing)
-              return Stale($"refund failure event for withdrawal '{id}' in '{status}': {reason}");
+              return stateGuard.Stale($"refund failure event for withdrawal '{id}' in '{status}': {reason}");
 
             // a failure of a superseded attempt must not park the attempt
             // currently in flight
             if (payout != null && attempt != null && attempt != payout.Attempt)
-              return Stale(
+              return stateGuard.Stale(
                 $"refund failure event for attempt {attempt} of withdrawal '{id}', current attempt is {payout.Attempt}"
               );
 
@@ -742,7 +744,7 @@ public class WithdrawalService(
               status == WithdrawStatus.Processing
               || (completerId != null && status == WithdrawStatus.RequireManualIntervention);
             if (!allowed)
-              return Stale(
+              return stateGuard.Stale(
                 $"settled event for transfer '{confirmationNumber}' but withdrawal '{id}' is '{status}'"
               );
 
@@ -759,7 +761,7 @@ public class WithdrawalService(
             // an event for a superseded attempt must never settle the current
             // one — its transfer is not the money that is in flight now
             if (attempt != null && attempt != payout.Attempt)
-              return Stale(
+              return stateGuard.Stale(
                 $"settled event for attempt {attempt} of withdrawal '{id}', current attempt is {payout.Attempt}"
               );
 
@@ -819,33 +821,13 @@ public class WithdrawalService(
       });
   }
 
-  // The number of inconclusive reconciliation sweeps tolerated before a
-  // Processing withdrawal is parked for a human (8 sweeps at 6h ≈ 2 days)
-  public const int MaxReconcileAttempts = 8;
-
-  // How long a card refund may sit HEALTHILY in flight — the gateway answers
-  // and says RECEIVED / ACCEPTED — before reconciliation stops treating the
-  // wait as normal. Card networks settle refunds on their own clock: across
-  // our history the median is ~5 days and the slowest ~15, far past the
-  // sweep cap above. Inside this window a confirmed in-flight answer is NOT
-  // an inconclusive sweep and never counts toward parking; past it the old
-  // counting resumes so a refund the network sat on for a month still
-  // reaches a human.
-  public static readonly TimeSpan MaxCardRefundInFlight = TimeSpan.FromDays(30);
-
-  // The gateway states that positively confirm a refund is alive and moving.
-  // Only these earn the healthy-wait exemption: a blank or unrecognized
-  // status also classifies as in flight, but it is not a confirmation, so it
-  // keeps counting toward the cap like any other inconclusive answer.
-  private static readonly string[] ConfirmedInFlightStatuses = ["RECEIVED", "ACCEPTED"];
-
   // Reconciliation: asks the gateway what actually happened to a Processing
   // withdrawal's payout — the PayNow transfer, or each still-pending refund
-  // fragment of a card withdrawal. Settled/failed outcomes are delegated to
-  // the same guarded transitions the webhooks use; anything inconclusive
-  // (still in flight, not found, or the lookup itself failing) increments
-  // the attempt counter and parks the withdrawal at the cap. Never moves
-  // money itself.
+  // fragment of a card withdrawal (IPayoutReconciler). Settled/failed
+  // outcomes are delegated to the same guarded transitions the webhooks use;
+  // anything inconclusive (still in flight, not found, or the lookup itself
+  // failing) increments the attempt counter and parks the withdrawal at the
+  // cap. Never moves money itself.
   public async Task<Result<WithdrawalPrincipal>> Reconcile(Guid id)
   {
     var read = await repo.Get(id, null).NullToError(id.ToString());
@@ -860,187 +842,54 @@ public class WithdrawalService(
         WithdrawalOperations.Reconcile
       );
 
-    if (w.Principal.Record.Method == WithdrawalMethod.CardRefund)
+    var swept = await reconciler.Sweep(w);
+    if (swept.IsFailure())
+      return swept.FailureOrDefault();
+    var finding = swept.SuccessOrDefault();
+
+    switch (finding.Verdict)
     {
-      var (resolved, healthyWait) = await this.ReconcileCardRefund(id, payout);
-      if (resolved != null)
-        return resolved.Value;
-      // the gateway confirmed every pending refund is alive and on its way:
-      // that is a known, healthy state, not an inconclusive sweep — counting
-      // it would park perfectly normal refunds after ~8 looks
-      // A confirmed-alive answer also clears earlier strikes (e.g. a lookup
-      // that timed out last week): the cap is meant to catch CONSECUTIVE
-      // inconclusive sweeps, not scattered blips across a long, healthy wait.
-      if (healthyWait)
-        return payout.ReconcileAttempts == 0
-          ? w.Principal
-          : await this.ResetReconcileAttempts(id, payout);
-      // fall through: inconclusive, count the sweep below
-    }
-    else
-    {
-      var lookup = await payoutGateway.GetPayoutStatus(
-        $"{id}-{payout.Attempt}",
-        payout.ConfirmationNumber
-      );
-
-      if (lookup.IsSuccess())
-      {
-        var gateway = lookup.SuccessOrDefault();
-        switch (gateway.Outcome)
-        {
-          case PayoutOutcome.Settled:
-            return await this.CompletePayout(id, gateway.ConfirmationNumber!, payout.Attempt);
-          case PayoutOutcome.Failed:
-            return await this.FailPayout(
-              id,
-              "reconciliation: gateway reports the transfer terminally failed",
-              payout.Attempt
-            );
-        }
-      }
-    }
-
-    // Inconclusive: count the sweep; at the cap, park for a human. The write
-    // is conditional on the state being unchanged so a concurrent webhook or
-    // admin action is never clobbered.
-    return await transactionManager.Start(
-      () =>
-        repo.Get(id, null)
-          .NullToError(id.ToString())
-          .ThenAwait(w2 =>
-          {
-            var p2 = w2.Principal.Payout;
-            if (
-              w2.Principal.Status.Status != WithdrawStatus.Processing
-              || p2 == null
-              || p2.Attempt != payout.Attempt
-            )
-              return Task.FromResult((Result<WithdrawalPrincipal>)w2.Principal);
-            var attempts = p2.ReconcileAttempts + 1;
-            return repo.Update(
-                null,
-                id,
-                null,
-                attempts >= MaxReconcileAttempts
-                  ? new WithdrawalStatus { Status = WithdrawStatus.RequireManualIntervention }
-                  : null,
-                null,
-                p2 with
-                {
-                  ReconcileAttempts = attempts,
-                }
-              )
-              .NullToError(id.ToString());
-          })
-    );
-  }
-
-  // Clear the strike counter after a confirmed-healthy sweep. Delegated to
-  // one conditional single-column UPDATE (still Processing, same attempt) so
-  // a webhook that completed or failed the withdrawal during this sweep's
-  // gateway lookups is never overwritten by a stale whole-row save; never
-  // changes the withdrawal's status.
-  private async Task<Result<WithdrawalPrincipal>> ResetReconcileAttempts(
-    Guid id,
-    WithdrawalPayout payout
-  )
-  {
-    var cleared = await repo.ClearReconcileAttempts(id, payout.Attempt);
-    if (cleared.IsFailure())
-      return cleared.FailureOrDefault();
-    return await repo.Get(id, null).NullToError(id.ToString()).Then(w => w.Principal, Errors.MapNone);
-  }
-
-  // Card-refund reconciliation: poll each undecided fragment of the current
-  // attempt at the gateway. Settlements/failures are delegated to the same
-  // guarded webhook transitions (idempotent). Returns the resulting
-  // principal when a decisive transition fired; otherwise null plus
-  // HealthyWait — true only when EVERY undecided fragment was looked up and
-  // the gateway confirmed it in flight within MaxCardRefundInFlight (caller
-  // does not count the sweep), false when anything is genuinely unknown
-  // (lookup failed, not found, no refund id, or in flight too long — caller
-  // counts the sweep). In-flight answers are recorded on the fragment (raw
-  // status, ARN) for the admin page.
-  private async Task<(
-    Result<WithdrawalPrincipal>? Decisive,
-    bool HealthyWait
-  )> ReconcileCardRefund(Guid id, WithdrawalPayout payout)
-  {
-    var allR = await refundRepo.ListByWithdrawal(id);
-    if (allR.IsFailure())
-      return (allR.FailureOrDefault(), false);
-    var prefix = $"{id}-{payout.Attempt}-";
-    var fragments = allR
-      .SuccessOrDefault()
-      .Where(f => f.RequestId.StartsWith(prefix, StringComparison.Ordinal))
-      .OrderBy(f => f.RequestId, StringComparer.Ordinal)
-      .ToList();
-
-    Result<WithdrawalPrincipal>? decisive = null;
-    var now = DateTime.UtcNow;
-    var pending = 0;
-    var healthy = 0;
-    foreach (var fragment in fragments)
-    {
-      if (fragment.Status != RefundFragmentStatus.Created)
-        continue;
-      pending++;
-      // a fragment without a refund id was never confirmed at the gateway;
-      // the approve re-drive path owns it, not reconciliation
-      if (fragment.AirwallexRefundId == null)
-        continue;
-      var lookup = await refundGateway.GetRefundStatus(fragment.AirwallexRefundId);
-      if (lookup.IsFailure())
-        continue;
-      var status = lookup.SuccessOrDefault();
-      switch (status.Outcome)
-      {
-        case PayoutOutcome.InFlight:
-          // display-only bookkeeping; a failed write must not change the
-          // decision, the next look records it again
-          if (status.GatewayStatus != null || status.AcquirerReferenceNumber != null)
-            await refundRepo.RecordGatewayProgress(
-              fragment.Id,
-              status.GatewayStatus ?? "IN_FLIGHT",
-              now,
-              status.AcquirerReferenceNumber
-            );
-          if (
-            status.GatewayStatus != null
-            && ConfirmedInFlightStatuses.Contains(status.GatewayStatus)
-            && now - fragment.CreatedAt <= MaxCardRefundInFlight
-          )
-            healthy++;
-          break;
-        case PayoutOutcome.Settled:
-          // the same lookup that proves settlement also carries the ARN, so
-          // the sweep captures it in one call rather than costing a second
+      case ReconcileVerdict.PayoutSettled:
+        return await this.CompletePayout(id, finding.ConfirmationNumber!, payout.Attempt);
+      case ReconcileVerdict.PayoutFailed:
+        return await this.FailPayout(
+          id,
+          "reconciliation: gateway reports the transfer terminally failed",
+          payout.Attempt
+        );
+      case ReconcileVerdict.RefundsDecided:
+        Result<WithdrawalPrincipal>? decisive = null;
+        foreach (var settled in finding.Settled)
           decisive = await this.SettleRefundFragment(
             id,
-            fragment.RequestId,
-            fragment.AirwallexRefundId,
+            settled.RequestId,
+            settled.AirwallexRefundId,
             payout.Attempt,
-            status.AcquirerReferenceNumber
+            settled.AcquirerReferenceNumber
           );
-          break;
-        case PayoutOutcome.Failed:
-          // parking is terminal for this sweep: the remaining fragments'
-          // evidence keeps flowing in via webhooks or later sweeps
-          return (
-            await this.FailRefundFragment(
-              id,
-              fragment.RequestId,
-              fragment.AirwallexRefundId,
-              "reconciliation: gateway reports the refund terminally failed",
-              payout.Attempt
-            ),
-            false
+        if (finding.Failed != null)
+          return await this.FailRefundFragment(
+            id,
+            finding.Failed.RequestId,
+            finding.Failed.AirwallexRefundId,
+            "reconciliation: gateway reports the refund terminally failed",
+            payout.Attempt
           );
-      }
+        return decisive!.Value;
+      case ReconcileVerdict.HealthyWait:
+        // the gateway confirmed every pending refund is alive and on its way:
+        // that is a known, healthy state, not an inconclusive sweep — counting
+        // it would park perfectly normal refunds after ~8 looks
+        // A confirmed-alive answer also clears earlier strikes (e.g. a lookup
+        // that timed out last week): the cap is meant to catch CONSECUTIVE
+        // inconclusive sweeps, not scattered blips across a long, healthy wait.
+        return payout.ReconcileAttempts == 0
+          ? w.Principal
+          : await reconciler.ResetStrikes(id, payout);
+      default:
+        // inconclusive: count the sweep
+        return await reconciler.CountInconclusive(id, payout.Attempt);
     }
-
-    return (decisive, decisive == null && pending > 0 && healthy == pending);
   }
 
   // Admin only: return a parked withdrawal to Pending for another automated
@@ -1048,7 +897,7 @@ public class WithdrawalService(
   // transfer exists — the next approve mints a fresh request id, so
   // requeueing a withdrawal whose transfer is actually alive would double-pay.
   // For the card rail that verification is not left to the admin alone: see
-  // GuardCardRequeue, which asks the gateway before anything is written.
+  // IManualSettlementGuard.VetCardRequeue, which asks the gateway before anything is written.
   public async Task<Result<WithdrawalPrincipal>> Requeue(Guid id)
   {
     var read = await repo.Get(id, null).NullToError(id.ToString());
@@ -1057,7 +906,7 @@ public class WithdrawalService(
     var current = read.SuccessOrDefault();
     // fail fast on the wrong status before any gateway call; re-checked
     // inside the transaction below against a concurrent change
-    var early = await GuardStatus(
+    var early = await stateGuard.Require(
       current,
       WithdrawalOperations.Requeue,
       WithdrawStatus.RequireManualIntervention
@@ -1070,7 +919,7 @@ public class WithdrawalService(
     List<WithdrawalRefundFragment> release = [];
     if (current.Principal.Record.Method == WithdrawalMethod.CardRefund)
     {
-      var guard = await this.GuardCardRequeue(current);
+      var guard = await manualSettlement.VetCardRequeue(current);
       if (guard.IsFailure())
         return guard.FailureOrDefault();
       release = guard.SuccessOrDefault();
@@ -1083,7 +932,7 @@ public class WithdrawalService(
           .DoAwait(
             DoType.MapErrors,
             w =>
-              GuardStatus(
+              stateGuard.Require(
                 w,
                 WithdrawalOperations.Requeue,
                 WithdrawStatus.RequireManualIntervention
@@ -1128,239 +977,6 @@ public class WithdrawalService(
     );
   }
 
-  // Money safety for requeueing a card-refund withdrawal. The next approve
-  // re-plans the FULL net from scratch, so requeue is only safe when provably
-  // no money of this withdrawal has reached (or is on its way to) the user's
-  // card. Read-only — it decides, and returns the non-settled fragments to
-  // release (mark Failed) so they stop claiming the pool. Refused when:
-  //   - the gateway cannot be asked (never guess on money);
-  //   - a fragment is Settled in zinc: money partially reached the card, but
-  //     the reserve was never collected (that only happens when ALL settle) —
-  //     partial-settlement bookkeeping is a human decision;
-  //   - a fragment is live at the gateway (a non-failed refund carries its
-  //     refund id or request id): its money is moving, a re-plan pays twice;
-  //   - a fragment holds a refund id the gateway does not list at all: zinc
-  //     cannot prove it dead;
-  //   - one of the withdrawal's cards carries a non-failed refund that is NOT
-  //     a zinc fragment and was created after the withdrawal: almost
-  //     certainly an admin paying this withdrawal out by hand on the
-  //     dashboard, and a re-plan would take the full net again from the
-  //     user's OTHER cards.
-  private async Task<Result<List<WithdrawalRefundFragment>>> GuardCardRequeue(Withdrawal w)
-  {
-    var id = w.Principal.Id;
-    var status = w.Principal.Status.Status;
-    Result<List<WithdrawalRefundFragment>> Refuse(string message) =>
-      new InvalidWithdrawalOperationException(message, status, WithdrawalOperations.Requeue);
-
-    var fragmentsR = await refundRepo.ListByWithdrawal(id);
-    if (fragmentsR.IsFailure())
-      return fragmentsR.FailureOrDefault();
-    var fragments = fragmentsR.SuccessOrDefault();
-    if (fragments.Any(f => f.Status == RefundFragmentStatus.Settled))
-      return Refuse(
-        "This card-refund withdrawal has settled refund fragments — money has partially reached the user's card, so it cannot be requeued for another automated attempt; resolve it manually"
-      );
-
-    var pending = fragments.Where(f => f.Status != RefundFragmentStatus.Failed).ToList();
-    var intents = fragments
-      .Select(f => f.PaymentIntentId)
-      .Distinct(StringComparer.Ordinal)
-      .ToList();
-    var gatewayR = await refundablePool.GatewayRefundsByIntent(intents);
-    if (gatewayR.IsFailure())
-      return gatewayR.FailureOrDefault();
-    var gateway = gatewayR.SuccessOrDefault().Values.SelectMany(x => x).ToList();
-
-    foreach (var f in pending)
-    {
-      var atGateway = gateway
-        .Where(r =>
-          (f.AirwallexRefundId != null && r.Id == f.AirwallexRefundId) || r.RequestId == f.RequestId
-        )
-        .ToList();
-      if (atGateway.Any(r => r.Outcome != PayoutOutcome.Failed))
-        return Refuse(
-          $"Refund fragment '{f.RequestId}' (SGD {f.Amount:0.00} to payment intent '{f.PaymentIntentId}') exists at Airwallex and has not failed — requeueing would refund it a second time; resolve it manually"
-        );
-      if (f.AirwallexRefundId != null && atGateway.Count == 0)
-        return Refuse(
-          $"Refund fragment '{f.RequestId}' holds Airwallex refund '{f.AirwallexRefundId}', which Airwallex does not list — zinc cannot prove it dead; resolve it manually"
-        );
-    }
-
-    // gateway refunds on these cards that no zinc fragment (of ANY
-    // withdrawal) accounts for, by refund id or request id
-    var live = gateway.Where(r => r.Outcome != PayoutOutcome.Failed).ToList();
-    var knownR = await refundRepo.ListByAirwallexRefundIds(live.Select(r => r.Id));
-    if (knownR.IsFailure())
-      return knownR.FailureOrDefault();
-    var knownIds = knownR
-      .SuccessOrDefault()
-      .Select(f => f.AirwallexRefundId!)
-      .ToHashSet(StringComparer.Ordinal);
-    foreach (var r in live.Where(r => !knownIds.Contains(r.Id)))
-    {
-      if (r.RequestId != null)
-      {
-        var byRequestR = await refundRepo.GetByRequestId(r.RequestId);
-        if (byRequestR.IsFailure())
-          return byRequestR.FailureOrDefault();
-        if (byRequestR.SuccessOrDefault() != null)
-          continue;
-      }
-      // a refund with no creation time cannot be placed before the
-      // withdrawal, so it is treated as after it
-      if (r.CreatedAt == null || r.CreatedAt >= w.Principal.CreatedAt)
-        return Refuse(
-          $"Payment intent '{r.PaymentIntentId}' carries Airwallex refund '{r.Id}' (SGD {r.Amount:0.00}) that zinc did not issue, created after this withdrawal — it was most likely paid out by hand on the dashboard, and requeueing would pay it again from the user's other cards; resolve it manually"
-        );
-    }
-
-    return pending;
-  }
-
-  private static bool IsParkedCardRefund(Withdrawal w) =>
-    w.Principal.Record.Method == WithdrawalMethod.CardRefund
-    && w.Principal.Status.Status == WithdrawStatus.RequireManualIntervention;
-
-  // Money safety for manually completing a parked card-refund withdrawal.
-  // The admin attests the full net reached the user by hand; zinc must not
-  // let a refund of this withdrawal still be moving at the gateway, or the
-  // user is paid twice. Read-only — returns the open (Created) fragments to
-  // release. Settled fragments stay Settled: that money genuinely went back
-  // to the card and is part of what the admin attests to. Refused when:
-  //   - the gateway cannot be asked (never guess on money);
-  //   - an open fragment is live at the gateway (a non-failed refund carries
-  //     its refund id or request id): its money is moving;
-  //   - an open fragment holds a refund id the gateway does not list at all:
-  //     zinc cannot prove it dead.
-  // Unlike GuardCardRequeue, a hand refund on the dashboard is no reason to
-  // refuse — it is usually exactly how the admin paid this withdrawal out.
-  private async Task<Result<List<WithdrawalRefundFragment>>> GuardCardManualComplete(
-    Withdrawal w
-  )
-  {
-    var status = w.Principal.Status.Status;
-    Result<List<WithdrawalRefundFragment>> Refuse(string message) =>
-      new InvalidWithdrawalOperationException(message, status, WithdrawalOperations.Complete);
-
-    var fragmentsR = await refundRepo.ListByWithdrawal(w.Principal.Id);
-    if (fragmentsR.IsFailure())
-      return fragmentsR.FailureOrDefault();
-    var open = fragmentsR
-      .SuccessOrDefault()
-      .Where(f => f.Status == RefundFragmentStatus.Created)
-      .ToList();
-    if (open.Count == 0)
-      return open;
-
-    var intents = open.Select(f => f.PaymentIntentId).Distinct(StringComparer.Ordinal).ToList();
-    var gatewayR = await refundablePool.GatewayRefundsByIntent(intents);
-    if (gatewayR.IsFailure())
-      return gatewayR.FailureOrDefault();
-    var gateway = gatewayR.SuccessOrDefault().Values.SelectMany(x => x).ToList();
-
-    foreach (var f in open)
-    {
-      var atGateway = gateway
-        .Where(r =>
-          (f.AirwallexRefundId != null && r.Id == f.AirwallexRefundId) || r.RequestId == f.RequestId
-        )
-        .ToList();
-      if (atGateway.Any(r => r.Outcome != PayoutOutcome.Failed))
-        return Refuse(
-          $"Refund fragment '{f.RequestId}' (SGD {f.Amount:0.00} to payment intent '{f.PaymentIntentId}') exists at Airwallex and has not failed — its money may still be moving, so completing by hand could pay the user twice; wait for it to settle or fail"
-        );
-      if (f.AirwallexRefundId != null && atGateway.Count == 0)
-        return Refuse(
-          $"Refund fragment '{f.RequestId}' holds Airwallex refund '{f.AirwallexRefundId}', which Airwallex does not list — zinc cannot prove it dead; resolve it on the Airwallex dashboard first"
-        );
-    }
-    return open;
-  }
-
-  // Money safety for manually completing a parked PayNow withdrawal: the
-  // current attempt's transfer must be provably not moving money. Settled
-  // means it already paid — that is Force complete, not a second payout by
-  // hand; in flight means it still may. Refused too when the gateway cannot
-  // be asked. NotFound / Failed are dead, so the admin's own payout is the
-  // only one.
-  private async Task<Result<int>> GuardPayNowManualComplete(Withdrawal w)
-  {
-    var payout = w.Principal.Payout;
-    if (payout == null)
-      return 0;
-    var lookup = await payoutGateway.GetPayoutStatus(
-      $"{w.Principal.Id}-{payout.Attempt}",
-      payout.ConfirmationNumber
-    );
-    if (lookup.IsFailure())
-      return new InvalidWithdrawalOperationException(
-        "Could not read this withdrawal's PayNow transfer from Airwallex, so zinc cannot prove it is not moving money — try again later",
-        w.Principal.Status.Status,
-        WithdrawalOperations.Complete
-      );
-    var outcome = lookup.SuccessOrDefault().Outcome;
-    if (outcome is PayoutOutcome.Failed or PayoutOutcome.NotFound)
-      return 0;
-    return new InvalidWithdrawalOperationException(
-      outcome == PayoutOutcome.Settled
-        ? "Airwallex reports this withdrawal's PayNow transfer as settled — the user was already paid; use Force complete instead"
-        : "This withdrawal's PayNow transfer is still in flight at Airwallex — completing by hand could pay the user twice; wait for it to settle or fail",
-      w.Principal.Status.Status,
-      WithdrawalOperations.Complete
-    );
-  }
-
-  // Inside the Complete transaction: mark the fragments GuardCardManualComplete
-  // proved dead as Failed. The guard ran outside the transaction, so the
-  // fresh read must still be the parked card withdrawal it vetted, with no
-  // open fragment the guard did not see — otherwise refuse and let the admin
-  // retry against the new state.
-  private async Task<Result<int>> ReleaseVettedFragments(
-    Withdrawal w,
-    List<WithdrawalRefundFragment>? vetted
-  )
-  {
-    var parked = IsParkedCardRefund(w);
-    if (!parked && vetted == null)
-      return 0;
-    Result<int> Changed() =>
-      new InvalidWithdrawalOperationException(
-        "The withdrawal changed while it was being completed — reload it and try again",
-        w.Principal.Status.Status,
-        WithdrawalOperations.Complete
-      );
-    if (!parked || vetted == null)
-      return Changed();
-
-    var fragmentsR = await refundRepo.ListByWithdrawal(w.Principal.Id);
-    if (fragmentsR.IsFailure())
-      return fragmentsR.FailureOrDefault();
-    var vettedIds = vetted.Select(f => f.Id).ToHashSet();
-    var open = fragmentsR
-      .SuccessOrDefault()
-      .Where(f => f.Status == RefundFragmentStatus.Created)
-      .ToList();
-    if (open.Any(f => !vettedIds.Contains(f.Id)))
-      return Changed();
-
-    foreach (var fragment in open)
-    {
-      var failed = await refundRepo.Update(
-        fragment.Id,
-        RefundFragmentStatus.Failed,
-        null,
-        null,
-        null
-      );
-      if (failed.IsFailure())
-        return failed.FailureOrDefault();
-    }
-    return open.Count;
-  }
-
   public Task<Result<WithdrawalPrincipal>> FailPayout(Guid id, string reason, int? attempt)
   {
     // Status-only: the reserve was never collected, so returning to Pending
@@ -1382,12 +998,12 @@ public class WithdrawalService(
               return Task.FromResult((Result<WithdrawalPrincipal>)w.Principal);
 
             if (status != WithdrawStatus.Processing)
-              return Stale($"failure event for withdrawal '{id}' in '{status}': {reason}");
+              return stateGuard.Stale($"failure event for withdrawal '{id}' in '{status}': {reason}");
 
             // a failure event for a superseded attempt must not release the
             // claim of the attempt currently in flight
             if (payout != null && attempt != null && attempt != payout.Attempt)
-              return Stale(
+              return stateGuard.Stale(
                 $"failure event for attempt {attempt} of withdrawal '{id}', current attempt is {payout.Attempt}"
               );
 
@@ -1408,9 +1024,6 @@ public class WithdrawalService(
     );
   }
 
-  private static Task<Result<WithdrawalPrincipal>> Stale(string message) =>
-    Task.FromResult((Result<WithdrawalPrincipal>)new StalePayoutEventException(message));
-
   public Task<Result<Unit?>> Delete(Guid id)
   {
     return repo.Delete(id);
@@ -1428,26 +1041,5 @@ public class WithdrawalService(
   )
   {
     return settingsRepo.Create(record);
-  }
-
-  // Withdrawal state machine guard: the operation may only fire from the
-  // given statuses (defaults to Pending). Runs inside the surrounding
-  // RepeatableRead transaction so the read cannot go stale.
-  private static Task<Result<int>> GuardStatus(
-    Withdrawal w,
-    string operation,
-    params WithdrawStatus[] allowed
-  )
-  {
-    if (allowed.Length == 0)
-      allowed = [WithdrawStatus.Pending];
-    if (allowed.Contains(w.Principal.Status.Status))
-      return Task.FromResult((Result<int>)0);
-    var r = new InvalidWithdrawalOperationException(
-      $"{operation} requires the withdrawal to be in status(es): {string.Join(", ", allowed)}",
-      w.Principal.Status.Status,
-      operation
-    );
-    return Task.FromResult((Result<int>)r);
   }
 }

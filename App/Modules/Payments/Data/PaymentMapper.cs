@@ -1,5 +1,6 @@
 using App.Modules.Transactions.Data;
 using App.Modules.Wallets.Data;
+using App.Utility;
 using Domain.Payment;
 
 namespace App.Modules.Payments.Data;
@@ -13,7 +14,7 @@ public static class PaymentMapper
       Amount = data.Amount,
       CapturedAmount = data.CapturedAmount,
       Currency = data.Currency,
-      LastUpdated = data.LastUpdated,
+      LastUpdated = data.LastUpdated.ToInstant(),
       Status = data.Status,
       AdditionalData = data.AdditionalData,
     };
@@ -31,13 +32,13 @@ public static class PaymentMapper
     {
       Reference = data.ToReference(),
       Record = data.ToRecord(),
-      CreatedAt = data.CreatedAt,
+      CreatedAt = data.CreatedAt.ToInstant(),
       // history is an append-only list, so a status can repeat (e.g. a 3DS
       // retry loop) — keep the latest occurrence per status or ToDictionary
       // throws on the duplicate key and 500s every read of the payment
       Statuses = data
         .Statuses.Statuses.GroupBy(x => x.Status)
-        .ToDictionary(g => g.Key, g => g.Max(x => x.Updated)),
+        .ToDictionary(g => g.Key, g => g.Max(x => x.Updated).ToInstant()),
     };
 
   public static Payment ToDomain(this PaymentData data) =>
@@ -64,7 +65,7 @@ public static class PaymentMapper
     data.Amount = record.Amount;
     data.CapturedAmount = record.CapturedAmount;
     data.Currency = record.Currency;
-    data.LastUpdated = record.LastUpdated;
+    data.LastUpdated = record.LastUpdated.ToUtc();
     data.Status = record.Status;
     data.AdditionalData = record.AdditionalData;
 
