@@ -17,7 +17,7 @@ public class TicketDeletionWorker(IServiceScopeFactory scopeFactory, ILogger<Tic
       try
       {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var n = await scope.ServiceProvider.GetRequiredService<ITicketDeletionJobs>().Drain(100);
+        var n = await scope.ServiceProvider.GetRequiredService<ITicketDeletionJobs>().Drain(100, stoppingToken);
         if (n > 0)
           logger.LogInformation("Removed {Count} ticket object(s) of erased users", n);
       }

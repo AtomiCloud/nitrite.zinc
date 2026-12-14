@@ -283,7 +283,7 @@ public class UserWipeServiceTests
       return Task.FromResult((Result<Unit>)new Unit());
     }
 
-    public Task<int> Drain(int limit)
+    public Task<int> Drain(int limit, CancellationToken ct = default)
     {
       calls.Add("jobs.Drain");
       return Task.FromResult(drainFails ? 0 : this.Keys.Count);

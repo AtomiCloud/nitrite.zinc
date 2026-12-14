@@ -13,6 +13,17 @@ public interface IFileRepository
   Task<Result<string>> Save(string store, string dir, string name, byte[] content, bool appendExt);
   Task<Result<string>> Save(string store, string dir, string name, string content, bool appendExt);
   Task<Result<string>> Save(string store, string dir, string name, Stream content, bool appendExt);
+
+  // the final key is computed first and handed to `beforePut` (durable cleanup intent);
+  // a failed intent aborts the upload
+  Task<Result<string>> Save(
+    string store,
+    string dir,
+    string name,
+    Stream content,
+    bool appendExt,
+    Func<string, Task<Result<Unit>>>? beforePut
+  );
   Task<Result<string>> Link(string store, string key);
   Task<Result<string>> SignedLink(string store, string key, int seconds);
 
@@ -68,12 +79,21 @@ public class FileRepository(IBlockStorageFactory factory, ContentInspector inspe
     );
   }
 
-  public async Task<Result<string>> Save(
+  public Task<Result<string>> Save(
     string store,
     string dir,
     string name,
     Stream content,
     bool appendExt
+  ) => this.Save(store, dir, name, content, appendExt, null);
+
+  public async Task<Result<string>> Save(
+    string store,
+    string dir,
+    string name,
+    Stream content,
+    bool appendExt,
+    Func<string, Task<Result<Unit>>>? beforePut
   )
   {
     var s = this.Store(store);
@@ -89,6 +109,12 @@ public class FileRepository(IBlockStorageFactory factory, ContentInspector inspe
     content.Position = 0;
 
     var n = Path.Combine(dir, name) + "." + (appendExt ? ext : "");
+    if (beforePut is not null)
+    {
+      var intent = await beforePut(n);
+      if (!intent.IsSuccess())
+        return intent.FailureOrDefault()!; // no durable intent: nothing is uploaded
+    }
     var put = new PutObjectArgs()
       .WithBucket(s.Bucket)
       .WithObject(n)
