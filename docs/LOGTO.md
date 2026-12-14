@@ -59,7 +59,7 @@ user role assignments, never application permissions. Robots request `scope=tin`
 Run from the zinc repository with Docker, Docker Compose, Bun and .NET 8 available:
 
 ```sh
-infra/local/logto/up.sh --zinc
+scripts/local/logto-up.sh --zinc
 bun infra/local/logto/seed.ts
 bun infra/local/logto/customizer-test.ts
 bun infra/local/logto/verify.ts
@@ -108,7 +108,7 @@ user's zinc profile, checks empty-role synchronization, and rejects forged,
 different-subject and wrong-ID-audience tokens without changing stored roles.
 Responses traverse the real database and API.
 
-Stop with `infra/local/logto/down.sh`. Its explicit `--wipe` option deletes only
+Stop with `scripts/local/logto-down.sh`. Its explicit `--wipe` option deletes only
 this compose stack's volumes and ignored local credentials.
 
 ## Service environment variables

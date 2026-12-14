@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-
-[ "${DOMAIN}" = '' ] && echo "❌ 'DOMAIN' env var not set" && exit 1
-
-[ "${DOCKER_PASSWORD}" = '' ] && echo "❌ 'DOCKER_PASSWORD' env var not set" && exit 1
-[ "${DOCKER_USER}" = '' ] && echo "❌ 'DOCKER_USER' env var not set" && exit 1
-
-[ "${GITHUB_SHA}" = '' ] && echo "❌ 'GITHUB_SHA' env var not set" && exit 1
-[ "${GITHUB_BRANCH}" = '' ] && echo "❌ 'GITHUB_BRANCH' env var not set" && exit 1
-[ "${GITHUB_REPO_REF}" = '' ] && echo "❌ 'GITHUB_REPO_REF' env var not set" && exit 1
-
-HELM_VERSION="$1"
-
 set -euo pipefail
+
+# check for necessary env vars
+for name in DOMAIN DOCKER_PASSWORD DOCKER_USER GITHUB_SHA GITHUB_BRANCH GITHUB_REPO_REF; do
+  if [[ -z "${!name:-}" ]]; then
+    echo "❌ '${name}' env var not set"
+    exit 1
+  fi
+done
+
+# optional: chart version (e.g. from the release tag); defaults to a pre-release version
+HELM_VERSION="${1:-}"
 
 SHA="$(echo "${GITHUB_SHA}" | head -c 6)"
 # shellcheck disable=SC2001
 BRANCH="$(echo "${GITHUB_BRANCH}" | sed 's/[._-]*$//')"
 IMAGE_VERSION="${SHA}-${BRANCH}"
 
-[ "${HELM_VERSION}" = '' ] && HELM_VERSION="v0.0.0-${IMAGE_VERSION}"
+if [[ -z "${HELM_VERSION}" ]]; then
+  HELM_VERSION="v0.0.0-${IMAGE_VERSION}"
+fi
 
 echo "📝 Generating Image tags..."
 echo "📝 Helm version: ${HELM_VERSION}"

@@ -3,11 +3,12 @@
 Local-only self-hosted Logto 1.46.0 + Postgres, seeded idempotently. No human login needed.
 
 ```bash
-./up.sh           # logto + postgres, generate .env secrets, seed
-./up.sh --zinc    # also zinc deps: Postgres :15432, Redis :16379, MinIO :19000 (profile "zinc")
-bun seed.ts       # re-seed only (idempotent)
-bun verify.ts     # proves tin/helium M2M + admin/test user tokens (prints claims only)
-./down.sh [--wipe]  # stop; --wipe deletes volumes + .env
+# run from the repo root; the lifecycle scripts live in scripts/local
+scripts/local/logto-up.sh                 # logto + postgres, generate .env secrets, seed
+scripts/local/logto-up.sh --zinc          # also zinc deps: Postgres :15432, Redis :16379, MinIO :19000 (profile "zinc")
+bun infra/local/logto/seed.ts             # re-seed only (idempotent)
+bun infra/local/logto/verify.ts           # proves tin/helium M2M + admin/test user tokens (prints claims only)
+scripts/local/logto-down.sh [--wipe]      # stop; --wipe deletes volumes + .env
 ```
 
 - Issuer `http://localhost:3001/oidc`, admin console `http://localhost:3002`, API resource `https://api.nitrite.local` (default resource, no scopes).

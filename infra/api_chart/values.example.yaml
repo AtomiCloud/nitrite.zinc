@@ -86,7 +86,7 @@ readinessProbe:
   successThreshold: 1
   failureThreshold: 3
   httpGet:
-    path: /
+    path: /health/ready
     port: http
 
 livenessProbe:
@@ -97,7 +97,7 @@ livenessProbe:
   successThreshold: 1
   failureThreshold: 3
   httpGet:
-    path: /
+    path: /health/live
     port: http
 
 nodeSelector: {}
