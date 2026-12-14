@@ -641,7 +641,11 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
       var owner = await db.SavedCards.AsNoTracking().Where(x => x.Id == cardId).Select(x => x.UserId).FirstOrDefaultAsync();
       if (owner == null)
         return (SavedCard?)null;
-      await using var tx = await db.Database.BeginTransactionAsync();
+      // the decline path already runs inside the caller's transaction scope (charge + card flip
+      // together); on its own, take a transaction so the user lock covers the update
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
       await this.LockUser(owner);
       var when = Ms(at);
       var r = reason.Length > 256 ? reason[..256] : reason;
@@ -654,7 +658,8 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
             .SetProperty(x => x.UpdatedAt, when)
         );
       var row = n == 0 ? null : (await db.SavedCards.AsNoTracking().FirstAsync(x => x.Id == cardId)).ToDomain();
-      await tx.CommitAsync();
+      if (tx != null)
+        await tx.CommitAsync();
       return row;
     }
     catch (Exception e)
