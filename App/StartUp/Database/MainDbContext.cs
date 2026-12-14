@@ -1,4 +1,5 @@
 using App.Modules.Bookings.Data;
+using App.Modules.Cards.Data;
 using App.Modules.Costs.Data;
 using App.Modules.Discounts.Data;
 using App.Modules.Invoices.Data;
@@ -30,6 +31,13 @@ public class MainDbContext(
   public const string Key = "MAIN";
 
   public DbSet<PaymentData> Payments { get; set; }
+
+  // card on file (CARD-V1 section 2.3)
+  public DbSet<PaymentCustomerData> PaymentCustomers { get; set; }
+
+  public DbSet<SavedCardData> SavedCards { get; set; }
+
+  public DbSet<ConsentDisableJobData> ConsentDisableJobs { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
@@ -262,6 +270,41 @@ public class MainDbContext(
       .HasDefaultValue((byte)0)
       .HasComment("Payout rail: 0 = PayNow transfer, 1 = card refunds (Airwallex)");
     withdrawal.HasIndex(x => new { x.CreatedAt, x.Id });
+
+    var paymentCustomer = modelBuilder.Entity<PaymentCustomerData>();
+    paymentCustomer.HasKey(x => x.UserId);
+    paymentCustomer.HasIndex(x => x.AirwallexCustomerId).IsUnique();
+    paymentCustomer
+      .HasOne(x => x.User)
+      .WithMany()
+      .HasForeignKey(x => x.UserId)
+      .OnDelete(DeleteBehavior.Cascade);
+
+    var savedCard = modelBuilder.Entity<SavedCardData>();
+    savedCard.HasIndex(x => x.ConsentId).IsUnique();
+    savedCard.HasIndex(x => x.SetupRef).IsUnique();
+    // ONE live setup per user. A DIFFERENT column set from the Current index below: two
+    // HasIndex(x => x.UserId) calls address the same index and the last one silently wins.
+    savedCard
+      .HasIndex(x => new { x.UserId, x.Status })
+      .IsUnique()
+      .HasFilter("\"Status\" = 0")
+      .HasDatabaseName("IX_SavedCards_UserId_Pending");
+    var disableJob = modelBuilder.Entity<ConsentDisableJobData>();
+    disableJob.HasIndex(x => x.ConsentId).IsUnique();
+    disableJob.HasIndex(x => x.DoneAt);
+    savedCard.HasIndex(x => new { x.UserId, x.CreatedAt });
+    // ONE current card per user: Active (1) or Invalid (2)
+    savedCard
+      .HasIndex(x => x.UserId)
+      .IsUnique()
+      .HasFilter("\"Status\" IN (1, 2)")
+      .HasDatabaseName("IX_SavedCards_UserId_Current");
+    savedCard
+      .HasOne(x => x.User)
+      .WithMany()
+      .HasForeignKey(x => x.UserId)
+      .OnDelete(DeleteBehavior.Cascade);
 
     var withdrawalRefund = modelBuilder.Entity<WithdrawalRefundData>();
     withdrawalRefund.HasIndex(x => x.WithdrawalId);

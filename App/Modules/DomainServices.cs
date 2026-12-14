@@ -1,6 +1,10 @@
+using App.StartUp.Options;
+using Microsoft.Extensions.Options;
+using App.Modules.Cards;
 using App.Modules.Bookings;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Bookings.Data;
+using App.Modules.Cards.Data;
 using App.Modules.Costs.Data;
 using App.Modules.Discounts.Data;
 using App.Modules.Invoices.Data;
@@ -20,9 +24,11 @@ using App.Modules.Withdrawals.API.V1;
 using App.Modules.Withdrawals.Data;
 using App.StartUp.Options;
 using App.StartUp.Services;
+using Microsoft.Extensions.Options;
 using Domain;
 using Domain.Admin;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Cost;
 using Domain.Discount;
 using Domain.Invoice;
@@ -249,6 +255,28 @@ public static class DomainServices
     // recurring sync so fee data accrues without the manual endpoint
     if (enablePaymentWorkers)
       s.AddHostedService<GatewayFeeSyncWorker>();
+
+    // card on file (CARD-V1 section 2.3)
+    s.AddScoped<ICardRepository, CardRepository>().AutoTrace<ICardRepository>();
+    s.AddScoped<ICardGateway, AirwallexCardGateway>().AutoTrace<ICardGateway>();
+    s.AddSingleton(TimeProvider.System);
+    s.AddScoped(sp =>
+    {
+      var c = sp.GetRequiredService<IOptionsMonitor<PaymentOption>>().CurrentValue.Card;
+      return new CardSettings
+      {
+        ReactivationsPerCard = c.ReactivationsPerCard,
+        MaxSetupsPerDay = c.MaxSetupsPerDay,
+        EmailTokenKey = c.EmailTokenKey,
+        TokenValidDays = c.EmailTokenValidDays,
+        StrictConsentChecks = c.StrictConsentChecks,
+        ThreeDsSuccessValues = c.ThreeDsSuccessValues.Select(x => x.Trim().ToUpperInvariant()).ToArray(),
+      };
+    });
+    s.AddScoped<CardTokenSigner>();
+    s.AddScoped<ICardService, CardService>().AutoTrace<ICardService>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<CardConsentWorker>();
 
     s.AddScoped<AirWallexClient>();
     s.AddScoped<AirwallexEventAdapter>();

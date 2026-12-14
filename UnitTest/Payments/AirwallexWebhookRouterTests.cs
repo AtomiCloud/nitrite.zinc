@@ -228,9 +228,11 @@ public class AirwallexWebhookRouterTests
       )
     );
     var spy = new SpyPayments();
+    var cards = new UnitTest.Cards.SpyCardService();
     var svc = new AirwallexWebhookService(
       spy,
       null!,
+      cards,
       new AirwallexEventAdapter(),
       calc,
       NullLogger<AirwallexWebhookService>.Instance
@@ -301,10 +303,12 @@ public class AirwallexWebhookRouterTests
       )
     );
     var spy = new SpyPayments();
+    var cards = new UnitTest.Cards.SpyCardService();
     arrange?.Invoke(spy);
     var svc = new AirwallexWebhookService(
       spy,
       null!,
+      cards,
       new AirwallexEventAdapter(),
       calc,
       NullLogger<AirwallexWebhookService>.Instance

@@ -7,6 +7,7 @@ using App.StartUp.Services.Auth;
 using App.Utility;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Exceptions;
 using Microsoft.AspNetCore.Mvc;
 
@@ -84,6 +85,18 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
       RefundGatewayUnavailableException rgue => this.Error(
         HttpStatusCode.ServiceUnavailable,
         new RefundGatewayUnavailable(rgue.Message)
+      ),
+      CardOperationException coe => this.Error(
+        coe.Kind switch
+        {
+          CardFailureKind.NotFound => HttpStatusCode.NotFound,
+          CardFailureKind.Conflict => HttpStatusCode.Conflict,
+          CardFailureKind.Invalid => HttpStatusCode.BadRequest,
+          CardFailureKind.TooManyRequests => HttpStatusCode.TooManyRequests,
+          CardFailureKind.Unauthenticated => HttpStatusCode.Unauthorized,
+          _ => HttpStatusCode.ServiceUnavailable,
+        },
+        new CardProblem(coe.Message, coe.Kind, coe.Code)
       ),
       NotFoundException nfe => this.Error(
         HttpStatusCode.NotFound,

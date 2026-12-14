@@ -11,6 +11,18 @@ public class PaymentOption
   public CardOption Card { get; set; } = new();
 
   public WalletOption Wallet { get; set; } = new();
+
+  public const string CardTokenKeyMessage =
+    "Payment:Card:EmailTokenKey must be at least 16 characters when Payment:Card:Enabled is true";
+
+  // a card-declined email link is signed with this key: never enable cards without one
+  public static bool CardTokenKeyIsSet(PaymentOption o) =>
+    !o.Card.Enabled || (o.Card.EmailTokenKey?.Length ?? 0) >= 16;
+
+  public const string CardNeedsAirwallexMessage =
+    "Payment:Card:Enabled requires Payment:Airwallex:Enabled (cards are saved and charged through Airwallex)";
+
+  public static bool CardHasProvider(PaymentOption o) => !o.Card.Enabled || o.Airwallex.Enabled;
 }
 
 public class AirwallexOption : IValidatableObject
@@ -79,6 +91,24 @@ public class CardOption
   // times the "I have updated my card" button may revive the same card after a decline
   [Range(0, 100)]
   public int ReactivationsPerCard { get; set; } = 1;
+
+  // card setups a user may start per rolling 24 hours
+  [Range(1, 100)]
+  public int MaxSetupsPerDay { get; set; } = 5;
+
+  // HMAC key (secret) of the card-declined email link; 16+ chars once Card is enabled
+  public string EmailTokenKey { get; set; } = string.Empty;
+
+  // how long the email link stays valid
+  [Range(1, 90)]
+  public int EmailTokenValidDays { get; set; } = 14;
+
+  // verify 3DS + merchant/unscheduled on a saved-card consent (ConsentVerification);
+  // false = status VERIFIED alone, for a sandbox that does not return those fields
+  public bool StrictConsentChecks { get; set; } = true;
+
+  // 3DS outcomes that count as success in strict mode; anything else (or nothing) = not verified
+  public string[] ThreeDsSuccessValues { get; set; } = ["AUTHENTICATED", "SUCCESS", "SUCCEEDED", "PASSED", "Y"];
 }
 
 // Wallet features, kept in code but hidden behind flags (CARD-V1 section 2.2).

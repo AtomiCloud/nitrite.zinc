@@ -164,9 +164,7 @@ public class PaymentController(
       this.Request.Body.Seek(0, SeekOrigin.Begin);
     using var buffer = new MemoryStream();
     await this.Request.Body.CopyToAsync(buffer);
-    var body = new UTF8Encoding(false).GetString(buffer.ToArray());
-
-    var r = await webhookService.ProcessRaw(timestamp.ToString(), body, signature.ToString());
+    var r = await webhookService.ProcessRaw(timestamp.ToString(), buffer.ToArray(), signature.ToString());
     return r.IsSuccess() ? this.Ok() : this.ReturnUnitResult(r);
   }
 }

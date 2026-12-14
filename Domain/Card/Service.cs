@@ -1,0 +1,443 @@
+using CSharp_Result;
+using Microsoft.Extensions.Logging;
+
+namespace Domain.Card;
+
+public class CardService(
+  ICardRepository repo,
+  ICardGateway gateway,
+  CardTokenSigner tokens,
+  CardSettings settings,
+  TimeProvider clock,
+  ILogger<CardService> logger
+) : ICardService
+{
+  private const int SetupClockSkewSeconds = 5;
+
+  private static Result<T> Fail<T>(CardFailureKind kind, string code, string message) =>
+    new CardOperationException(kind, code, message);
+
+  public Task<Result<SavedCard?>> GetCurrent(string userId) => repo.GetCurrent(userId);
+
+  public bool CanReactivate(SavedCard card) => card.Reactivations < settings.ReactivationsPerCard;
+
+  public string CreateReactivationToken(SavedCard card) =>
+    tokens.Create(card.UserId, card.Id, card.InvalidAt ?? card.UpdatedAt);
+
+  // ---- setup ----
+
+  public async Task<Result<CardSetup>> Setup(string userId)
+  {
+    var now = clock.GetUtcNow().UtcDateTime;
+    var count = await repo.CountSetupsSince(userId, now.AddDays(-1));
+    if (count.IsFailure())
+      return count.FailureOrDefault()!;
+    if (count.SuccessOrDefault() >= settings.MaxSetupsPerDay)
+      return Fail<CardSetup>(
+        CardFailureKind.TooManyRequests,
+        CardCodes.SetupLimit,
+        $"At most {settings.MaxSetupsPerDay} card setups per day"
+      );
+
+    var customer = await this.CustomerOf(userId);
+    if (customer.IsFailure())
+      return customer.FailureOrDefault()!;
+    var customerId = customer.SuccessOrDefault()!;
+
+    var secret = await gateway.CreateClientSecret(customerId);
+    if (secret.IsFailure())
+      return secret.FailureOrDefault()!;
+
+    // the row is created after the gateway calls, so a gateway outage does not
+    // burn the daily allowance or leave stray Pending rows. Quota check + insert
+    // are ONE atomic repository call: parallel requests cannot bypass the limit
+    // or leave two live Pending rows.
+    var setupRef = Convert.ToHexString(global::System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+    var pending = await repo.TryCreatePending(userId, now.AddDays(-1), settings.MaxSetupsPerDay, setupRef);
+    if (pending.IsFailure())
+      return pending.FailureOrDefault()!;
+    if (pending.SuccessOrDefault() is not { } created)
+      return Fail<CardSetup>(
+        CardFailureKind.TooManyRequests,
+        CardCodes.SetupLimit,
+        $"At most {settings.MaxSetupsPerDay} card setups per day"
+      );
+
+    return new CardSetup
+    {
+      SetupId = created.Id,
+      CustomerId = customerId,
+      ClientSecret = secret.SuccessOrDefault()!,
+      SetupRef = setupRef,
+    };
+  }
+
+  private async Task<Result<string>> CustomerOf(string userId)
+  {
+    var known = await repo.GetCustomerId(userId);
+    if (known.IsFailure())
+      return known.FailureOrDefault()!;
+    if (known.SuccessOrDefault() is { } id)
+      return id;
+    var made = await gateway.EnsureCustomer(userId);
+    if (made.IsFailure())
+      return made.FailureOrDefault()!;
+    return await repo.SaveCustomer(userId, made.SuccessOrDefault()!);
+  }
+
+  // ---- complete ----
+
+  public async Task<Result<SavedCard>> Complete(string userId, Guid setupId, string? consentId)
+  {
+    var found = await repo.GetById(setupId);
+    if (found.IsFailure())
+      return found.FailureOrDefault()!;
+    var card = found.SuccessOrDefault();
+    if (card == null || card.UserId != userId)
+      return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.SetupNotFound, "Card setup not found");
+
+    // a webhook (or an earlier call) already activated this setup
+    if (card.Status is SavedCardStatus.Active or SavedCardStatus.Invalid && card.ConsentId != null)
+      return card;
+    if (card.Status != SavedCardStatus.Pending)
+      return Fail<SavedCard>(
+        CardFailureKind.Conflict,
+        CardCodes.SetupNotPending,
+        "This card setup is no longer pending"
+      );
+    if (string.IsNullOrWhiteSpace(consentId))
+      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "consentId is required");
+
+    var consent = await gateway.GetConsent(consentId);
+    if (consent.IsFailure())
+      return consent.FailureOrDefault()!;
+    var view = consent.SuccessOrDefault();
+    if (view == null)
+      return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.NotVerified, "No such card consent");
+
+    var customer = await repo.GetCustomerId(userId);
+    if (customer.IsFailure())
+      return customer.FailureOrDefault()!;
+    if (view.CustomerId == null || view.CustomerId != customer.SuccessOrDefault())
+      return Fail<SavedCard>(
+        CardFailureKind.Invalid,
+        CardCodes.ConsentMismatch,
+        "This consent does not belong to you"
+      );
+
+    // a consent that is not THIS setup's can neither activate nor fail it: check that first
+    var belongs = this.BoundToSetup(card, view);
+    if (belongs != null)
+      return belongs;
+    await repo.RecordPendingConsent(card.Id, view.ConsentId);
+
+    switch (ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues))
+    {
+      case ConsentVerdict.Pending:
+        // the customer is still in 3DS / action: nothing is wrong, the browser may retry
+        return Fail<SavedCard>(
+          CardFailureKind.Conflict,
+          CardCodes.NotVerified,
+          "The card is not verified yet"
+        );
+      case ConsentVerdict.Rejected:
+        await repo.Fail(card.Id);
+        return Fail<SavedCard>(
+          CardFailureKind.Invalid,
+          CardCodes.NotVerified,
+          "The card could not be verified"
+        );
+    }
+
+    return await this.ActivateVerified(card, view);
+  }
+
+  private async Task<Result<SavedCard>> ActivateVerified(SavedCard pending, ConsentView view)
+  {
+    // the consent must belong to THIS setup, by the id minted when the setup started. Only the
+    // non-strict sandbox fallback may instead rely on creation time (and then it needs one).
+    var bound = this.BoundToSetup(pending, view);
+    if (bound != null)
+      return bound;
+
+    var taken = await repo.GetByConsentId(view.ConsentId);
+    if (taken.IsFailure())
+      return taken.FailureOrDefault()!;
+    if (taken.SuccessOrDefault() is { } other && other.Id != pending.Id)
+      return Fail<SavedCard>(
+        CardFailureKind.Conflict,
+        CardCodes.ConsentMismatch,
+        "This consent is already attached to another card"
+      );
+
+    var act = await repo.Activate(
+      pending.Id,
+      new VerifiedCard
+      {
+        ConsentId = view.ConsentId,
+        PaymentMethodId = view.PaymentMethodId,
+        Brand = view.Brand,
+        Last4 = view.Last4,
+        ExpMonth = view.ExpMonth,
+        ExpYear = view.ExpYear,
+        ThreeDsResult = view.ThreeDsResult,
+      }
+    );
+    if (act.IsFailure())
+      return act.FailureOrDefault()!;
+    var a = act.SuccessOrDefault()!;
+
+    // the replaced card's revocation was persisted with the activation: deliver it now
+    if (a.Changed && a.Replaced?.ConsentId != null)
+      await this.DrainConsentDisables(10);
+    return a.Card;
+  }
+
+  private CardOperationException? BoundToSetup(SavedCard pending, ConsentView view)
+  {
+    if (view.SetupRef != null)
+      return string.Equals(view.SetupRef, pending.SetupRef, StringComparison.Ordinal) && pending.SetupRef != null
+        ? null
+        : new CardOperationException(CardFailureKind.Invalid, CardCodes.SetupMismatch, "This consent was created for a different card setup");
+    if (settings.StrictConsentChecks)
+      return new CardOperationException(CardFailureKind.Invalid, CardCodes.SetupMismatch, "This consent does not carry its card setup id");
+    if (view.CreatedAt is not { } made)
+      return new CardOperationException(CardFailureKind.Invalid, CardCodes.SetupMismatch, "This consent cannot be tied to a card setup");
+    return made < pending.CreatedAt.AddSeconds(-SetupClockSkewSeconds)
+      ? new CardOperationException(CardFailureKind.Invalid, CardCodes.ConsentPredatesSetup, "This consent belongs to an earlier card setup")
+      : null;
+  }
+
+  private async Task<Result<Unit>> Revoke(string consentId)
+  {
+    var q = await repo.QueueRevocation(consentId);
+    if (q.IsFailure())
+      return q.FailureOrDefault()!;
+    await this.DrainConsentDisables(10);
+    return new Unit();
+  }
+
+  // revocations are persisted with the state change; this just tries to deliver them now
+  public async Task<int> DrainConsentDisables(int limit)
+  {
+    var jobs = await repo.ListDisableJobs(limit);
+    if (jobs.IsFailure())
+    {
+      logger.LogWarning(jobs.FailureOrDefault(), "Could not list consent revocations");
+      return 0;
+    }
+    var done = 0;
+    foreach (var job in jobs.SuccessOrDefault()!)
+    {
+      try
+      {
+        var r = await gateway.DisableConsent(job.ConsentId, $"ssd_{job.Id:N}");
+        if (r.IsSuccess())
+        {
+          await repo.CompleteDisableJob(job.Id);
+          done++;
+        }
+        else
+          await repo.FailDisableJob(job.Id, r.FailureOrDefault()?.Message ?? "failed");
+      }
+      catch (Exception e)
+      {
+        logger.LogWarning(e, "Consent revocation {ConsentId} failed", job.ConsentId);
+        await repo.FailDisableJob(job.Id, e.Message);
+      }
+    }
+    return done;
+  }
+
+  // ---- remove ----
+
+  public async Task<Result<Unit>> Remove(string userId)
+  {
+    // a repeated DELETE with no card still retries revocations that never reached the gateway
+    var removed = await repo.RemoveCurrent(userId);
+    if (removed.IsFailure())
+      return removed.FailureOrDefault()!;
+    await this.DrainConsentDisables(10);
+    if (removed.SuccessOrDefault() is null)
+      return Fail<Unit>(CardFailureKind.NotFound, CardCodes.NoCard, "You have no saved card");
+    return new Unit();
+  }
+
+  // ---- reactivate ----
+
+  public async Task<Result<SavedCard>> Reactivate(string? userId, string? token)
+  {
+    if (!string.IsNullOrWhiteSpace(token))
+    {
+      var pre = await this.CheckToken(token);
+      if (pre.IsFailure())
+        return pre.FailureOrDefault()!;
+      var (tok, _) = pre.SuccessOrDefault();
+      return await this.DoReactivate(tok.CardId, tok.InvalidAt);
+    }
+
+    if (string.IsNullOrEmpty(userId))
+      return Fail<SavedCard>(
+        CardFailureKind.Unauthenticated,
+        CardCodes.TokenInvalid,
+        "Sign in, or use the link from your email"
+      );
+    var cur = await repo.GetCurrent(userId);
+    if (cur.IsFailure())
+      return cur.FailureOrDefault()!;
+    var card = cur.SuccessOrDefault();
+    if (card == null)
+      return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.NoCard, "You have no saved card");
+    if (card.Status != SavedCardStatus.Invalid)
+      return Fail<SavedCard>(
+        CardFailureKind.Conflict,
+        CardCodes.NotInvalid,
+        "This card is not marked invalid"
+      );
+    return await this.DoReactivate(card.Id, card.InvalidAt);
+  }
+
+  private async Task<Result<SavedCard>> DoReactivate(Guid cardId, DateTime? expectedInvalidAt)
+  {
+    var done = await repo.Reactivate(cardId, expectedInvalidAt, settings.ReactivationsPerCard);
+    if (done.IsFailure())
+      return done.FailureOrDefault()!;
+    if (done.SuccessOrDefault() is { } ok)
+      return ok;
+
+    // the guard failed: say why
+    var cur = await repo.GetById(cardId);
+    if (cur.IsFailure())
+      return cur.FailureOrDefault()!;
+    var c = cur.SuccessOrDefault();
+    if (
+      c is { Status: SavedCardStatus.Invalid }
+      && c.InvalidAt == expectedInvalidAt
+      && c.Reactivations >= settings.ReactivationsPerCard
+    )
+      return Fail<SavedCard>(
+        CardFailureKind.Conflict,
+        CardCodes.ReactivationLimit,
+        "This card was already revived once: please add a new card"
+      );
+    return Fail<SavedCard>(
+      CardFailureKind.Conflict,
+      CardCodes.TokenUsed,
+      "This link was already used, or the card has changed"
+    );
+  }
+
+  public async Task<Result<SavedCard>> PeekToken(string token)
+  {
+    var pre = await this.CheckToken(token);
+    if (pre.IsFailure())
+      return pre.FailureOrDefault()!;
+    var (_, card) = pre.SuccessOrDefault();
+    if (!this.CanReactivate(card))
+      return Fail<SavedCard>(
+        CardFailureKind.Conflict,
+        CardCodes.ReactivationLimit,
+        "This card was already revived once: please add a new card"
+      );
+    return card;
+  }
+
+  // valid signature, not expired, and the card is STILL Invalid at that invalidAt
+  private async Task<Result<(CardToken, SavedCard)>> CheckToken(string token)
+  {
+    var (tok, err) = tokens.Verify(token);
+    if (tok == null)
+      return err == CardTokenError.Expired
+        ? Fail<(CardToken, SavedCard)>(CardFailureKind.Invalid, CardCodes.TokenExpired, "This link has expired")
+        : Fail<(CardToken, SavedCard)>(CardFailureKind.Invalid, CardCodes.TokenInvalid, "This link is not valid");
+
+    var got = await repo.GetById(tok.CardId);
+    if (got.IsFailure())
+      return got.FailureOrDefault()!;
+    var card = got.SuccessOrDefault();
+    if (card == null || card.UserId != tok.UserId)
+      return Fail<(CardToken, SavedCard)>(CardFailureKind.Invalid, CardCodes.TokenInvalid, "This link is not valid");
+    if (card.Status != SavedCardStatus.Invalid || card.InvalidAt != tok.InvalidAt)
+      return Fail<(CardToken, SavedCard)>(
+        CardFailureKind.Conflict,
+        CardCodes.TokenUsed,
+        "This link was already used, or the card has changed"
+      );
+    return (tok, card);
+  }
+
+  // ---- webhook ----
+
+  public async Task<Result<Unit>> HandleConsentEvent(string consentId)
+  {
+    if (string.IsNullOrWhiteSpace(consentId))
+      return new Unit();
+
+    // never trust the webhook body: read the consent again from the gateway
+    var consent = await gateway.GetConsent(consentId);
+    if (consent.IsFailure())
+      return consent.FailureOrDefault()!;
+    var view = consent.SuccessOrDefault();
+    if (view == null)
+      return new Unit();
+
+    var known = await repo.GetByConsentId(consentId);
+    if (known.IsFailure())
+      return known.FailureOrDefault()!;
+    if (known.SuccessOrDefault() is { } card)
+    {
+      // a consent disabled behind our back (dashboard) cannot be charged any more
+      if (
+        view.Status.Equals("DISABLED", StringComparison.OrdinalIgnoreCase)
+        && card.Status is SavedCardStatus.Active or SavedCardStatus.Invalid
+      )
+      {
+        var r = await repo.MarkRemoved(card.Id);
+        if (r.IsFailure())
+          return r.FailureOrDefault()!;
+      }
+      return new Unit();
+    }
+
+    if (view.CustomerId == null)
+      return new Unit();
+    // only a clean, verified consent activates; anything else is the browser's to finish
+    if (ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues) != ConsentVerdict.Verified)
+      return new Unit();
+    var user = await repo.GetUserIdByCustomer(view.CustomerId);
+    if (user.IsFailure())
+      return user.FailureOrDefault()!;
+    if (user.SuccessOrDefault() is not { } userId)
+    {
+      logger.LogInformation("Consent {ConsentId} belongs to an unknown customer, ignored", consentId);
+      return new Unit();
+    }
+    // the setup is found by the id the consent carries, never by "newest pending". Without it
+    // (strict) the webhook cannot tell which setup the consent is for: the browser call decides.
+    if (view.SetupRef == null && settings.StrictConsentChecks)
+    {
+      logger.LogInformation("Consent {ConsentId} carries no setup id, left to the browser call", consentId);
+      return new Unit();
+    }
+    var pending = view.SetupRef != null
+      ? await repo.GetPendingBySetupRef(view.SetupRef)
+      : await repo.GetLatestPending(userId);
+    if (pending.IsFailure())
+      return pending.FailureOrDefault()!;
+    if (pending.SuccessOrDefault() is not { } setup || setup.UserId != userId)
+    {
+      // a verified consent of one of OUR customers that belongs to no live setup (it was failed,
+      // superseded or wiped meanwhile) must not live on at the gateway: revoke it, don't just ack
+      logger.LogInformation("Consent {ConsentId} has no pending setup: queued for revocation", consentId);
+      return await this.Revoke(consentId);
+    }
+    await repo.RecordPendingConsent(setup.Id, consentId);
+    var done = await this.ActivateVerified(setup, view);
+    if (done.IsFailure() && done.FailureOrDefault() is CardOperationException { Code: CardCodes.UserUnavailable })
+      return await this.Revoke(consentId);
+    // a not-yet-3DS'd consent is the browser's to finish, never a webhook retry loop
+    if (done.IsFailure() && done.FailureOrDefault() is CardOperationException { Kind: not CardFailureKind.Unavailable })
+      return new Unit();
+    return done.IsSuccess() ? new Unit() : done.FailureOrDefault()!;
+  }
+}

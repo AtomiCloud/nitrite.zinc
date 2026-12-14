@@ -1,0 +1,374 @@
+using CSharp_Result;
+using Domain.Card;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace UnitTest.Cards;
+
+public sealed class FakeClock(DateTimeOffset start) : TimeProvider
+{
+  private DateTimeOffset now = start;
+
+  public override DateTimeOffset GetUtcNow() => this.now;
+
+  public void Advance(TimeSpan by) => this.now += by;
+}
+
+// A faithful in-memory ICardRepository: the same invariants the SQL enforces
+// (one current card per user, unique consent, guarded reactivate).
+public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
+{
+  public readonly List<SavedCard> Cards = [];
+  public readonly Dictionary<string, string> Customers = [];
+
+  private DateTime Now => clock.GetUtcNow().UtcDateTime;
+
+  private static bool Current(SavedCard c) =>
+    c.Status is SavedCardStatus.Active or SavedCardStatus.Invalid;
+
+  public void Put(SavedCard c)
+  {
+    var i = this.Cards.FindIndex(x => x.Id == c.Id);
+    if (i >= 0)
+      this.Cards[i] = c;
+    else
+      this.Cards.Add(c);
+  }
+
+  public SavedCard Seed(
+    string userId,
+    SavedCardStatus status,
+    string? consent = null,
+    int reactivations = 0,
+    DateTime? invalidAt = null,
+    string last4 = "4242"
+  )
+  {
+    var c = new SavedCard
+    {
+      Id = Guid.NewGuid(),
+      UserId = userId,
+      Status = status,
+      ConsentId = consent,
+      Last4 = last4,
+      Brand = "visa",
+      Reactivations = reactivations,
+      InvalidAt = invalidAt,
+      CreatedAt = this.Now,
+      UpdatedAt = this.Now,
+    };
+    this.Put(c);
+    return c;
+  }
+
+  public Task<Result<SavedCard?>> GetCurrent(string userId) =>
+    Task.FromResult(
+      this.Cards.FirstOrDefault(x => x.UserId == userId && Current(x)).ToResult()
+    );
+
+  public Task<Result<SavedCard?>> GetById(Guid id) =>
+    Task.FromResult(this.Cards.FirstOrDefault(x => x.Id == id).ToResult());
+
+  public Task<Result<SavedCard?>> GetByConsentId(string consentId) =>
+    Task.FromResult(this.Cards.FirstOrDefault(x => x.ConsentId == consentId).ToResult());
+
+  public Task<Result<SavedCard?>> GetPendingBySetupRef(string setupRef) =>
+    Task.FromResult(
+      this.Cards.FirstOrDefault(x => x.SetupRef == setupRef && x.Status == SavedCardStatus.Pending).ToResult()
+    );
+
+  public Task<Result<SavedCard?>> GetLatestPending(string userId) =>
+    Task.FromResult(
+      this
+        .Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending)
+        .OrderByDescending(x => x.CreatedAt)
+        .FirstOrDefault()
+        .ToResult()
+    );
+
+  public Task<Result<int>> CountSetupsSince(string userId, DateTime since) =>
+    Task.FromResult(this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since).ToResult());
+
+  public Task<Result<string?>> GetCustomerId(string userId) =>
+    Task.FromResult(this.Customers.GetValueOrDefault(userId).ToResult());
+
+  public Task<Result<string?>> GetUserIdByCustomer(string customerId) =>
+    Task.FromResult(
+      this.Customers.Where(x => x.Value == customerId).Select(x => x.Key).FirstOrDefault().ToResult()
+    );
+
+  public Task<Result<string>> SaveCustomer(string userId, string customerId)
+  {
+    this.Customers.TryAdd(userId, customerId);
+    return Task.FromResult(this.Customers[userId].ToResult());
+  }
+
+  public readonly List<(Guid Id, string ConsentId, Guid CardId, bool Done, int Attempts)> Jobs = [];
+
+  private void Queue(SavedCard? c)
+  {
+    if (c?.ConsentId is { } id && !this.Jobs.Any(j => j.ConsentId == id))
+      this.Jobs.Add((Guid.NewGuid(), id, c.Id, false, 0));
+  }
+
+  public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef)
+  {
+    if (this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since) >= max)
+      return Task.FromResult(((SavedCard?)null).ToResult());
+    foreach (var p in this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList())
+      this.Put(p with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });
+    var made = this.Seed(userId, SavedCardStatus.Pending);
+    this.Put(made with { SetupRef = setupRef });
+    return Task.FromResult(((SavedCard?)this.Cards.First(x => x.Id == made.Id)).ToResult());
+  }
+
+  public readonly Dictionary<Guid, string> PendingConsents = [];
+
+  public Task<Result<Unit>> RecordPendingConsent(Guid cardId, string consentId)
+  {
+    if (this.Cards.Any(x => x.Id == cardId && x.Status == SavedCardStatus.Pending && x.ConsentId == null))
+      this.PendingConsents[cardId] = consentId;
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<Unit>> QueueRevocation(string consentId)
+  {
+    if (!this.Jobs.Any(j => j.ConsentId == consentId))
+      this.Jobs.Add((Guid.NewGuid(), consentId, Guid.Empty, false, 0));
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<ConsentDisableJob>>> ListDisableJobs(int limit) =>
+    Task.FromResult(
+      ((IReadOnlyList<ConsentDisableJob>)
+        this.Jobs.Where(j => !j.Done)
+          .Take(limit)
+          .Select(j => new ConsentDisableJob { Id = j.Id, ConsentId = j.ConsentId, CardId = j.CardId, Attempts = j.Attempts })
+          .ToList()).ToResult()
+    );
+
+  public Task<Result<Unit>> CompleteDisableJob(Guid id)
+  {
+    var i = this.Jobs.FindIndex(j => j.Id == id);
+    this.Jobs[i] = this.Jobs[i] with { Done = true };
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<Unit>> FailDisableJob(Guid id, string error)
+  {
+    var i = this.Jobs.FindIndex(j => j.Id == id);
+    this.Jobs[i] = this.Jobs[i] with { Attempts = this.Jobs[i].Attempts + 1 };
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<CardActivation>> Activate(Guid cardId, VerifiedCard v)
+  {
+    var card = this.Cards.First(x => x.Id == cardId);
+    if (Current(card) && card.ConsentId == v.ConsentId)
+      return Task.FromResult(new CardActivation { Card = card, Changed = false }.ToResult());
+    if (card.Status != SavedCardStatus.Pending)
+      return Task.FromResult(
+        (Result<CardActivation>)
+          new CardOperationException(CardFailureKind.Conflict, CardCodes.SetupNotPending, "not pending")
+      );
+    var old = this.Cards.FirstOrDefault(x => x.UserId == card.UserId && Current(x));
+    if (old != null)
+      this.Put(old with { Status = SavedCardStatus.Removed, UpdatedAt = this.Now });
+    var made = card with
+    {
+      Status = SavedCardStatus.Active,
+      ConsentId = v.ConsentId,
+      PaymentMethodId = v.PaymentMethodId,
+      Brand = v.Brand,
+      Last4 = v.Last4,
+      ExpMonth = v.ExpMonth,
+      ExpYear = v.ExpYear,
+      ThreeDsResult = v.ThreeDsResult,
+      UpdatedAt = this.Now,
+    };
+    this.Queue(old);
+    this.Put(made);
+    return Task.FromResult(new CardActivation { Card = made, Replaced = old, Changed = true }.ToResult());
+  }
+
+  public Task<Result<Unit>> Fail(Guid cardId)
+  {
+    var c = this.Cards.FirstOrDefault(x => x.Id == cardId && x.Status == SavedCardStatus.Pending);
+    if (c != null)
+      this.Put(c with { Status = SavedCardStatus.Failed });
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<SavedCard?>> RemoveCurrent(string userId)
+  {
+    var c = this.Cards.FirstOrDefault(x => x.UserId == userId && Current(x));
+    if (c == null)
+      return Task.FromResult(((SavedCard?)null).ToResult());
+    this.Put(c with { Status = SavedCardStatus.Removed });
+    this.Queue(c);
+    return Task.FromResult(c.ToResult());
+  }
+
+  public Task<Result<SavedCard?>> MarkRemoved(Guid cardId)
+  {
+    var c = this.Cards.FirstOrDefault(x => x.Id == cardId && Current(x));
+    if (c == null)
+      return Task.FromResult(((SavedCard?)null).ToResult());
+    var r = c with { Status = SavedCardStatus.Removed };
+    this.Put(r);
+    this.Queue(c);
+    return Task.FromResult(r.ToResult());
+  }
+
+  public Task<Result<SavedCard?>> MarkInvalid(Guid cardId, string reason, DateTime at)
+  {
+    var c = this.Cards.FirstOrDefault(x => x.Id == cardId && x.Status == SavedCardStatus.Active);
+    if (c == null)
+      return Task.FromResult(((SavedCard?)null).ToResult());
+    var r = c with
+    {
+      Status = SavedCardStatus.Invalid,
+      InvalidReason = reason,
+      InvalidAt = at,
+    };
+    this.Put(r);
+    return Task.FromResult(r.ToResult());
+  }
+
+  public Task<Result<SavedCard?>> Reactivate(Guid cardId, DateTime? expectedInvalidAt, int max)
+  {
+    var c = this.Cards.FirstOrDefault(x =>
+      x.Id == cardId
+      && x.Status == SavedCardStatus.Invalid
+      && x.InvalidAt == expectedInvalidAt
+      && x.Reactivations < max
+    );
+    if (c == null)
+      return Task.FromResult(((SavedCard?)null).ToResult());
+    var r = c with
+    {
+      Status = SavedCardStatus.Active,
+      Reactivations = c.Reactivations + 1,
+      InvalidAt = null,
+      InvalidReason = null,
+    };
+    this.Put(r);
+    return Task.FromResult(r.ToResult());
+  }
+}
+
+public sealed class FakeCardGateway : ICardGateway
+{
+  public readonly Dictionary<string, ConsentView> Consents = [];
+  public readonly List<string> Disabled = [];
+  public int CustomersCreated;
+  public bool Down;
+
+  private Result<T> Unavailable<T>() =>
+    new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "down");
+
+  public Task<Result<string>> EnsureCustomer(string userId)
+  {
+    if (this.Down)
+      return Task.FromResult(this.Unavailable<string>());
+    this.CustomersCreated++;
+    return Task.FromResult($"cus_{userId}".ToResult());
+  }
+
+  public Task<Result<string>> CreateClientSecret(string customerId) =>
+    Task.FromResult(this.Down ? this.Unavailable<string>() : $"secret_{customerId}".ToResult());
+
+  public Task<Result<ConsentView?>> GetConsent(string consentId) =>
+    Task.FromResult(
+      this.Down ? this.Unavailable<ConsentView?>() : this.Consents.GetValueOrDefault(consentId).ToResult()
+    );
+
+  public bool DisableFails;
+
+  public Task<Result<Unit>> DisableConsent(string consentId, string requestId)
+  {
+    if (this.DisableFails)
+      return Task.FromResult(this.Unavailable<Unit>());
+    this.Disabled.Add(consentId);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public ConsentView Verified(string customerId, string id, string last4 = "4242", string? threeDs = "AUTHENTICATED", string? setupRef = null)
+  {
+    var v = new ConsentView
+    {
+      ConsentId = id,
+      CustomerId = customerId,
+      Status = "VERIFIED",
+      PaymentMethodId = "mtd_" + id,
+      Brand = "visa",
+      Last4 = last4,
+      ExpMonth = 12,
+      ExpYear = 2030,
+      ThreeDsResult = threeDs,
+      NextTriggeredBy = "merchant",
+      MerchantTriggerReason = "unscheduled",
+      SetupRef = setupRef,
+      CreatedAt = new DateTime(2026, 12, 14, 3, 30, 0, DateTimeKind.Utc),
+    };
+    this.Consents[id] = v;
+    return v;
+  }
+}
+
+public sealed class CardHarness
+{
+  public readonly FakeClock Clock = new(new DateTimeOffset(2026, 12, 14, 3, 0, 0, TimeSpan.Zero));
+  public readonly FakeCardRepo Repo;
+  public readonly FakeCardGateway Gateway = new();
+  public readonly CardSettings Settings;
+  public readonly CardService Service;
+
+  public CardHarness(Func<CardSettings, CardSettings>? tweak = null)
+  {
+    this.Repo = new FakeCardRepo(this.Clock);
+    var s = new CardSettings { EmailTokenKey = "unit-test-email-token-key-123456" };
+    this.Settings = tweak?.Invoke(s) ?? s;
+    this.Signer = new CardTokenSigner(this.Settings, this.Clock);
+    this.Service = new CardService(
+      this.Repo,
+      this.Gateway,
+      this.Signer,
+      this.Settings,
+      this.Clock,
+      NullLogger<CardService>.Instance
+    );
+  }
+
+  public CardTokenSigner Signer { get; }
+
+  // a user with a customer and a pending setup whose consent is verified
+  public (SavedCard Setup, ConsentView Consent) ReadyToComplete(string user, string consent = "cst_1")
+  {
+    this.Repo.Customers[user] = $"cus_{user}";
+    var setup = this.Repo.Seed(user, SavedCardStatus.Pending);
+    var reference = "ref_" + setup.Id.ToString("N");
+    this.Repo.Put(setup with { SetupRef = reference });
+    return (this.Repo.Cards.First(x => x.Id == setup.Id), this.Gateway.Verified($"cus_{user}", consent, setupRef: reference));
+  }
+
+  // a pending setup that carries its setup ref, like the real Setup()
+  public SavedCard Pending(string user)
+  {
+    var s = this.Repo.Seed(user, SavedCardStatus.Pending);
+    this.Repo.Put(s with { SetupRef = "ref_" + s.Id.ToString("N") });
+    return this.Repo.Cards.First(x => x.Id == s.Id);
+  }
+
+  public static CardOperationException Err<T>(Result<T> r) =>
+    (CardOperationException)r.FailureOrDefault()!;
+}
+
+public static class CardRepoTestExtensions
+{
+  // tests that do not care about the daily quota
+  public static async Task<Result<SavedCard>> CreatePending(this ICardRepository r, string userId)
+  {
+    var x = await r.TryCreatePending(userId, DateTime.UtcNow.AddDays(-1), 1000, "ref_" + Guid.NewGuid().ToString("N"));
+    return x.IsFailure() ? x.FailureOrDefault()! : x.SuccessOrDefault()!.ToResult();
+  }
+}

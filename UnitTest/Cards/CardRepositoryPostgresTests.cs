@@ -1,0 +1,538 @@
+using App.Modules.Cards.Data;
+using App.Modules.Users.Data;
+using App.StartUp.Database;
+using App.StartUp.Options;
+using Domain.Card;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace UnitTest.Cards;
+
+// The SQL half of CARD-V1 section 2.3, against a REAL Postgres: the migration
+// applies, one-current-card-per-user is enforced by the partial unique index,
+// and the guarded reactivate / activate statements hold under concurrency.
+//
+// Opt-in: set ZINC_TEST_PG="Host=127.0.0.1;Port=15439;Database=wp4;Username=wp4;Password=..."
+// (a throwaway database; the tests migrate it and use unique user ids). Without
+// it every test returns immediately, so plain `dotnet test` needs no database.
+public class CardRepositoryPostgresTests
+{
+  private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
+
+  private sealed class Monitor(Dictionary<string, DatabaseOption> v)
+    : IOptionsMonitor<Dictionary<string, DatabaseOption>>
+  {
+    public Dictionary<string, DatabaseOption> CurrentValue => v;
+
+    public Dictionary<string, DatabaseOption> Get(string? name) => v;
+
+    public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
+  }
+
+  private static Dictionary<string, string> Parts() =>
+    Conn!
+      .Split(';', StringSplitOptions.RemoveEmptyEntries)
+      .Select(p => p.Split('=', 2))
+      .ToDictionary(p => p[0].Trim(), p => p[1].Trim(), StringComparer.OrdinalIgnoreCase);
+
+  private static MainDbContext NewDb()
+  {
+    var p = Parts();
+    var o = new Dictionary<string, DatabaseOption>
+    {
+      [MainDbContext.Key] = new()
+      {
+        Host = p["Host"],
+        Port = int.Parse(p["Port"]),
+        Database = p["Database"],
+        User = p["Username"],
+        Password = p["Password"],
+      },
+    };
+    return new MainDbContext(new Monitor(o), NullLoggerFactory.Instance);
+  }
+
+  private static async Task<string> NewUser()
+  {
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var id = "u_" + Guid.NewGuid().ToString("N");
+    db.Users.Add(new UserData { Id = id, Username = id });
+    await db.SaveChangesAsync();
+    return id;
+  }
+
+  private static (CardRepository repo, MainDbContext db) Repo(TimeProvider? clock = null)
+  {
+    var db = NewDb();
+    return (new CardRepository(db, clock ?? TimeProvider.System, NullLogger<CardRepository>.Instance), db);
+  }
+
+  private static VerifiedCard Verified(string consent, string last4 = "4242") =>
+    new()
+    {
+      ConsentId = consent,
+      PaymentMethodId = "mtd_" + consent,
+      Brand = "visa",
+      Last4 = last4,
+      ExpMonth = 12,
+      ExpYear = 2030,
+      ThreeDsResult = "AUTHENTICATED",
+    };
+
+  private static string Cst() => "cst_" + Guid.NewGuid().ToString("N");
+
+  [Fact]
+  public async Task MigrationsApplyAndTheCardTablesExist()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    (await db.Database.GetAppliedMigrationsAsync()).Should().Contain(m => m.EndsWith("AddCardOnFile"));
+    (await db.SavedCards.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
+    (await db.PaymentCustomers.CountAsync()).Should().BeGreaterThanOrEqualTo(0);
+  }
+
+  [Fact]
+  public async Task OnlyOneLiveSetupAndNewestWins()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, _) = Repo();
+    var a = (await r.CreatePending(u)).SuccessOrDefault()!;
+    var b = (await r.CreatePending(u)).SuccessOrDefault()!;
+    (await r.GetById(a.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Failed);
+    (await r.GetLatestPending(u)).SuccessOrDefault()!.Id.Should().Be(b.Id);
+    (await r.CountSetupsSince(u, DateTime.UtcNow.AddDays(-1))).SuccessOrDefault().Should().Be(2);
+  }
+
+  [Fact]
+  public async Task ActivatingANewCardRemovesTheOldOne()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, _) = Repo();
+    var c1 = (await r.CreatePending(u)).SuccessOrDefault()!;
+    var a1 = (await r.Activate(c1.Id, Verified(Cst()))).SuccessOrDefault()!;
+    a1.Changed.Should().BeTrue();
+    a1.Replaced.Should().BeNull();
+
+    var c2 = (await r.CreatePending(u)).SuccessOrDefault()!;
+    var a2 = (await r.Activate(c2.Id, Verified(Cst(), "0002"))).SuccessOrDefault()!;
+
+    a2.Replaced!.Id.Should().Be(c1.Id);
+    (await r.GetById(c1.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Removed);
+    (await r.GetCurrent(u)).SuccessOrDefault()!.Last4.Should().Be("0002");
+  }
+
+  [Fact]
+  public async Task TheDatabaseItselfRefusesTwoCurrentCardsForOneUser()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    await using var db = NewDb();
+    var now = DateTime.UtcNow;
+    SavedCardData Row(byte status) =>
+      new()
+      {
+        Id = Guid.NewGuid(),
+        UserId = u,
+        Status = status,
+        CreatedAt = now,
+        UpdatedAt = now,
+      };
+    db.SavedCards.AddRange(Row(1), Row(3), Row(3), Row(4));
+    await db.SaveChangesAsync(); // Active + any number of Removed/Failed is fine
+
+    db.SavedCards.Add(Row(2)); // Invalid is also "current": a second current card
+    var act = async () => await db.SaveChangesAsync();
+    await act.Should().ThrowAsync<Exception>();
+  }
+
+  [Fact]
+  public async Task ConcurrentActivationOfOneConsentActivatesOnce()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (seed, _) = Repo();
+    var card = (await seed.CreatePending(u)).SuccessOrDefault()!;
+    var consent = Cst();
+
+    var results = await Task.WhenAll(
+      Enumerable
+        .Range(0, 6)
+        .Select(async _ =>
+        {
+          var (r, db) = Repo();
+          await using var _db = db;
+          return await r.Activate(card.Id, Verified(consent));
+        })
+    );
+
+    results.Should().OnlyContain(x => x.IsSuccess());
+    results.Count(x => x.SuccessOrDefault()!.Changed).Should().Be(1, "exactly one caller activates");
+    (await seed.GetCurrent(u)).SuccessOrDefault()!.ConsentId.Should().Be(consent);
+  }
+
+  [Fact]
+  public async Task ConcurrentReactivationsOfOneInvalidCardOnlyOneWins()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (seed, _) = Repo();
+    var card = (await seed.CreatePending(u)).SuccessOrDefault()!;
+    await seed.Activate(card.Id, Verified(Cst()));
+    var invalid = (await seed.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
+
+    var results = await Task.WhenAll(
+      Enumerable
+        .Range(0, 8)
+        .Select(async _ =>
+        {
+          var (r, db) = Repo();
+          await using var _db = db;
+          return await r.Reactivate(card.Id, invalid.InvalidAt, 1);
+        })
+    );
+
+    results.Count(x => x.SuccessOrDefault() != null).Should().Be(1);
+    var now = (await seed.GetById(card.Id)).SuccessOrDefault()!;
+    now.Status.Should().Be(SavedCardStatus.Active);
+    now.Reactivations.Should().Be(1);
+    now.InvalidAt.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task ReactivateIsRefusedAtTheLimitAndForAStaleInvalidAt()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, _) = Repo();
+    var card = (await r.CreatePending(u)).SuccessOrDefault()!;
+    await r.Activate(card.Id, Verified(Cst()));
+    var first = (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow)).SuccessOrDefault()!;
+
+    // wrong timestamp = a stale link
+    (await r.Reactivate(card.Id, first.InvalidAt!.Value.AddSeconds(-1), 1)).SuccessOrDefault().Should().BeNull();
+    (await r.Reactivate(card.Id, first.InvalidAt, 1)).SuccessOrDefault().Should().NotBeNull();
+
+    // declined again: the counter now blocks a second revival (D2)
+    var second = (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow.AddSeconds(1))).SuccessOrDefault()!;
+    (await r.Reactivate(card.Id, second.InvalidAt, 1)).SuccessOrDefault().Should().BeNull();
+    (await r.Reactivate(card.Id, second.InvalidAt, 2)).SuccessOrDefault().Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task AnInvalidTimestampSurvivesTheDatabaseSoTheEmailTokenStillMatches()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, db) = Repo();
+    await using var _ = db;
+    var settings = new CardSettings { EmailTokenKey = "pg-test-email-token-key-123456" };
+    var signer = new CardTokenSigner(settings, TimeProvider.System);
+    var svc = new CardService(
+      r,
+      new FakeCardGateway(),
+      signer,
+      settings,
+      TimeProvider.System,
+      NullLogger<CardService>.Instance
+    );
+
+    var card = (await r.CreatePending(u)).SuccessOrDefault()!;
+    await r.Activate(card.Id, Verified(Cst()));
+    // a timestamp with sub-millisecond ticks, as DateTime.UtcNow has
+    var marked = (await r.MarkInvalid(card.Id, "do_not_honor", DateTime.UtcNow)).SuccessOrDefault()!;
+    var token = svc.CreateReactivationToken(marked);
+
+    var peek = await svc.PeekToken(token);
+    peek.IsSuccess().Should().BeTrue();
+    var back = await svc.Reactivate(null, token);
+    back.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
+    // single use
+    CardHarness.Err(await svc.Reactivate(null, token)).Code.Should().Be(CardCodes.TokenUsed);
+  }
+
+  [Fact]
+  public async Task RemoveCurrentAndMarkInvalidBehave()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, _) = Repo();
+    (await r.RemoveCurrent(u)).SuccessOrDefault().Should().BeNull();
+    var card = (await r.CreatePending(u)).SuccessOrDefault()!;
+    // a Pending card cannot be declined
+    (await r.MarkInvalid(card.Id, "x", DateTime.UtcNow)).SuccessOrDefault().Should().BeNull();
+    await r.Activate(card.Id, Verified(Cst()));
+    (await r.MarkInvalid(card.Id, new string('x', 400), DateTime.UtcNow)).SuccessOrDefault()!.InvalidReason!.Length.Should().Be(256);
+    (await r.RemoveCurrent(u)).SuccessOrDefault()!.Id.Should().Be(card.Id);
+    (await r.GetCurrent(u)).SuccessOrDefault().Should().BeNull();
+  }
+
+  [Fact]
+  public async Task TheCustomerIsStoredOnceAndConcurrentSavesAgree()
+  {
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var ids = await Task.WhenAll(
+      Enumerable
+        .Range(0, 5)
+        .Select(async i =>
+        {
+          var (r, db) = Repo();
+          await using var _ = db;
+          return (await r.SaveCustomer(u, $"cus_{u}_{i}")).SuccessOrDefault()!;
+        })
+    );
+    ids.Distinct().Should().HaveCount(1, "the first stored customer wins for everyone");
+    var (rr, _) = Repo();
+    (await rr.GetCustomerId(u)).SuccessOrDefault().Should().Be(ids[0]);
+    (await rr.GetUserIdByCustomer(ids[0])).SuccessOrDefault().Should().Be(u);
+    (await rr.GetUserIdByCustomer("cus_nobody")).SuccessOrDefault().Should().BeNull();
+  }
+
+  [Fact]
+  public async Task ACardConsentCanBelongToOnlyOneCardRow()
+  {
+    if (Conn == null)
+      return;
+    var u1 = await NewUser();
+    var u2 = await NewUser();
+    var (r, _) = Repo();
+    var consent = Cst();
+    var c1 = (await r.CreatePending(u1)).SuccessOrDefault()!;
+    var c2 = (await r.CreatePending(u2)).SuccessOrDefault()!;
+    (await r.Activate(c1.Id, Verified(consent))).IsSuccess().Should().BeTrue();
+
+    var second = await r.Activate(c2.Id, Verified(consent));
+
+    // the unique consent index turns the race into "the consent is taken"
+    second.IsSuccess().Should().BeTrue();
+    second.SuccessOrDefault()!.Changed.Should().BeFalse();
+    second.SuccessOrDefault()!.Card.UserId.Should().Be(u1, "the consent stays with its first card");
+  }
+
+  [Fact]
+  public async Task ThePartialUniqueIndexesThatEnforceOnePendingAndOneCurrentCardReallyExist()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+
+    var defs = await db
+      .Database.SqlQueryRaw<string>("SELECT indexdef AS \"Value\" FROM pg_indexes WHERE tablename = 'SavedCards'")
+      .ToListAsync();
+
+    defs.Should().Contain(d => d.Contains("IX_SavedCards_UserId_Pending") && d.Contains("UNIQUE") && d.Contains("\"Status\" = 0"));
+    defs.Should().Contain(d => d.Contains("IX_SavedCards_UserId_Current") && d.Contains("UNIQUE"));
+    defs.Should().Contain(d => d.Contains("IX_SavedCards_SetupRef") && d.Contains("UNIQUE"));
+  }
+
+  [Fact]
+  public async Task TwoPendingRowsForOneUserAreRefusedByTheDatabaseItself()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    await using var db = NewDb();
+    var now = DateTime.UtcNow;
+    db.SavedCards.Add(new SavedCardData { Id = Guid.NewGuid(), UserId = user, Status = 0, SetupRef = Guid.NewGuid().ToString("N"), CreatedAt = now, UpdatedAt = now });
+    await db.SaveChangesAsync();
+    db.SavedCards.Add(new SavedCardData { Id = Guid.NewGuid(), UserId = user, Status = 0, SetupRef = Guid.NewGuid().ToString("N"), CreatedAt = now, UpdatedAt = now });
+
+    var act = async () => await db.SaveChangesAsync();
+
+    await act.Should().ThrowAsync<Exception>("the raw second Pending row must hit the partial unique index");
+  }
+
+  [Fact]
+  public async Task APendingSetupIsFoundByItsSetupRefAndOnlyWhileItIsPending()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var reference = "ref_" + Guid.NewGuid().ToString("N");
+    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, reference)).SuccessOrDefault()!;
+
+    (await repo.GetPendingBySetupRef(reference)).SuccessOrDefault()!.Id.Should().Be(made.Id);
+    (await repo.GetPendingBySetupRef("nope")).SuccessOrDefault().Should().BeNull();
+
+    await repo.Activate(made.Id, Verified(Cst()));
+    (await repo.GetPendingBySetupRef(reference)).SuccessOrDefault().Should().BeNull("used up");
+  }
+
+  [Fact]
+  public async Task NothingCanBeSetUpOrActivatedForAWipedUser()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", user);
+
+    var again = await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"));
+    again.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.UserUnavailable);
+    var act = await repo.Activate(made.Id, Verified(Cst()));
+    act.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.UserUnavailable);
+    (await repo.GetById(made.Id)).SuccessOrDefault()!.Status.Should().Be(Domain.Card.SavedCardStatus.Pending, "no consent survives on the erased account");
+  }
+
+  [Fact]
+  public async Task PersistentlyFailingRevocationsBackOffAndNeverBlockNewerOnes()
+  {
+    if (Conn == null)
+      return;
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var bad = Enumerable.Range(0, 3).Select(_ => Cst()).ToArray();
+    foreach (var b in bad)
+      await repo.QueueRevocation(b);
+    foreach (var b in bad)
+      await db.Database.ExecuteSqlRawAsync("UPDATE \"ConsentDisableJobs\" SET \"CreatedAt\" = NOW() - interval '1 day' WHERE \"ConsentId\" = {0}", b);
+    var fresh = Cst();
+    await repo.QueueRevocation(fresh);
+
+    // a page as big as the failing set; the whole database may hold other old jobs, so read them all
+    var all = (await repo.ListDisableJobs(100000)).SuccessOrDefault()!;
+    foreach (var j in all.Where(j => bad.Contains(j.ConsentId)))
+      await repo.FailDisableJob(j.Id, "gateway says no");
+
+    var next = (await repo.ListDisableJobs(100000)).SuccessOrDefault()!;
+    next.Should().NotContain(j => bad.Contains(j.ConsentId), "backed off");
+    next.Should().Contain(j => j.ConsentId == fresh, "newer revocations still get their turn");
+  }
+
+  [Fact]
+  public async Task AStrayConsentIsQueuedOnceWithoutACard()
+  {
+    if (Conn == null)
+      return;
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var c = Cst();
+
+    await repo.QueueRevocation(c);
+    await repo.QueueRevocation(c);
+
+    (await repo.ListDisableJobs(100000)).SuccessOrDefault()!.Count(j => j.ConsentId == c && j.CardId == null).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ThePendingConsentIsRememberedOnlyWhileTheSetupIsPending()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var c = Cst();
+
+    await repo.RecordPendingConsent(made.Id, c);
+
+    await using var check = NewDb();
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == made.Id)).PendingConsentId.Should().Be(c);
+    await repo.Activate(made.Id, Verified(Cst()));
+    await repo.RecordPendingConsent(made.Id, Cst());
+    (await check.SavedCards.AsNoTracking().SingleAsync(x => x.Id == made.Id)).PendingConsentId.Should().Be(c, "an activated card is not touched");
+  }
+
+  [Fact]
+  public async Task ParallelSetupsRespectTheDailyLimitAndLeaveOneLivePendingRow()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var since = DateTime.UtcNow.AddDays(-1);
+
+    var made = await Task.WhenAll(
+      Enumerable
+        .Range(0, 12)
+        .Select(async _ =>
+        {
+          var (repo, db) = Repo();
+          await using var _d = db;
+          return (await repo.TryCreatePending(user, since, 5, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault();
+        })
+    );
+
+    made.Count(x => x != null).Should().Be(5, "the limit holds under concurrency");
+    var (r, d2) = Repo();
+    await using var _d2 = d2;
+    (await d2.SavedCards.CountAsync(x => x.UserId == user && x.Status == 0)).Should().Be(1, "one live Pending row");
+  }
+
+  [Fact]
+  public async Task RemovingAndReplacingACardPersistsTheRevocationInTheSameTransaction()
+  {
+    if (Conn == null)
+      return;
+    var user = await NewUser();
+    var (repo, db) = Repo();
+    await using var _d = db;
+    var first = (await repo.CreatePending(user)).SuccessOrDefault()!;
+    var c1 = Cst();
+    await repo.Activate(first.Id, Verified(c1));
+    var second = (await repo.CreatePending(user)).SuccessOrDefault()!;
+    var c2 = Cst();
+    await repo.Activate(second.Id, Verified(c2));
+
+    (await repo.ListDisableJobs(1000)).SuccessOrDefault()!.Should().Contain(j => j.ConsentId == c1, "the replaced consent is queued");
+
+    await repo.RemoveCurrent(user);
+    var jobs = (await repo.ListDisableJobs(1000)).SuccessOrDefault()!;
+    jobs.Should().Contain(j => j.ConsentId == c2);
+    // a second remove does not queue it twice
+    await repo.RemoveCurrent(user);
+    (await repo.ListDisableJobs(1000)).SuccessOrDefault()!.Count(j => j.ConsentId == c2).Should().Be(1);
+
+    var job = jobs.First(j => j.ConsentId == c2);
+    await repo.FailDisableJob(job.Id, "gateway down");
+    (await db.ConsentDisableJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Attempts.Should().Be(1);
+    (await repo.ListDisableJobs(100000)).SuccessOrDefault()!.Should().NotContain(j => j.Id == job.Id, "backed off after the failure");
+    await repo.CompleteDisableJob(job.Id);
+    (await repo.ListDisableJobs(1000)).SuccessOrDefault()!.Should().NotContain(j => j.Id == job.Id);
+  }
+}
+
+// the test classes run in parallel: the shared database is migrated exactly once
+public static class PgMigrate
+{
+  private static readonly SemaphoreSlim Gate = new(1, 1);
+  private static bool done;
+
+  public static async Task Once(DbContext db)
+  {
+    await Gate.WaitAsync();
+    try
+    {
+      if (done)
+        return;
+      await db.Database.MigrateAsync();
+      done = true;
+    }
+    finally
+    {
+      Gate.Release();
+    }
+  }
+}
