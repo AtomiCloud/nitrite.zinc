@@ -207,6 +207,11 @@ Payment:
     Enabled: false # card setup + card checkout; turn on with the card flow (CARD-V1)
     AuthTimeoutSeconds: 10 # whole create+confirm inside Booking buying/{id}
     ReactivationsPerCard: 1 # times "I have updated my card" may revive one card after a decline
+    MaxSetupsPerDay: 5 # card setups per user per rolling 24 h
+    EmailTokenValidDays: 14 # life of the "I have updated my card" email link
+    StrictConsentChecks: true # require 3DS + merchant/unscheduled on a saved-card consent (field names unconfirmed until the sandbox run)
+    ThreeDsSuccessValues: [AUTHENTICATED, SUCCESS, SUCCEEDED, PASSED, Y] # strict mode: anything else = not verified (names unconfirmed until WP11)
+    # EmailTokenKey: secret HMAC key of that link (16+ chars), required when Card.Enabled. Never commit a real one.
   # Legacy wallet paths stay ON and card OFF by default so an existing
   # environment keeps working; the CARD-V1 settings (card on, wallet off) are
   # applied explicitly per environment (see settings.local.yaml).

@@ -90,6 +90,16 @@ public record AirwallexPaymentConsentRes
   // best-effort: the exact 3DS field is confirmed in the sandbox run (WP11)
   [JsonPropertyName("three_ds_result")]
   public string? ThreeDsResult { get; init; }
+
+  // ISO-8601 with an offset, e.g. 2026-12-14T17:35:17+0000 (see CreatedAtUtc)
+  [JsonPropertyName("created_at")]
+  public string? CreatedAt { get; init; }
+
+  public DateTime? CreatedAtUtc => AirwallexTime.Parse(this.CreatedAt);
+
+  // free-form metadata we put on the consent (setup_ref)
+  [JsonPropertyName("metadata")]
+  public Dictionary<string, string>? Metadata { get; init; }
 }
 
 public record AirwallexCreateCardIntentReq
@@ -236,4 +246,18 @@ public record AirwallexCardIntentListRes
 {
   [JsonPropertyName("items")]
   public AirwallexCardIntentRes[] Items { get; init; } = [];
+}
+
+public static class AirwallexTime
+{
+  // Airwallex prints offsets as +0000 (no colon): accept both forms, never throw
+  public static DateTime? Parse(string? s)
+  {
+    if (string.IsNullOrWhiteSpace(s))
+      return null;
+    var t = global::System.Text.RegularExpressions.Regex.Replace(s.Trim(), @"([+-]\d{2})(\d{2})$", "$1:$2");
+    return DateTimeOffset.TryParse(t, global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.AssumeUniversal, out var d)
+      ? d.UtcDateTime
+      : null;
+  }
 }

@@ -58,6 +58,7 @@ Payment:
   # CARD-V1 settings, applied explicitly for local/sandbox only
   Card:
     Enabled: true
+    EmailTokenKey: local-only-card-email-token-key # dev only
   Wallet:
     TopUpEnabled: false
     WithdrawalEnabled: false

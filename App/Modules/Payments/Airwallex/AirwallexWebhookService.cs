@@ -4,6 +4,7 @@ using App.Error.Common;
 using App.Error.V1;
 using App.Utility;
 using CSharp_Result;
+using Domain.Card;
 using Domain.Exceptions;
 using Domain.Payment;
 using Domain.Withdrawal;
@@ -13,6 +14,7 @@ namespace App.Modules.Payments.Airwallex;
 public class AirwallexWebhookService(
   IPaymentService paymentService,
   IWithdrawalService withdrawalService,
+  ICardService cardService,
   AirwallexEventAdapter adapter,
   AirwallexHmacCalculator airwallexHmacCalculator,
   ILogger<AirwallexWebhookService> logger
@@ -27,6 +29,29 @@ public class AirwallexWebhookService(
       .ThenAwait(_ =>
       {
         var evt = AirwallexEventParser.Parse(rawBody);
+        if (evt == null)
+        {
+          logger.LogWarning("Ignoring signed Airwallex webhook that is not a JSON object");
+          return Task.FromResult(new Unit().ToResult());
+        }
+        return this.Route(evt);
+      });
+  }
+
+  // Entry point for the HTTP endpoint with the raw bytes: verified byte-for-byte, parsed after
+  public Task<Result<Unit>> ProcessRaw(string timestamp, byte[] rawBody, string signature)
+  {
+    return airwallexHmacCalculator
+      .Compute(timestamp, rawBody)
+      .ToAsyncResult()
+      .Then(x =>
+        SignatureMatches(x, signature)
+          ? new Unit().ToResult()
+          : new Unauthorized("Incorrect Signature", [], []).ToException()
+      )
+      .ThenAwait(_ =>
+      {
+        var evt = AirwallexEventParser.Parse(new global::System.Text.UTF8Encoding(false).GetString(rawBody));
         if (evt == null)
         {
           logger.LogWarning("Ignoring signed Airwallex webhook that is not a JSON object");
@@ -73,11 +98,14 @@ public class AirwallexWebhookService(
         return this.ProcessRefund(evt);
       case WebhookRoute.Deposit:
         return this.ProcessPayment(evt);
-      // Card handlers land with the card-on-file work packages; until then
-      // acknowledge so Airwallex never retries what we cannot yet act on.
+      // saved-card lifecycle: re-read the consent from the gateway, then the
+      // same code as POST Card/setup/{id}/complete (first to arrive wins)
+      case WebhookRoute.CardConsent:
+        return cardService.HandleConsentEvent(evt.Data?.Object?.Id ?? string.Empty);
+      // card charge / refund handlers land with the card booking work packages;
+      // until then acknowledge so Airwallex never retries what we cannot yet act on
       case WebhookRoute.CardCharge:
       case WebhookRoute.CardRefund:
-      case WebhookRoute.CardConsent:
       default:
         logger.LogInformation(
           "Airwallex event '{Name}' (id '{Id}', request '{RequestId}') routed to {Route}: acknowledged, no handler",

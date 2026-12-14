@@ -1,0 +1,112 @@
+using CSharp_Result;
+
+namespace Domain.Card;
+
+public interface ICardService
+{
+  // the user's current (Active or Invalid) card, or null
+  Task<Result<SavedCard?>> GetCurrent(string userId);
+
+  Task<Result<CardSetup>> Setup(string userId);
+
+  // consentId: what the browser element returned (required unless a webhook already activated it)
+  Task<Result<SavedCard>> Complete(string userId, Guid setupId, string? consentId);
+
+  // the current card becomes Removed and its consent is disabled
+  Task<Result<Unit>> Remove(string userId);
+
+  // "I have updated my card". Exactly one of userId (logged in) or token (email link).
+  Task<Result<SavedCard>> Reactivate(string? userId, string? token);
+
+  // the payment_consent.* webhook: same code as Complete, whichever arrives first wins
+  Task<Result<Unit>> HandleConsentEvent(string consentId);
+
+  // retries the pending consent revocations; returns how many reached the gateway
+  Task<int> DrainConsentDisables(int limit);
+
+  // what the email-link landing page may show for a token (changes nothing)
+  Task<Result<SavedCard>> PeekToken(string token);
+
+  // the signed email token for a freshly Invalid card (used by the card-declined email)
+  string CreateReactivationToken(SavedCard card);
+
+  // whether the card-declined email may offer the "I have updated my card" button
+  bool CanReactivate(SavedCard card);
+}
+
+public interface ICardRepository
+{
+  Task<Result<SavedCard?>> GetCurrent(string userId);
+
+  Task<Result<SavedCard?>> GetById(Guid id);
+
+  Task<Result<SavedCard?>> GetByConsentId(string consentId);
+
+  // the user's newest Pending setup
+  Task<Result<SavedCard?>> GetLatestPending(string userId);
+
+  Task<Result<int>> CountSetupsSince(string userId, DateTime since);
+
+  // ATOMIC per user (advisory lock): refuses (null) once `max` setups were started
+  // since `since`, else retires older Pending rows and inserts the one live Pending
+  Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef);
+
+  // the live Pending setup that was started with this ref (null = none / already used)
+  Task<Result<SavedCard?>> GetPendingBySetupRef(string setupRef);
+
+  // consent revocations that still have to reach the gateway (written in the same
+  // transaction as the local state change, so a crash or a gateway outage loses none)
+  Task<Result<IReadOnlyList<ConsentDisableJob>>> ListDisableJobs(int limit);
+
+  Task<Result<Unit>> CompleteDisableJob(Guid id);
+
+  Task<Result<Unit>> FailDisableJob(Guid id, string error);
+
+  // THE decision point for a consent arriving from the browser or the webhook. ONE transaction that
+  // first takes the per-user guard (the user row), then RE-READS the cards under that lock and decides:
+  // activate, record, reject, or queue the consent for revocation (when the user is wiped, or no live
+  // setup wants it and it is not an active card). Nothing is decided from rows read before the lock.
+  Task<Result<ConsentResolution>> ResolveConsent(ConsentClaim claim);
+
+  Task<Result<string?>> GetCustomerId(string userId);
+
+  Task<Result<string?>> GetUserIdByCustomer(string customerId);
+
+  // idempotent: returns the stored customer id if the user already has one
+  Task<Result<string>> SaveCustomer(string userId, string customerId);
+
+  // the setup row read under the per-user lock
+  Task<Result<SavedCard?>> GetSetupLocked(string userId, Guid setupId);
+
+  // current card -> Removed; the removed card, or null when there was none
+  Task<Result<SavedCard?>> RemoveCurrent(string userId);
+
+  // CARD-V1 section 2.5 (used by the decline path): Active -> Invalid
+  Task<Result<SavedCard?>> MarkInvalid(Guid cardId, string reason, DateTime at);
+
+  // Invalid -> Active only while InvalidAt still equals expectedInvalidAt (so a
+  // token is single-use) and Reactivations < max. Null when the guard fails.
+  Task<Result<SavedCard?>> Reactivate(Guid cardId, DateTime? expectedInvalidAt, int max);
+}
+
+// The payment gateway as the card service sees it.
+public interface ICardGateway
+{
+  // get-or-create the gateway customer for the user (merchant_customer_id = the user id)
+  Task<Result<string>> EnsureCustomer(string userId);
+
+  Task<Result<string>> CreateClientSecret(string customerId);
+
+  // null when the gateway has no such consent
+  Task<Result<ConsentView?>> GetConsent(string consentId);
+
+  Task<Result<Unit>> DisableConsent(string consentId, string requestId);
+}
+
+public record ConsentDisableJob
+{
+  public required Guid Id { get; init; }
+  public required string ConsentId { get; init; }
+  public Guid? CardId { get; init; }
+  public int Attempts { get; init; }
+}

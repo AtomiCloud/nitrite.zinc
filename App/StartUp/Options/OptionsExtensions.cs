@@ -155,7 +155,9 @@ public static class OptionsExtensions
       .Validate<IOptions<Dictionary<string, HttpClientOption>>, IOptions<AppOption>>(
         (p, http, app) => AirwallexEndpointPolicy.Violation(p, http.Value, app.Value.Landscape) is null,
         "Payment:Airwallex endpoint must match HttpClient:Airwallex and be sandbox/local (see AirwallexEndpointPolicy)"
-      );
+      )
+      .Validate(PaymentOption.CardTokenKeyIsSet, PaymentOption.CardTokenKeyMessage)
+      .Validate(PaymentOption.CardHasProvider, PaymentOption.CardNeedsAirwallexMessage);
 
     // Register Terminator Options
     services.RegisterOption<TerminatorOption>(TerminatorOption.Key);

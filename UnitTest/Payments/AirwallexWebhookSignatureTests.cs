@@ -31,7 +31,7 @@ public class AirwallexWebhookSignatureTests
     );
 
   private static AirwallexWebhookService Service(AirwallexHmacCalculator calc) =>
-    new(null!, null!, null!, calc, NullLogger<AirwallexWebhookService>.Instance);
+    new(null!, null!, null!, null!, calc, NullLogger<AirwallexWebhookService>.Instance);
 
   [Fact]
   public async Task Wrong_signature_is_rejected_without_revealing_the_expected_digest()

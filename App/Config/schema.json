@@ -1337,6 +1337,30 @@
               "format": "int32",
               "maximum": 100,
               "minimum": 0
+            },
+            "MaxSetupsPerDay": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            },
+            "EmailTokenKey": {
+              "type": "string"
+            },
+            "EmailTokenValidDays": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 90,
+              "minimum": 1
+            },
+            "StrictConsentChecks": {
+              "type": "boolean"
+            },
+            "ThreeDsSuccessValues": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         },
