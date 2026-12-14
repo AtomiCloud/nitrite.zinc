@@ -432,9 +432,9 @@ public class BookingController(
 
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("duplicate/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Duplicate(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Duplicate(Guid id, [FromQuery] Guid? attemptId = null)
   {
-    var x = await service.Duplicate(id).Then(x => x?.ToRes(), Errors.MapAll);
+    var x = await service.Duplicate(id, attemptId, true).Then(x => x?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
@@ -443,9 +443,9 @@ public class BookingController(
 
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("manual-intervention/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> ManualIntervention(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> ManualIntervention(Guid id, [FromQuery] Guid? attemptId = null)
   {
-    var x = await service.ManualIntervention(id).Then(x => x?.ToRes(), Errors.MapAll);
+    var x = await service.ManualIntervention(id, attemptId, true).Then(x => x?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())

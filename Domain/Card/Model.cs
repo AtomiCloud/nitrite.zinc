@@ -228,6 +228,9 @@ public static class CardCodes
 
   // a robot transition carries the buy attempt it was decided for; the booking has moved on to another one
   public const string StaleAttempt = "stale_attempt";
+
+  // a robot transition on a card booking that did not say which buy attempt it was decided for
+  public const string AttemptRequired = "attempt_required";
   public const string CardRequired = "card_required";
   public const string CardExpiresBeforeTrip = "card_expires_before_trip";
 }

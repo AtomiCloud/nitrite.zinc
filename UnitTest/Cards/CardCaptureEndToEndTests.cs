@@ -584,7 +584,7 @@ public class CardCaptureEndToEndTests
     var c = await Charge(w, id);
 
     // Act
-    (await Complete(w.Svc, id, null, required: true)).FailureOrDefault().Should().BeOfType<Domain.Exceptions.InvalidBookingOperationException>();
+    (await Complete(w.Svc, id, null, required: true)).FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
     // Assert
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
 
@@ -751,7 +751,7 @@ public class CardCaptureEndToEndTests
 
     // Assert
     stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
-    missing.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    missing.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
     (await w.Svc.Recovering(id, b, true)).IsSuccess().Should().BeTrue();
@@ -795,7 +795,7 @@ public class CardCaptureEndToEndTests
 
     // Assert
     stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
-    noAttempt.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    noAttempt.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
     (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
     (await w.Svc.Revert(id, true, b, true)).IsSuccess().Should().BeTrue();
@@ -846,5 +846,52 @@ public class CardCaptureEndToEndTests
     settled.PaymentAttemptUncertain.Should().BeFalse();
     unsure.PaymentAttemptId.Should().Be(b);
     unsure.PaymentAttemptUncertain.Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task A_stale_manual_intervention_or_duplicate_item_moves_nothing_and_never_voids_the_newer_hold()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, a, b) = await TwoAttempts(w);
+
+    // Act
+    var manual = await w.Svc.ManualIntervention(id, a, true);
+    var manualMissing = await w.Svc.ManualIntervention(id, null, true);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Recovering, id);
+    w.Db.ChangeTracker.Clear();
+    var dup = await w.Svc.Duplicate(id, a, true);
+    await w.Settle.RetryVoids(DateTime.UtcNow.AddMinutes(1));
+
+    // Assert
+    manual.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    manualMissing.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
+    dup.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Recovering, "nothing moved");
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await w.Svc.ManualIntervention(id, b, true)).IsSuccess().Should().BeTrue();
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.RequireManualIntervention);
+  }
+
+  [Fact]
+  public async Task A_stale_recycle_is_a_stale_attempt_even_when_the_recycle_budget_is_spent()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, a, b) = await TwoAttempts(w);
+    (await w.Svc.Recovering(id, b, true)).IsSuccess().Should().BeTrue();
+    var spent = OpenPolicy with { MaxRetries = 0 };
+
+    // Act
+    var stale = await w.Svc.RecoverRevert(id, spent, a, true);
+    var current = await w.Svc.RecoverRevert(id, spent, b, true);
+
+    // Assert
+    stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
+    current.FailureOrDefault().Should().BeOfType<Domain.Exceptions.RecoveryRetriesExhaustedException>("the current attempt still meets the budget rule");
   }
 }
