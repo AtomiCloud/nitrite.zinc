@@ -37,28 +37,38 @@ public class WithdrawalServiceGuardTests
     var wallet = new FakeWalletRepository();
     var txn = new FakeTransactionRepository();
     var gateway = new FakePayoutGateway(mode);
+    var refunds = new UnusedRefundRepository();
+    var refundGateway = new UnusedRefundGateway();
+    var transactionManager = new PassThroughTransactionManager();
+    var generator = new TransactionGenerator();
+    // both rails wide open: this suite exercises the PayNow rail's guards
+    // and money movement, not the method policy
+    // (WithdrawalSettingsPolicyTests)
+    var settings = new FakeWithdrawalSettingsRepository(
+      new WithdrawalSettingsRecord
+      {
+        CardRefundEnabled = true,
+        PayNowMode = PayNowMode.Enabled,
+        SweepEnabled = false,
+      }
+    );
+    var pool = new RefundablePoolReader(refunds, refundGateway);
     var service = new WithdrawalService(
       repo,
       wallet,
       txn,
-      new TransactionGenerator(),
+      generator,
       new FakeWithdrawalStorage(),
-      new PassThroughTransactionManager(),
+      transactionManager,
       new FourPercentFeeCalculator(),
       gateway,
-      new UnusedRefundRepository(),
-      new UnusedRefundGateway(),
-      // both rails wide open: this suite exercises the PayNow rail's guards
-      // and money movement, not the method policy
-      // (WithdrawalSettingsPolicyTests)
-      new FakeWithdrawalSettingsRepository(
-        new WithdrawalSettingsRecord
-        {
-          CardRefundEnabled = true,
-          PayNowMode = PayNowMode.Enabled,
-          SweepEnabled = false,
-        }
-      )
+      refunds,
+      refundGateway,
+      settings,
+      pool,
+      new WithdrawalMethodPolicy(settings, pool),
+      new CardRefundApprover(repo, refunds, refundGateway, pool, transactionManager),
+      new WithdrawalReserve(wallet, txn, generator)
     );
     return (service, repo, wallet, txn, gateway);
   }

@@ -53,7 +53,7 @@ public class ScheduleController(
     var result = await scheduleDateReqValidator
       .ValidateAsyncResult(req, "Invalid ScheduleGetReq")
       .ThenAwait(x => service.Get(x.Date.ToDate()))
-      .Then(x => x.Principal.ToRes(), Errors.MapAll);
+      .Then(x => x.ToRes(), Errors.MapAll);
     return this.ReturnResult(result);
   }
 

@@ -42,27 +42,35 @@ public class WithdrawalCardRefundTests
     var refunds = new FakeRefundRepository();
     var gateway = new FakeRefundGateway();
     var payNowGateway = new FakePayoutGateway();
+    var transactionManager = new PassThroughTransactionManager();
+    var generator = new TransactionGenerator();
+    // both rails wide open: this suite exercises the card rail's money
+    // mechanics, not the method policy (WithdrawalSettingsPolicyTests)
+    var settings = new FakeWithdrawalSettingsRepository(
+      new WithdrawalSettingsRecord
+      {
+        CardRefundEnabled = true,
+        PayNowMode = PayNowMode.Enabled,
+        SweepEnabled = false,
+      }
+    );
+    var pool = new RefundablePoolReader(refunds, gateway);
     var service = new WithdrawalService(
       repo,
       wallet,
       txn,
-      new TransactionGenerator(),
+      generator,
       new FakeWithdrawalStorage(),
-      new PassThroughTransactionManager(),
+      transactionManager,
       new FourPercentFeeCalculator(),
       payNowGateway,
       refunds,
       gateway,
-      // both rails wide open: this suite exercises the card rail's money
-      // mechanics, not the method policy (WithdrawalSettingsPolicyTests)
-      new FakeWithdrawalSettingsRepository(
-        new WithdrawalSettingsRecord
-        {
-          CardRefundEnabled = true,
-          PayNowMode = PayNowMode.Enabled,
-          SweepEnabled = false,
-        }
-      )
+      settings,
+      pool,
+      new WithdrawalMethodPolicy(settings, pool),
+      new CardRefundApprover(repo, refunds, gateway, pool, transactionManager),
+      new WithdrawalReserve(wallet, txn, generator)
     );
     return new Harness
     {
@@ -1372,7 +1380,7 @@ public class WithdrawalCardRefundTests
     h.Refunds.Fragments.Should().OnlyContain(f => f.GatewayStatus == null);
   }
 
-  private sealed class PassThroughTransactionManager : ITransactionManager
+  internal sealed class PassThroughTransactionManager : ITransactionManager
   {
     public Task<Result<T>> Start<T>(Func<Task<Result<T>>> func) => func();
   }
@@ -1397,7 +1405,7 @@ public class WithdrawalCardRefundTests
       Task.FromResult((Result<string>)"url");
   }
 
-  private sealed class FakeRefundGateway : IRefundGateway
+  internal sealed class FakeRefundGateway : IRefundGateway
   {
     public List<RefundRequest> Requests { get; } = [];
 
@@ -1483,7 +1491,7 @@ public class WithdrawalCardRefundTests
       throw new NotImplementedException();
   }
 
-  private sealed class FakeRefundRepository : IWithdrawalRefundRepository
+  internal sealed class FakeRefundRepository : IWithdrawalRefundRepository
   {
     public List<FundingPayment> FundingPayments { get; set; } = [];
     public List<FundingPayment> OutOfWindowPayments { get; set; } = [];
@@ -1692,7 +1700,7 @@ public class WithdrawalCardRefundTests
     ) => throw new NotImplementedException();
   }
 
-  private sealed class FakeWithdrawalRepository(Withdrawal? withdrawal) : IWithdrawalRepository
+  internal sealed class FakeWithdrawalRepository(Withdrawal? withdrawal) : IWithdrawalRepository
   {
     private WithdrawStatus? current;
     private WithdrawalPayout? currentPayout = withdrawal?.Principal.Payout;
@@ -1800,7 +1808,7 @@ public class WithdrawalCardRefundTests
     }
   }
 
-  private sealed class FakeWalletRepository(Withdrawal? withdrawal) : IWalletRepository
+  internal sealed class FakeWalletRepository(Withdrawal? withdrawal) : IWalletRepository
   {
     public int WithdrawCalls { get; private set; }
     public int CancelWithdrawCalls { get; private set; }
@@ -1872,7 +1880,7 @@ public class WithdrawalCardRefundTests
       throw new NotImplementedException();
   }
 
-  private sealed class FakeTransactionRepository : ITransactionRepository
+  internal sealed class FakeTransactionRepository : ITransactionRepository
   {
     public List<TransactionRecord> Records { get; } = [];
 

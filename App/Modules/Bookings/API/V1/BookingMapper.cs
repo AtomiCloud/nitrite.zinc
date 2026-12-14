@@ -40,7 +40,7 @@ public static class BookingMapper
       p.Record.Time.ToStandardTimeFormat(),
       p.Record.Direction.ToRes(),
       p.Record.Passenger.ToRes(),
-      p.CreatedAt,
+      p.CreatedAt.ToUtc(),
       p.Status.CompletedAt,
       p.Complete.Ticket,
       p.Complete.TicketNumber,
@@ -48,7 +48,7 @@ public static class BookingMapper
       p.Status.Status.ToRes(),
       p.Priority,
       p.RecoveryRetries,
-      p.Status.FirstRecoveringAt
+      p.Status.FirstRecoveringAt.ToUtc()
     );
   }
 

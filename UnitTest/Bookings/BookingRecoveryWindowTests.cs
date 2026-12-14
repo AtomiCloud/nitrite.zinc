@@ -39,7 +39,7 @@ public class BookingRecoveryWindowTests
 
   private static Booking BookingWith(
     BookStatus status,
-    DateTime? firstRecoveringAt,
+    DateTimeOffset? firstRecoveringAt,
     int retries = 0,
     DateOnly? date = null,
     TimeOnly? time = null,

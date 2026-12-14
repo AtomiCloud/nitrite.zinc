@@ -57,7 +57,7 @@ public class ScheduleRepository(MainDbContext db, ILogger<ScheduleRepository> lo
     }
   }
 
-  public async Task<Result<SchedulePrincipal>> Update(DateOnly date, ScheduleRecord record)
+  public async Task<Result<Schedule>> Update(DateOnly date, ScheduleRecord record)
   {
     try
     {
@@ -79,13 +79,13 @@ public class ScheduleRepository(MainDbContext db, ILogger<ScheduleRepository> lo
         data.UpdateData(record);
         var added = db.Schedules.Add(data);
         await db.SaveChangesAsync();
-        return added.Entity.ToPrincipal();
+        return added.Entity.ToDomain();
       }
 
       var v3 = v1.UpdateData(record);
       var updated = db.Schedules.Update(v3);
       await db.SaveChangesAsync();
-      return updated.Entity.ToPrincipal();
+      return updated.Entity.ToDomain();
     }
     catch (UniqueConstraintException e)
     {

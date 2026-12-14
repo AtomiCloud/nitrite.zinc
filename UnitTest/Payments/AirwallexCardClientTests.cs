@@ -350,14 +350,7 @@ public class AirwallexCardClientTests
   // ---- failure classification ----
 
   [Theory]
-  [InlineData(HttpStatusCode.BadRequest, false)]
-  [InlineData(HttpStatusCode.Unauthorized, false)]
-  [InlineData(HttpStatusCode.UnprocessableEntity, false)]
-  [InlineData(HttpStatusCode.RequestTimeout, true)]
-  [InlineData(HttpStatusCode.TooManyRequests, true)]
-  [InlineData(HttpStatusCode.InternalServerError, true)]
-  [InlineData(HttpStatusCode.BadGateway, true)]
-  [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+  [ClassData(typeof(HttpFailureClassifications))]
   public async Task Http_failures_are_classified_ambiguous_only_when_the_gateway_may_have_acted(
     HttpStatusCode status,
     bool ambiguous
@@ -621,8 +614,7 @@ public class AirwallexCardClientTests
   }
 
   [Theory]
-  [InlineData(true)]
-  [InlineData(false)]
+  [ClassData(typeof(AuthFailureModes))]
   public async Task An_auth_failure_is_a_normalised_not_sent_failure_not_a_throw(bool throws)
   {
     var h = new StubHandler(_ => Json("{}"));
@@ -770,5 +762,33 @@ public class AirwallexCardClientTests
   private sealed class FixedFactory(HttpClient c) : IHttpClientFactory
   {
     public HttpClient CreateClient(string name) => c;
+  }
+
+  // Named cases for the Http_failures_are_classified... theory: the status the
+  // gateway answered with, and whether the outcome is ambiguous (the gateway
+  // may have acted) rather than a definite rejection.
+  public sealed class HttpFailureClassifications : TheoryData<HttpStatusCode, bool>
+  {
+    public HttpFailureClassifications()
+    {
+      this.Add(HttpStatusCode.BadRequest, false);
+      this.Add(HttpStatusCode.Unauthorized, false);
+      this.Add(HttpStatusCode.UnprocessableEntity, false);
+      this.Add(HttpStatusCode.RequestTimeout, true);
+      this.Add(HttpStatusCode.TooManyRequests, true);
+      this.Add(HttpStatusCode.InternalServerError, true);
+      this.Add(HttpStatusCode.BadGateway, true);
+      this.Add(HttpStatusCode.ServiceUnavailable, true);
+    }
+  }
+
+  // The two ways the authenticator can fail: by throwing, or by returning a failure.
+  public sealed class AuthFailureModes : TheoryData<bool>
+  {
+    public AuthFailureModes()
+    {
+      this.Add(true);
+      this.Add(false);
+    }
   }
 }

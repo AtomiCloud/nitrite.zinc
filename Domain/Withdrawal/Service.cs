@@ -17,7 +17,11 @@ public class WithdrawalService(
   IPayoutGateway payoutGateway,
   IWithdrawalRefundRepository refundRepo,
   IRefundGateway refundGateway,
-  IWithdrawalSettingsRepository settingsRepo
+  IWithdrawalSettingsRepository settingsRepo,
+  IRefundablePoolReader refundablePool,
+  IWithdrawalMethodPolicy methodPolicy,
+  ICardRefundApprover cardRefundApprover,
+  IWithdrawalReserve reserve
 ) : IWithdrawalService
 {
   private const int DefaultRefundWindowDays = IWithdrawalService.DefaultRefundWindowDays;
@@ -40,7 +44,7 @@ public class WithdrawalService(
     return walletRepo
       .GetByUserId(userId)
       .NullToError(userId)
-      .ThenAwait(w => this.ComputePool(w.Principal.Id, refundWindowDays))
+      .ThenAwait(w => refundablePool.Compute(w.Principal.Id, refundWindowDays))
       .Then(pool => pool.Sum(x => x.Refundable), Errors.MapNone);
   }
 
@@ -58,7 +62,7 @@ public class WithdrawalService(
           // method policy: the admin-configured withdrawal settings decide
           // which rails accept NEW withdrawals right now (existing
           // withdrawals are unaffected — approve/webhooks run regardless)
-          .ThenAwait(w => this.GuardMethodPolicy(w, record, refundWindowDays))
+          .ThenAwait(w => methodPolicy.Guard(w, record, refundWindowDays))
           // a card-refund withdrawal is only accepted when the refundable
           // pool covers the net amount — checked BEFORE the reserve moves so
           // a hopeless request never locks the user's funds. The pool is
@@ -71,7 +75,7 @@ public class WithdrawalService(
             if (feeR.IsFailure())
               return (Result<WalletAggregate>)feeR.FailureOrDefault();
             var net = record.Amount - feeR.SuccessOrDefault();
-            var poolR = await this.ComputePool(w.Principal.Id, refundWindowDays);
+            var poolR = await refundablePool.Compute(w.Principal.Id, refundWindowDays);
             if (poolR.IsFailure())
               return (Result<WalletAggregate>)poolR.FailureOrDefault();
             var pool = poolR.SuccessOrDefault().Sum(x => x.Refundable);
@@ -95,120 +99,6 @@ public class WithdrawalService(
           )
           .ThenAwait(w => repo.Create(w.Principal.Id, record))
     );
-  }
-
-  // Method policy for NEW withdrawals, from the admin-configured settings
-  // (defaults when never configured): CardRefund requires the rail to be
-  // enabled; PayNow is accepted when Enabled, or under FallbackOnly only
-  // when the refundable pool cannot cover the requested amount (the pool is
-  // computed once, only when FallbackOnly makes it relevant). Rejections are
-  // distinguishable invalid-operation errors so the UI can explain why.
-  private async Task<Result<WalletAggregate>> GuardMethodPolicy(
-    WalletAggregate w,
-    WithdrawalRecord record,
-    int refundWindowDays
-  )
-  {
-    var settingsR = await settingsRepo.GetCurrent();
-    if (settingsR.IsFailure())
-      return settingsR.FailureOrDefault();
-    var settings = settingsR.SuccessOrDefault()?.Record ?? WithdrawalSettingsRecord.Default;
-
-    if (record.Method == WithdrawalMethod.CardRefund)
-    {
-      if (!settings.CardRefundEnabled)
-        return new InvalidWithdrawalOperationException(
-          "Card-refund withdrawals are currently disabled — use PayNow instead",
-          WithdrawStatus.Pending,
-          WithdrawalOperations.Create
-        );
-      return w;
-    }
-
-    switch (settings.PayNowMode)
-    {
-      case PayNowMode.Enabled:
-        return w;
-      case PayNowMode.Disabled:
-        return new InvalidWithdrawalOperationException(
-          "PayNow withdrawals are currently disabled — use a card refund instead",
-          WithdrawStatus.Pending,
-          WithdrawalOperations.Create
-        );
-      default:
-        // FallbackOnly: PayNow only carries what the card rail cannot cover
-        var poolR = await this.ComputePool(w.Principal.Id, refundWindowDays);
-        if (poolR.IsFailure())
-          return poolR.FailureOrDefault();
-        var pool = poolR.SuccessOrDefault().Sum(x => x.Refundable);
-        if (pool < record.Amount)
-          return w;
-        return new InvalidWithdrawalOperationException(
-          $"A card refund can cover this amount (refundable pool SGD {pool:0.00}) — PayNow is available only as a fallback when card refunds cannot cover the withdrawal",
-          WithdrawStatus.Pending,
-          WithdrawalOperations.Create
-        );
-    }
-  }
-
-  // The wallet's refundable pool: captured Airwallex card payments inside the
-  // window, oldest first, each minus what has already gone back to that card
-  // — the gateway's own refund record (which includes refunds an admin issued
-  // by hand on the dashboard) plus any active zinc fragment the gateway does
-  // not list yet; see RefundPool for the no-double-count rule. Only Failed
-  // fragments and failed gateway refunds release their claim on the intent.
-  // The gateway is asked for EVERY intent: if it cannot answer, the pool
-  // fails rather than falling back to zinc's partial view — planning against
-  // a number that ignores hand-issued refunds is how a withdrawal ends up
-  // carving a refund the gateway can never create.
-  private Task<Result<List<RefundablePayment>>> ComputePool(Guid walletId, int refundWindowDays)
-  {
-    var since = DateTime.UtcNow.AddDays(-refundWindowDays);
-    return refundRepo
-      .ListFundingPayments(walletId, since)
-      .ThenAwait(async Task<Result<List<RefundablePayment>>> (payments) =>
-      {
-        var fragmentsR = await refundRepo.ListActiveRefundsByPayment(
-          payments.Select(p => p.PaymentId)
-        );
-        if (fragmentsR.IsFailure())
-          return (Result<List<RefundablePayment>>)fragmentsR.FailureOrDefault();
-        var gatewayR = await this.GatewayRefundsByIntent(payments.Select(p => p.PaymentIntentId));
-        if (gatewayR.IsFailure())
-          return (Result<List<RefundablePayment>>)gatewayR.FailureOrDefault();
-        return RefundPool.Compute(payments, fragmentsR.SuccessOrDefault(), gatewayR.SuccessOrDefault());
-      });
-  }
-
-  // How many per-intent refund listings run at once: a wallet can hold a few
-  // dozen funding payments inside the window, so a small fan-out keeps the
-  // pool quick without bursting the gateway
-  private const int GatewayRefundLookupConcurrency = 4;
-
-  private async Task<Result<Dictionary<string, List<GatewayRefund>>>> GatewayRefundsByIntent(
-    IEnumerable<string> paymentIntentIds
-  )
-  {
-    var intents = paymentIntentIds.Distinct(StringComparer.Ordinal);
-    var byIntent = new Dictionary<string, List<GatewayRefund>>(StringComparer.Ordinal);
-    foreach (var batch in intents.Chunk(GatewayRefundLookupConcurrency))
-    {
-      var results = await Task.WhenAll(
-        batch.Select(async intent =>
-          (Intent: intent, Refunds: await refundGateway.ListRefundsByPaymentIntent(intent))
-        )
-      );
-      foreach (var (intent, refunds) in results)
-      {
-        if (refunds.IsFailure())
-          return new RefundGatewayUnavailableException(
-            $"Could not read the existing refunds of payment intent '{intent}' from Airwallex, so the refundable pool cannot be trusted — try again later",
-            refunds.FailureOrDefault()
-          );
-        byIntent[intent] = refunds.SuccessOrDefault();
-      }
-    }
-    return byIntent;
   }
 
   public Task<Result<WithdrawalPrincipal>> Cancel(Guid id, string userId, string note)
@@ -383,7 +273,7 @@ public class WithdrawalService(
                   w.Principal.Status.Status,
                   WithdrawalOperations.Complete
                 );
-            return await (CollectReserve(w, fee)
+            return await (reserve.Collect(w, fee)
               .ThenAwait(_ => withdrawalStorage.Save(receipt))
               .ThenAwait(link =>
                 repo.Update(
@@ -492,7 +382,7 @@ public class WithdrawalService(
     // transfer, CardRefund fans out into refund fragments against the
     // payments that funded the wallet
     if (withdrawal.Principal.Record.Method == WithdrawalMethod.CardRefund)
-      return await this.ApproveCardRefund(id, withdrawal, claimed, refundWindowDays);
+      return await cardRefundApprover.Approve(id, withdrawal, claimed, refundWindowDays);
 
     // PayNow: create the payout at the gateway, outside any DB transaction.
     // The request id is deterministic per attempt, so a re-send of the same
@@ -571,193 +461,6 @@ public class WithdrawalService(
                 payout with
                 {
                   ConfirmationNumber = created.SuccessOrDefault().Id,
-                }
-              )
-              .NullToError(id.ToString());
-          })
-    );
-  }
-
-  // Card-refund phase 2: plan the net amount into refund fragments against
-  // the wallet's funding payments (oldest first), persist the evidence rows,
-  // then create one gateway refund per fragment. Request ids are
-  // deterministic ("{id}-{attempt}-{index}"), so a partial failure leaves the
-  // withdrawal Processing and a re-drive re-sends the SAME ids — the
-  // gateway's idempotency collapses them into the original refunds.
-  // (No redrive flag needed here, unlike the PayNow rail: the fragment rows
-  // themselves distinguish a first send from a re-drive.)
-  private async Task<Result<WithdrawalPrincipal>> ApproveCardRefund(
-    Guid id,
-    Withdrawal withdrawal,
-    WithdrawalPayout claimed,
-    int refundWindowDays
-  )
-  {
-    var prefix = $"{id}-{claimed.Attempt}-";
-
-    // A re-drive may already own fragment rows for this attempt — reuse them
-    // verbatim. Re-planning would double-subtract them from the pool, and the
-    // rows are the source of truth for the request ids already (possibly)
-    // sent to the gateway: rows are committed BEFORE any gateway call, so
-    // no rows means no refunds exist for this attempt.
-    var existingR = await refundRepo.ListByWithdrawal(id);
-    if (existingR.IsFailure())
-      return existingR.FailureOrDefault();
-    var fragments = existingR
-      .SuccessOrDefault()
-      .Where(f => f.RequestId.StartsWith(prefix, StringComparison.Ordinal))
-      .OrderBy(f => f.RequestId, StringComparer.Ordinal)
-      .ToList();
-
-    if (fragments.Count == 0)
-    {
-      // plan fresh: the pool may have shrunk since creation (other card
-      // withdrawals settled against the same payments), so re-check before
-      // any money-adjacent action
-      var net = withdrawal.Principal.Record.Amount - claimed.Fee;
-      var poolR = await this.ComputePool(withdrawal.Wallet.Id, refundWindowDays);
-      var planR = poolR.Then(pool => RefundPlanner.Plan(net, pool));
-      if (planR.IsFailure())
-      {
-        // Insufficient pool, or a pool that could not be computed (e.g. the
-        // gateway could not list the intents' existing refunds): no refund
-        // was created (rows precede gateway calls), so releasing the claim
-        // back to Pending is safe — mirrors the PayoutRejectedException
-        // bounce. Left in Processing it would sit with no fragments for the
-        // reconcile sweep to look at and park silently. The distinguishable
-        // error tells the admin why; a sweep sees a failure and moves on
-        // instead of hot-looping.
-        var release = await transactionManager.Start(
-          () =>
-            repo.Update(
-                null,
-                id,
-                null,
-                new WithdrawalStatus { Status = WithdrawStatus.Pending },
-                null,
-                null
-              )
-              .NullToError(id.ToString())
-        );
-        if (release.IsFailure())
-          return release.FailureOrDefault();
-        return planR.FailureOrDefault();
-      }
-
-      var now = DateTime.UtcNow;
-      var planned = planR
-        .SuccessOrDefault()
-        .Select(
-          (x, idx) =>
-            new WithdrawalRefundFragment
-            {
-              Id = Guid.NewGuid(),
-              WithdrawalId = id,
-              PaymentId = x.Payment.PaymentId,
-              PaymentIntentId = x.Payment.PaymentIntentId,
-              AirwallexRefundId = null,
-              RequestId = $"{prefix}{idx}",
-              Amount = x.Amount,
-              Status = RefundFragmentStatus.Created,
-              CreatedAt = now,
-              SettledAt = null,
-            }
-        )
-        .ToList();
-      var createdR = await transactionManager.Start(() => refundRepo.CreateMany(planned));
-      if (createdR.IsFailure())
-        return createdR.FailureOrDefault();
-      fragments = createdR.SuccessOrDefault();
-    }
-
-    // create the refunds at the gateway, outside any DB transaction; refunds
-    // already created (re-drive) are skipped by their stored refund id
-    foreach (var fragment in fragments)
-    {
-      if (fragment.AirwallexRefundId != null || fragment.Status == RefundFragmentStatus.Failed)
-        continue;
-      var created = await refundGateway.CreateRefund(
-        new RefundRequest
-        {
-          RequestId = fragment.RequestId,
-          PaymentIntentId = fragment.PaymentIntentId,
-          Amount = fragment.Amount,
-        }
-      );
-      if (created.IsFailure())
-      {
-        // ANY failure mid-fragmenting is treated as ambiguous: fragments
-        // already created at the gateway stand, so the withdrawal must stay
-        // Processing and be re-driven with the same request ids (or resolved
-        // by webhooks/reconciliation) — never bounced to Pending, which
-        // would mint a fresh attempt and double-refund.
-        // The gateway's answer is kept on the fragment: reconciliation skips
-        // fragments without a refund id, so without it the withdrawal would
-        // sit silently in Processing until the reconcile cap parks it, with
-        // the reason only in the API logs. Only a controlled diagnostic is
-        // stored (the user can read their own withdrawal), never a raw
-        // gateway body or arbitrary exception text. Best-effort — failing to
-        // record the reason must not mask the gateway failure itself.
-        var failure = created.FailureOrDefault();
-        var diagnostic =
-          failure is RefundCreateFailedException rcfe
-            ? rcfe.Diagnostic
-            : "Airwallex refund creation failed (see API logs)";
-        await refundRepo.RecordCreateError(fragment.Id, diagnostic);
-        return failure;
-      }
-      // no ARN at create time: the network issues one only on settlement
-      var stored = await refundRepo.Update(
-        fragment.Id,
-        null,
-        created.SuccessOrDefault().Id,
-        null,
-        null
-      );
-      if (stored.IsFailure())
-        return stored.FailureOrDefault();
-    }
-
-    // Phase 3 (conditional, like the PayNow rail): the confirmation number of
-    // a card withdrawal is the FIRST fragment's gateway refund id — the
-    // remaining ids live on the fragment evidence rows. Written only once all
-    // fragments hold a refund id, so Approve's re-drive (which keys on a null
-    // confirmation) stays available until fragmenting genuinely finished.
-    var confirmationsR = await refundRepo.ListByWithdrawal(id);
-    if (confirmationsR.IsFailure())
-      return confirmationsR.FailureOrDefault();
-    var confirmed = confirmationsR
-      .SuccessOrDefault()
-      .Where(f => f.RequestId.StartsWith(prefix, StringComparison.Ordinal))
-      .OrderBy(f => f.RequestId, StringComparer.Ordinal)
-      .ToList();
-    if (confirmed.Count == 0 || confirmed.Any(f => f.AirwallexRefundId == null))
-      return await repo.Get(id, null).NullToError(id.ToString()).Then(w => w.Principal, Errors.MapNone);
-    var confirmation = confirmed[0].AirwallexRefundId!;
-
-    return await transactionManager.Start(
-      () =>
-        repo.Get(id, null)
-          .NullToError(id.ToString())
-          .ThenAwait(w =>
-          {
-            var payout = w.Principal.Payout;
-            if (
-              w.Principal.Status.Status != WithdrawStatus.Processing
-              || payout == null
-              || payout.Attempt != claimed.Attempt
-              || payout.ConfirmationNumber != null
-            )
-              return Task.FromResult((Result<WithdrawalPrincipal>)w.Principal);
-            return repo.Update(
-                null,
-                id,
-                null,
-                null,
-                null,
-                payout with
-                {
-                  ConfirmationNumber = confirmation,
                 }
               )
               .NullToError(id.ToString());
@@ -871,7 +574,7 @@ public class WithdrawalService(
               return (Result<WithdrawalPrincipal>)w.Principal;
 
             var confirmation = payout.ConfirmationNumber ?? siblings[0].AirwallexRefundId!;
-            return await CollectReserve(w, payout.Fee)
+            return await reserve.Collect(w, payout.Fee)
               .ThenAwait(_ =>
                 repo.Update(
                     null,
@@ -1060,7 +763,7 @@ public class WithdrawalService(
                 $"settled event for attempt {attempt} of withdrawal '{id}', current attempt is {payout.Attempt}"
               );
 
-            return CollectReserve(w, payout.Fee)
+            return reserve.Collect(w, payout.Fee)
               .ThenAwait(_ =>
                 repo.Update(
                     null,
@@ -1464,7 +1167,7 @@ public class WithdrawalService(
       .Select(f => f.PaymentIntentId)
       .Distinct(StringComparer.Ordinal)
       .ToList();
-    var gatewayR = await this.GatewayRefundsByIntent(intents);
+    var gatewayR = await refundablePool.GatewayRefundsByIntent(intents);
     if (gatewayR.IsFailure())
       return gatewayR.FailureOrDefault();
     var gateway = gatewayR.SuccessOrDefault().Values.SelectMany(x => x).ToList();
@@ -1553,7 +1256,7 @@ public class WithdrawalService(
       return open;
 
     var intents = open.Select(f => f.PaymentIntentId).Distinct(StringComparer.Ordinal).ToList();
-    var gatewayR = await this.GatewayRefundsByIntent(intents);
+    var gatewayR = await refundablePool.GatewayRefundsByIntent(intents);
     if (gatewayR.IsFailure())
       return gatewayR.FailureOrDefault();
     var gateway = gatewayR.SuccessOrDefault().Values.SelectMany(x => x).ToList();
@@ -1725,32 +1428,6 @@ public class WithdrawalService(
   )
   {
     return settingsRepo.Create(record);
-  }
-
-  // Collects the full reserved amount: net to SnatcherSeal (paid out to the
-  // user) and fee to the withdrawal-fee account, as two ledger transactions.
-  // A disabled fee (0) books only the payout: a "SGD 0.00 fee charged" row
-  // would contradict the fee being hidden everywhere else.
-  private Task<Result<Withdrawal>> CollectReserve(Withdrawal w, decimal fee)
-  {
-    return walletRepo
-      .Withdraw(w.Wallet.Id, w.Principal.Record.Amount)
-      .NullToError(w.Wallet.Id.ToString())
-      .ThenAwait(_ =>
-        transactionRepository.Create(
-          w.Wallet.Id,
-          generator.CompleteWithdrawalRequest(w.Principal.Record, fee)
-        )
-      )
-      .ThenAwait(t =>
-        fee > 0
-          ? transactionRepository.Create(
-            w.Wallet.Id,
-            generator.WithdrawalFeeCharge(w.Principal.Record, fee)
-          )
-          : Task.FromResult((Result<TransactionPrincipal>)t)
-      )
-      .Then(_ => w, Errors.MapNone);
   }
 
   // Withdrawal state machine guard: the operation may only fire from the

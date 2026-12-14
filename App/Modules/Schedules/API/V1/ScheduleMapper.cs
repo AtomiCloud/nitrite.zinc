@@ -8,6 +8,9 @@ public static class ScheduleMapper
   // RES
   public static LatestScheduleRes ToRes(this DateOnly date) => new(date.ToStandardDateFormat());
 
+  // The aggregate maps to the same public response as its principal, so the API shape is unchanged.
+  public static SchedulePrincipalRes ToRes(this Schedule schedule) => schedule.Principal.ToRes();
+
   public static SchedulePrincipalRes ToRes(this SchedulePrincipal principal) =>
     new(
       principal.Date.ToStandardDateFormat(),

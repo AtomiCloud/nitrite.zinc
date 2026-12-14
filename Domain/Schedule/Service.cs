@@ -37,7 +37,7 @@ public class ScheduleService(IScheduleRepository repo) : IScheduleService
       );
   }
 
-  public Task<Result<SchedulePrincipal>> Update(DateOnly date, ScheduleRecord record)
+  public Task<Result<Schedule>> Update(DateOnly date, ScheduleRecord record)
   {
     return repo.Update(date, record);
   }

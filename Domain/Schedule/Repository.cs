@@ -10,7 +10,7 @@ public interface IScheduleRepository
 
   Task<Result<Schedule?>> Get(DateOnly date);
 
-  Task<Result<SchedulePrincipal>> Update(DateOnly date, ScheduleRecord record);
+  Task<Result<Schedule>> Update(DateOnly date, ScheduleRecord record);
 
   Task<Result<Unit>> BulkUpdate(IEnumerable<SchedulePrincipal> record);
 

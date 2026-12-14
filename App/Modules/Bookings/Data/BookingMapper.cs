@@ -1,3 +1,4 @@
+using App.Utility;
 using App.Modules.Timings.Data;
 using App.Modules.Transactions.Data;
 using App.Modules.Users.Data;
@@ -34,7 +35,7 @@ public static class BookingMapper
       Status = (BookStatus)data.Status,
       CompletedAt = data.CompletedAt,
       LastBuyingAt = data.LastBuyingAt,
-      FirstRecoveringAt = data.FirstRecoveringAt,
+      FirstRecoveringAt = data.FirstRecoveringAt.ToInstant(),
     };
 
   public static BookingComplete ToComplete(this BookingData data) =>
@@ -54,7 +55,7 @@ public static class BookingMapper
     {
       Id = data.Id,
       UserId = data.UserId,
-      CreatedAt = data.CreatedAt,
+      CreatedAt = data.CreatedAt.ToInstant(),
       Record = data.ToRecord(),
       Status = data.ToStatus(),
       Complete = data.ToComplete(),
