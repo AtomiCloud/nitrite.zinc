@@ -74,7 +74,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to open a card charge for booking {BookingId}", bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -91,7 +91,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read card charge {ChargeId}", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -108,7 +108,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the live charge of booking {BookingId}", bookingId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -143,7 +143,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to move card charge {ChargeId} {From}->{To}", id, from, to);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -222,7 +222,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to authorise charge {ChargeId} and start buying {BookingId}", chargeId, bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -264,7 +264,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list unresolved card charges");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -288,7 +288,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to back off charge {ChargeId}", chargeId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -306,7 +306,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to promote stale Authorizing charges");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -345,7 +345,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to start the capture of booking {BookingId}", bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -403,7 +403,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to record the unpaid ticket of booking {BookingId}", bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -429,7 +429,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to claim the void of booking {BookingId}", bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -467,7 +467,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to claim the void of charge {ChargeId}", chargeId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -486,7 +486,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to mark charge {ChargeId} voided", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -508,7 +508,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list voiding charges");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -530,7 +530,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list charges whose hold is to be released");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -548,7 +548,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to mark the hold of charge {ChargeId} released", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -567,7 +567,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to resolve charge {ChargeId}", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -588,7 +588,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read charge {ChargeId}", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -609,7 +609,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to mark charge {ChargeId} captured", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -634,7 +634,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to mark charge {ChargeId} capture-failed", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -656,7 +656,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list capturing charges");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -672,7 +672,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list charges by state");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -703,7 +703,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to claim the decline email of charge {ChargeId}", chargeId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 }

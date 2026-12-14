@@ -189,8 +189,8 @@ public enum CardFailureKind
 
 // A card operation the caller must be told about (mapped to 404/409/400/429/401/503).
 // Code is a stable machine string for argon.
-public class CardOperationException(CardFailureKind kind, string code, string message)
-  : Exception(message)
+public class CardOperationException(CardFailureKind kind, string code, string message, Exception? cause = null)
+  : Exception(message, cause)
 {
   public CardFailureKind Kind { get; } = kind;
   public string Code { get; } = code;
@@ -217,6 +217,9 @@ public static class CardCodes
 
   public const string UserUnavailable = "user_unavailable";
   public const string GatewayUnavailable = "gateway_unavailable";
+
+  // a database / infrastructure dependency failed (the cause is kept on the exception, never shown to the caller)
+  public const string DependencyUnavailable = "dependency_unavailable";
 
   // booking buying (CARD-V1 section 2.5)
   public const string CardDeclined = "card_declined";

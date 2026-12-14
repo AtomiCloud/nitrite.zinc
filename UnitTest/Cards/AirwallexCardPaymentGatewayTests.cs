@@ -388,4 +388,41 @@ public class AirwallexCardPaymentGatewayTests
     o.Kind.Should().Be(CaptureKind.Refused);
     o.HoldOpen.Should().BeTrue();
   }
+
+  [Fact]
+  public async Task AnIntentCreatedWithoutAUsableReferenceIsNeverAuthorizedAndKeepsTheOrderReconcilable()
+  {
+    // Arrange
+    var (g, h) = Make(_ => Json(Intent("REQUIRES_CAPTURE")), () => Json("""{"amount":26.4,"currency":"SGD","status":"REQUIRES_PAYMENT_METHOD"}""", HttpStatusCode.Created));
+
+    // Act
+    var o = await g.Authorize(Req());
+
+    // Assert
+    o.Kind.Should().Be(CardAuthKind.Unknown);
+    o.IntentId.Should().BeNull();
+    h.Calls.Should().NotContain(c => c.Path.EndsWith("/confirm"), "nothing can be confirmed without a reference");
+  }
+
+  [Fact]
+  public async Task ACancelAnswerForAnotherIntentIsNotProofThatOursIsCancelled()
+  {
+    // Arrange
+    var h = new Handler(r =>
+      r.Method == HttpMethod.Post
+        ? Json("""{"id":"int_other","amount":26.4,"currency":"SGD","status":"CANCELLED"}""")
+        : Json("""{"id":"int_other","amount":26.4,"currency":"SGD","status":"CANCELLED"}""")
+    );
+    var g = new AirwallexCardPaymentGateway(
+      new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance),
+      new Brand(),
+      NullLogger<AirwallexCardPaymentGateway>.Instance
+    );
+
+    // Act
+    var confirmed = await g.Void(ChargeId, "int_1");
+
+    // Assert
+    confirmed.Should().BeFalse();
+  }
 }

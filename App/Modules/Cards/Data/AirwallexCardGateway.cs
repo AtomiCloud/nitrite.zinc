@@ -12,7 +12,8 @@ public class AirwallexCardGateway(AirWallexClient client) : ICardGateway
     new(
       CardFailureKind.Unavailable,
       CardCodes.GatewayUnavailable,
-      "The card service is unavailable: try again shortly"
+      "The card service is unavailable: try again shortly",
+      e
     );
 
   public async Task<Result<string>> EnsureCustomer(string userId)

@@ -119,7 +119,8 @@ public class CardBuyer(
   {
     var id = o.Booking.Principal.Id;
     var intent = outcome.IntentId;
-    if (intent == null)
+    // a usable reference is required before the booking moves to Buying; without one the charge stays unresolved
+    if (string.IsNullOrWhiteSpace(intent))
       return await this.Unknown(o, outcome);
 
     var moved = await charges.AuthorizeAndStartBuying(o.Charge.Id, id, intent);
@@ -253,12 +254,8 @@ public class CardBuyer(
   // never reached the gateway / request rejected outright: nothing was authorised, free the booking
   private async Task<Result<BookingPrincipal?>> NotSent(Opened o, CardAuthOutcome outcome)
   {
-    logger.LogWarning(
-      "Card authorisation for charge {ChargeId} did not run: {Code} {Message}",
-      o.Charge.Id,
-      outcome.Code,
-      outcome.Message
-    );
+    // the provider's own message is never logged
+    logger.LogWarning("Card authorisation for charge {ChargeId} did not run: {Code}", o.Charge.Id, outcome.Code);
     await charges.Transition(o.Charge.Id, CardChargeState.Authorizing, CardChargeState.Voided);
     return Fail<BookingPrincipal?>(
       CardFailureKind.Conflict,

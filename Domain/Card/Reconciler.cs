@@ -42,7 +42,7 @@ public class CardChargeReconciler(
 {
   public record Report(int Voided, int Left);
 
-  public async Task<Report> Run(DateTime olderThan, int limit = 50)
+  public async Task<Report> Run(DateTime olderThan, int limit = 50, CancellationToken ct = default)
   {
     var list = await charges.ListUnresolved(olderThan, limit);
     if (list.IsFailure())
@@ -54,6 +54,8 @@ public class CardChargeReconciler(
       left = 0;
     foreach (var u in list.SuccessOrDefault()!)
     {
+      // stopping: nothing further is dispatched; unresolved charges stay durable for the next worker
+      ct.ThrowIfCancellationRequested();
       try
       {
         if (await this.One(u))
