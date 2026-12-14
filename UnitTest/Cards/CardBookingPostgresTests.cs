@@ -1334,6 +1334,56 @@ public class CardBookingPostgresTests
     (await check.TicketDeletionJobs.AsNoTracking().SingleAsync(j => j.ObjectKey == a)).DoneAt.Should().NotBeNull();
   }
 
+  [Fact]
+  public async Task AReplacementRacingTheDrainsDropNeverLosesTheJobInEitherOrder()
+  {
+    if (Conn == null)
+      return;
+    var storage = new FlakyStorage();
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var p = (await Bookings(db).Get(null, id)).SuccessOrDefault()!.Principal;
+    await using var check = NewDb();
+    var current = "bookings/start-" + Guid.NewGuid().ToString("N") + ".pdf";
+    await Bookings(db).Update(null, id, null, null, p.Complete with { Ticket = current });
+
+    for (var i = 0; i < 12; i++)
+    {
+      var next = "bookings/n" + i + "-" + Guid.NewGuid().ToString("N") + ".pdf";
+      var seed = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+      // the used candidate of the CURRENT object, due
+      await seed.EnqueueOrphanCandidate(current, TimeSpan.FromMinutes(15));
+      await db.Database.ExecuteSqlRawAsync("UPDATE \"TicketDeletionJobs\" SET \"NextAttemptAt\" = NOW() - interval '1 minute', \"DoneAt\" = NULL WHERE \"ObjectKey\" = {0}", current);
+      var old = current;
+
+      var drain = Task.Run(async () =>
+      {
+        await using var ddb = NewDb();
+        await new App.Modules.Bookings.Data.TicketDeletionJobs(ddb, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance).Drain(100000);
+      });
+      var replace = Task.Run(async () =>
+      {
+        await using var rdb = NewDb();
+        await Bookings(rdb).Update(null, id, null, null, p.Complete with { Ticket = next });
+      });
+      await Task.WhenAll(drain, replace);
+
+      // whichever statement ran first, the replaced object still has a job (pending, or done once deleted)
+      var job = await check.TicketDeletionJobs.AsNoTracking().SingleOrDefaultAsync(j => j.ObjectKey == old);
+      job.Should().NotBeNull($"iteration {i}: the job of the replaced object must exist");
+      current = next;
+    }
+
+    // and every replaced object ends up deleted
+    var drainAll = new App.Modules.Bookings.Data.TicketDeletionJobs(db, storage, TimeProvider.System, NullLogger<App.Modules.Bookings.Data.TicketDeletionJobs>.Instance);
+    for (var i = 0; i < 5; i++)
+      await drainAll.Drain(100000);
+    storage.Removed.Should().NotContain(current, "the live object is never deleted");
+    storage.Removed.Count(k => k.StartsWith("bookings/n") || k.StartsWith("bookings/start")).Should().BeGreaterThanOrEqualTo(12);
+  }
+
   private sealed class FlakyStorage : IBookingStorage
   {
     public bool Down;

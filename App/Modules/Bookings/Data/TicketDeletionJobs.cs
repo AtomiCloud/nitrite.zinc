@@ -41,25 +41,18 @@ public class TicketDeletionJobs(
   // A job is keyed per OBJECT. The caller has just removed the reference to it (replacement / wipe), so
   // an existing job - pending as a grace-period candidate, or already done - is REOPENED to be due now;
   // otherwise the object would never be deleted. Part of the caller's SaveChanges.
-  public static async Task UpsertDue(MainDbContext db, string key, DateTime now)
-  {
-    var existing = await db.TicketDeletionJobs.FirstOrDefaultAsync(j => j.ObjectKey == key);
-    if (existing == null)
-    {
-      db.TicketDeletionJobs.Add(new TicketDeletionJobData { Id = Guid.NewGuid(), ObjectKey = key, CreatedAt = now });
-      return;
-    }
-    // one atomic statement in the caller's transaction (row-locks the job until it commits)
-    await db
-      .TicketDeletionJobs.Where(j => j.Id == existing.Id)
-      .ExecuteUpdateAsync(s =>
-        s.SetProperty(j => j.DoneAt, (DateTime?)null)
-          .SetProperty(j => j.NextAttemptAt, (DateTime?)null)
-          .SetProperty(j => j.Attempts, 0)
-          .SetProperty(j => j.LastError, (string?)null)
-          .SetProperty(j => j.Generation, j => j.Generation + 1)
-      );
-  }
+  public static async Task UpsertDue(MainDbContext db, string key, DateTime now) =>
+    // ONE atomic statement (unique index on ObjectKey): no select-then-write window in which a concurrent
+    // drain's delete could lose the job. An existing row is reopened and its generation bumped.
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO \"TicketDeletionJobs\" (\"Id\", \"ObjectKey\", \"Attempts\", \"Generation\", \"CreatedAt\") "
+        + "VALUES ({0}, {1}, 0, 0, {2}) "
+        + "ON CONFLICT (\"ObjectKey\") DO UPDATE SET \"DoneAt\" = NULL, \"NextAttemptAt\" = NULL, \"Attempts\" = 0, "
+        + "\"LastError\" = NULL, \"Generation\" = \"TicketDeletionJobs\".\"Generation\" + 1",
+      Guid.NewGuid(),
+      key,
+      now
+    );
 
   public async Task<Result<Unit>> Enqueue(string[] keys)
   {
@@ -84,19 +77,15 @@ public class TicketDeletionJobs(
     try
     {
       var now = clock.GetUtcNow().UtcDateTime;
-      if (!await db.TicketDeletionJobs.AnyAsync(j => j.ObjectKey == key))
-      {
-        db.TicketDeletionJobs.Add(
-          new TicketDeletionJobData
-          {
-            Id = Guid.NewGuid(),
-            ObjectKey = key,
-            CreatedAt = now,
-            NextAttemptAt = now + grace,
-          }
-        );
-        await db.SaveChangesAsync();
-      }
+      // atomic and idempotent: an existing job (pending, reopened or done) is left exactly as it is
+      await db.Database.ExecuteSqlRawAsync(
+        "INSERT INTO \"TicketDeletionJobs\" (\"Id\", \"ObjectKey\", \"Attempts\", \"Generation\", \"CreatedAt\", \"NextAttemptAt\") "
+          + "VALUES ({0}, {1}, 0, 0, {2}, {3}) ON CONFLICT (\"ObjectKey\") DO NOTHING",
+        Guid.NewGuid(),
+        key,
+        now,
+        now + grace
+      );
       return new Unit();
     }
     catch (Exception e)
