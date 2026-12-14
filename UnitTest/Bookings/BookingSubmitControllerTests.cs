@@ -64,6 +64,14 @@ public class BookingSubmitControllerTests
   }
 
   [Fact]
+  public void SubmissionProblemCanBeDiscoveredByTheSharedErrorPortal()
+  {
+    var problem = (BookingSubmissionProblem)Activator.CreateInstance(typeof(BookingSubmissionProblem))!;
+    problem.Id.Should().Be("booking_submission_problem");
+    problem.Lines.Should().BeEmpty();
+  }
+
+  [Fact]
   public async Task OtherUsersAre403BeforeQuoteOrSubmit()
   {
     var ctl = Controller("other");
