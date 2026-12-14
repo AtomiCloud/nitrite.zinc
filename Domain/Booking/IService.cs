@@ -138,5 +138,12 @@ public interface IBookingService
   // group (ahead of every non-priority booking; boost time orders the group);
   // callerSub = the invoking user's sub, persisted as the granter when it is
   // not the booking owner (admin-granted boost attribution)
-  Task<Result<BookingPrincipal?>> Prioritize(string? userId, Guid id, string? callerSub = null);
+  // allowWalletDebit=false (wallet payments switched off, non-admin caller)
+  // refuses a PAID boost with NotFoundException; a free boost is unaffected
+  Task<Result<BookingPrincipal?>> Prioritize(
+    string? userId,
+    Guid id,
+    string? callerSub = null,
+    bool allowWalletDebit = true
+  );
 }

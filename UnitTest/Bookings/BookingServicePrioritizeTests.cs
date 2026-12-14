@@ -180,6 +180,49 @@ public class BookingServicePrioritizeTests
     result.SuccessOrDefault()!.Priority.Should().BeTrue();
   }
 
+  // CARD-V1: with the wallet off, a PAID boost (a wallet debit) is refused for
+  // non-admin callers; a free boost and the admin path are unaffected
+  [Fact]
+  public async Task Paid_boost_with_the_wallet_debit_disallowed_is_refused_and_moves_no_money()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, wallet, txn) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, allowWalletDebit: false);
+
+    result.IsFailure().Should().BeTrue();
+    result.FailureOrDefault().Should().BeOfType<NotFoundException>().Which.Message.Should().Be("Feature disabled");
+    wallet.CollectCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.PrioritizeCalls.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task Free_boost_still_works_with_the_wallet_debit_disallowed()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, wallet, txn) = Make(b, Rules(Allow(fee: 0m)));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, allowWalletDebit: false);
+
+    result.IsSuccess().Should().BeTrue();
+    wallet.CollectCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.PrioritizeCalls.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task Paid_boost_with_the_wallet_debit_allowed_still_collects()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, _, wallet, _) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, allowWalletDebit: true);
+
+    result.IsSuccess().Should().BeTrue();
+    wallet.CollectCalls.Should().Be(1);
+  }
+
   [Fact]
   public async Task Self_boost_is_never_attributed_to_a_granter()
   {

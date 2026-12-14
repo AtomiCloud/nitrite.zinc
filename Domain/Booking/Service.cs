@@ -1483,7 +1483,8 @@ public class BookingService(
   public Task<Result<BookingPrincipal?>> Prioritize(
     string? userId,
     Guid id,
-    string? callerSub = null
+    string? callerSub = null,
+    bool allowWalletDebit = true
   )
   {
     return transaction
@@ -1537,7 +1538,11 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               t =>
-                t.e.Fee > 0
+                t.e.Fee > 0 && !allowWalletDebit
+                  ? Task.FromResult(
+                    (Result<int>)new NotFoundException("Feature disabled", typeof(Booking), id.ToString())
+                  )
+                : t.e.Fee > 0
                   ? walletRepo
                     .Collect(t.b.Wallet.Id, t.e.Fee.Value)
                     .NullToError(t.b.Wallet.Id.ToString())
