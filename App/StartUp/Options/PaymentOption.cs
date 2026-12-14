@@ -19,6 +19,9 @@ public class AirwallexOption : IValidatableObject
   // payment provider; only an approved TEST binding is attached explicitly.
   public bool Enabled { get; set; } = false;
 
+  // explicit owner decision to call the live endpoint; sandbox/local otherwise
+  public bool AllowLive { get; set; } = false;
+
   public string BaseAddress { get; set; } = string.Empty;
 
   public string ClientId { get; set; } = string.Empty;

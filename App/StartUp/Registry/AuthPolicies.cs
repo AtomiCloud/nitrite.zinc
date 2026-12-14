@@ -5,6 +5,9 @@ public class AuthPolicies
   public const string OnlyAdmin = "OnlyAdmin";
 
   public const string AdminOrTin = "AdminOrTin";
+
+  // machine caller class only (M2M role "tin"); a user token is rejected
+  public const string OnlyTin = "OnlyTin";
 }
 
 public class AuthRoles

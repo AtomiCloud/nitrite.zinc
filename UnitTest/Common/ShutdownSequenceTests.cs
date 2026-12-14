@@ -13,7 +13,7 @@ public class ShutdownSequenceTests
     var state = new DrainState();
     var seq = new ShutdownSequence(
       state,
-      DrainTimings.Default,
+      new DrainTimings(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(4)),
       _ =>
       {
         log.Add($"stop(draining={state.Draining})");
@@ -49,7 +49,7 @@ public class ShutdownSequenceTests
     var log = new List<string>();
     var seq = new ShutdownSequence(
       new DrainState(),
-      new DrainTimings(TimeSpan.Zero, TimeSpan.FromMilliseconds(20)),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(1)),
       async ct => await Task.Delay(Timeout.Infinite, ct),
       () =>
       {
@@ -65,5 +65,39 @@ public class ShutdownSequenceTests
 
     (await seq.RunAsync()).Should().Be(0);
     log.Should().Equal("db", "cache");
+  }
+
+  [Fact]
+  public async Task AStopFailure_StillClosesBothConnections_AndExitsNonZero()
+  {
+    var log = new List<string>();
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)),
+      _ => throw new InvalidOperationException("boom"),
+      () => { log.Add("db"); return Task.CompletedTask; },
+      () => { log.Add("cache"); return Task.CompletedTask; }
+    );
+
+    (await seq.RunAsync()).Should().Be(1);
+    log.Should().Equal("db", "cache");
+  }
+
+  [Fact]
+  public async Task AHangingDbClose_StillAttemptsTheCacheClose_UnderOneSharedDeadline()
+  {
+    var log = new List<string>();
+    var seq = new ShutdownSequence(
+      new DrainState(),
+      new DrainTimings(TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(100)),
+      _ => Task.CompletedTask,
+      () => Task.Delay(Timeout.Infinite),
+      () => { log.Add("cache"); return Task.CompletedTask; }
+    );
+
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    (await seq.RunAsync()).Should().Be(1);
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+    log.Should().Equal("cache");
   }
 }

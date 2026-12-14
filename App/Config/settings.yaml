@@ -159,12 +159,13 @@ Cache:
       - zinc-maincache:6379
     Password: supersecret
 
-    ConnectTimeout: 5000
-    AbortConnect: true
+    # accelerator contract (cache-and-drain.md §1): 300 ms connect, 50 ms calls, no retries
+    ConnectTimeout: 300
+    AbortConnect: false
     AllowAdmin: false
-    ConnectRetry: 3
+    ConnectRetry: 0
     SSL: false
-    SyncTimeout: 5000
+    SyncTimeout: 50
   STREAM:
     Endpoints:
       - zinc-streamcache-master:6379
@@ -195,13 +196,13 @@ BlockStorage:
 # external
 HttpClient:
   Airwallex:
-    BaseAddress: https://api.airwallex.com
+    BaseAddress: https://api-demo.airwallex.com # sandbox; live needs Payment:Airwallex:AllowLive
     Timeout: 30
 
 Payment:
   Airwallex:
     Enabled: false # provider-absent by default; attach an approved TEST binding per profile
-    BaseAddress: https://api.airwallex.com
+    BaseAddress: https://api-demo.airwallex.com
   Card:
     Enabled: false # card setup + card checkout; turn on with the card flow (CARD-V1)
     AuthTimeoutSeconds: 10 # whole create+confirm inside Booking buying/{id}
@@ -237,15 +238,26 @@ Recovery:
 Withdrawal:
   RefundWindowDays: 180
 
+# Notification effects are default-deny: nothing is delivered until an operator
+# attaches a target binding (Enabled + AllowedRecipients/AllowedRecipientDomains,
+# or AllowAnyRecipient for a real serving target).
+Notification:
+  Enabled: false
+  AllowAnyRecipient: false
+  AllowedRecipients: []
+  AllowedRecipientDomains: []
+
+# Base SMTP points at a local Mailpit (no external destination in base config);
+# a target binding overrides host and credentials per landscape.
 Smtp:
   TRANSACTIONAL:
-    Host: smtp.larksuite.com
-    Port: 587
+    Host: 127.0.0.1
+    Port: 1025
     Username: transactional-user
     Password: transactional-secret
     FromEmail: noreply@snatcherseal.example # TODO(nitrite); overridden per-message by Brand:SenderEmail
     FromName: SnatcherSeal Notifications
-    EnableSsl: true
+    EnableSsl: false
     UseDefaultCredentials: false
     Timeout: 30000
 
@@ -256,6 +268,11 @@ Auth:
       OnlyAdmin:
         Target:
           - admin
+        Type: 'All'
+        Field: 'roles'
+      OnlyTin:
+        Target:
+          - tin
         Type: 'All'
         Field: 'roles'
       AdminOrTin:

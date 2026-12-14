@@ -254,7 +254,7 @@ public class BookingController(
 
   // the KTMB ticket cost in effect right now per direction + queued future
   // changes (analysis costing source; 0 = never configured)
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpGet("ktmb-cost/current")]
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("ktmb-cost/current")]
   public async Task<ActionResult<KtmbCostRes>> GetKtmbCost()
   {
     var x = await ktmbCostRepo
@@ -520,7 +520,7 @@ public class BookingController(
   // Completed; Terminated for terminated-then-refunded history) that
   // captured a KTMB reservation (BookingNo + TicketNo present) but have no
   // actual paid amount recorded yet, oldest CompletedAt first
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpGet("ktmb-cost/missing")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("ktmb-cost/missing")]
   public async Task<ActionResult<IEnumerable<KtmbCostMissingRes>>> MissingKtmbCost(
     [FromQuery] KtmbCostMissingQuery query,
     [FromServices] KtmbCostMissingQueryValidator missingValidator
@@ -542,7 +542,7 @@ public class BookingController(
   // The tin refund-backfill worklist: Terminated bookings with a recorded
   // actual KTMB cost but no captured KTMB termination refund yet, oldest
   // CompletedAt first (same row shape as ktmb-cost/missing)
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpGet("ktmb-refund/missing")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("ktmb-refund/missing")]
   public async Task<ActionResult<IEnumerable<KtmbCostMissingRes>>> MissingKtmbRefund(
     [FromQuery] KtmbRefundMissingQuery query,
     [FromServices] KtmbRefundMissingQueryValidator refundMissingValidator
@@ -578,7 +578,7 @@ public class BookingController(
   // Capture the actual KTMB termination refund of a booking (tin's
   // terminator sends KTMB's GetRefundPolicy amount; the backfill records it
   // for historical terminations). Upsert: a repeat call overwrites.
-  [Authorize(Policy = AuthPolicies.AdminOrTin), HttpPost("{id:guid}/ktmb-refund")]
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("{id:guid}/ktmb-refund")]
   public async Task<ActionResult<BookingKtmbRefundRes>> RecordKtmbRefund(
     Guid id,
     [FromBody] SetBookingKtmbRefundReq req,
