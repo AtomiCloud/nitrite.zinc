@@ -702,7 +702,7 @@ public class CardRepositoryPostgresTests
     var c1 = Cst();
     var c2 = Cst();
 
-    static ConsentClaim strict(string u, string c) => new ConsentClaim { UserId = u, ConsentId = c, Verdict = ConsentVerdict.Verified, Card = Verified(c), RequireSetupRef = true, ReadAt = DateTime.UtcNow };
+    static ConsentClaim strict(string u, string c) => new() { UserId = u, ConsentId = c, Verdict = ConsentVerdict.Verified, Card = Verified(c), RequireSetupRef = true, ReadAt = DateTime.UtcNow };
     var (repo, db) = Repo();
     await using var _d = db;
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", gone);

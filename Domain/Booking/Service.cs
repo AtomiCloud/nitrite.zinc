@@ -541,8 +541,7 @@ public class BookingService(
     string ticketNo,
     Stream file)
   {
-    return fileRepo
-      .Save(file)
+    return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             repo.Get(null, id)
@@ -603,8 +602,7 @@ public class BookingService(
     Stream file,
     BookingKtmbCost? ktmbCost = null)
   {
-    return fileRepo
-      .Save(file)
+    return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             // get booking
@@ -801,16 +799,23 @@ public class BookingService(
     return repo.ListMissingKtmbRefund(limit, skip);
   }
 
-  // the PDF is stored before the booking row is written; when that write is refused (erased account,
-  // lost race) the new object must not linger unreferenced
+  // The cleanup intent is made durable BEFORE the PDF is published: the final key is
+  // allocated, the (grace-delayed) deletion job is recorded, and only then is the object
+  // uploaded. A crash at any point therefore leaves either nothing or an object with a
+  // durable job that deletes it unless a booking references it. If the intent cannot be
+  // recorded, nothing is uploaded.
+  private async Task<Result<string>> StoreTicket(Stream file) =>
+    ticketJobs is null
+      ? await fileRepo.Save(file)
+      : await fileRepo.Save(file, key => ticketJobs.EnqueueOrphanCandidate(key, TimeSpan.FromMinutes(15)));
+
+  // when the booking write is refused (erased account, lost race) the new object must not
+  // linger unreferenced: with a job queue the durable job deletes it after the grace period
+  // unless a booking references it by then; without one it is deleted right away
   private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work)
   {
-    // durable BEFORE the write: if it is refused (or we crash) the object is deleted after a grace
-    // period unless a booking references it by then. Without a job queue, fall back to a delete.
-    var queued =
-      ticketJobs != null && (await ticketJobs.EnqueueOrphanCandidate(fileId, TimeSpan.FromMinutes(15))).IsSuccess();
     var r = await transaction.Start(work);
-    if (r.IsFailure() && !queued)
+    if (r.IsFailure() && ticketJobs is null)
       await fileRepo.Remove(fileId);
     return r;
   }
@@ -836,8 +841,7 @@ public class BookingService(
     Stream file
   )
   {
-    return fileRepo
-      .Save(file)
+    return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             repo.Get(null, id)

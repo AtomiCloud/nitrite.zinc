@@ -16,5 +16,7 @@ public interface ITicketDeletionJobs
   Task<Result<Unit>> EnqueueOrphanCandidate(string key, TimeSpan grace);
 
   // tries the open jobs; returns how many objects were removed
-  Task<int> Drain(int limit);
+  // stops before starting any further provider/storage effect once `ct` fires; unfinished
+  // jobs stay durable for the next worker
+  Task<int> Drain(int limit, CancellationToken ct = default);
 }

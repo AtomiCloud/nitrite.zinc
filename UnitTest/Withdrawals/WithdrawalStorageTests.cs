@@ -91,6 +91,15 @@ public class WithdrawalStorageTests
       bool appendExt
     ) => throw new NotImplementedException();
 
+    public Task<Result<string>> Save(
+      string store,
+      string dir,
+      string name,
+      Stream content,
+      bool appendExt,
+      Func<string, Task<Result<Unit>>>? beforePut
+    ) => throw new NotImplementedException();
+
     public Task<Result<string>> Link(string store, string key) =>
       throw new NotImplementedException();
 
