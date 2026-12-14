@@ -133,6 +133,10 @@ public record BookingPrincipal
   // belongs to; tin passes it back on machine/complete so a late ticket never captures another attempt
   public Guid? PaymentAttemptId { get; init; }
 
+  // card booking, machine read only: the current attempt is not settled (authorising / unknown), so a lost
+  // recovery item can be rebuilt knowing the hold may or may not exist
+  public bool? PaymentAttemptUncertain { get; init; }
+
   // snapshot of the fee charged when the booking was prioritized; refunded
   // to Usable when the booking ends Refunded or Cancelled
   public decimal? PriorityFee { get; init; }

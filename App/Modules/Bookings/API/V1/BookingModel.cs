@@ -163,7 +163,9 @@ public record BookingPrincipalRes(
   // "wallet" or "card"
   string PaymentMethod = "wallet",
   // card booking, buying response only: pass it back on machine/complete (form field attemptId)
-  Guid? PaymentAttemptId = null
+  Guid? PaymentAttemptId = null,
+  // machine read only: the current attempt is still authorising / unknown
+  bool? PaymentAttemptUncertain = null
 );
 
 public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);

@@ -340,11 +340,12 @@ public class BookingController(
     return this.ListRefunds();
   }
 
+  // card bookings: attemptId (query) is required and must be the booking's current attempt, else 409 stale_attempt
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovering/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Recovering(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Recovering(Guid id, [FromQuery] Guid? attemptId = null)
   {
-    var x = await service.Recovering(id).Then(x => x?.ToRes(), Errors.MapAll);
+    var x = await service.Recovering(id, attemptId, true).Then(x => x?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
@@ -360,10 +361,10 @@ public class BookingController(
   // ends it via duplicate/.
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recover-revert/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> RecoverRevert(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> RecoverRevert(Guid id, [FromQuery] Guid? attemptId = null)
   {
     var x = await service
-      .RecoverRevert(id, recoveryOptions.Value.ToPolicy())
+      .RecoverRevert(id, recoveryOptions.Value.ToPolicy(), attemptId, true)
       .Then(x => x?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
@@ -741,10 +742,13 @@ public class BookingController(
   // booking to have been in Buying for over 5 minutes; force=true (admin UI)
   // skips the age check and also accepts RequireManualIntervention.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("revert/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Revert(Guid id, [FromQuery] bool force = false)
+  public Task<ActionResult<BookingPrincipalRes>> Revert(Guid id, [FromQuery] bool force = false, [FromQuery] Guid? attemptId = null) =>
+    this.RevertCore(id, force, attemptId, false);
+
+  private async Task<ActionResult<BookingPrincipalRes>> RevertCore(Guid id, bool force, Guid? attemptId, bool required)
   {
     var x = await service
-      .Revert(id, force)
+      .Revert(id, force, attemptId, required)
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -753,11 +757,24 @@ public class BookingController(
     );
   }
 
+  // machine read for rebuilding a lost recovery item: the booking with its CURRENT paymentAttemptId (card) and
+  // paymentAttemptUncertain (that attempt is still authorising / unknown)
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine/booking/{id:guid}")]
+  public async Task<ActionResult<BookingPrincipalRes>> MachineBooking(Guid id)
+  {
+    var x = await service.MachineGet(id).Then(x => x?.ToRes(), Errors.MapAll);
+    return this.ReturnNullableResult(
+      x,
+      new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
+    );
+  }
+
   // caller class: the tin worker (machine). The same behaviour as Revert; admins use the original route.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/revert/{id:guid}")]
-  public Task<ActionResult<BookingPrincipalRes>> MachineRevert(Guid id, [FromQuery] bool force = false)
+  public Task<ActionResult<BookingPrincipalRes>> MachineRevert(Guid id, [FromQuery] bool force = false, [FromQuery] Guid? attemptId = null)
   {
-    return this.Revert(id, force);
+    // card bookings: attemptId is required and must be the current attempt, else 409 stale_attempt
+    return this.RevertCore(id, force, attemptId, true);
   }
 
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refund/{id:guid}")]

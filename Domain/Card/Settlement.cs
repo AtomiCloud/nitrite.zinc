@@ -52,6 +52,9 @@ public interface ICardSettlement
   // Voiding. null = nothing authorised.
   Task<Result<CardCharge?>> BeginVoid(Guid bookingId);
 
+  // the booking's current attempt (live charge), read under the per-user lock; null when none is live
+  Task<Result<CardCharge?>> CurrentAttempt(Guid bookingId);
+
   // AFTER the commit; never throw. Captured / CaptureFailed, or left Capturing for the worker.
   Task Capture(CardCharge claimed);
 
@@ -109,6 +112,8 @@ public class CardSettlement(
   }
 
   public Task<Result<CardCharge?>> BeginVoid(Guid bookingId) => charges.StartVoid(bookingId);
+
+  public Task<Result<CardCharge?>> CurrentAttempt(Guid bookingId) => charges.GetCurrentLocked(bookingId);
 
   public async Task Capture(CardCharge claimed)
   {

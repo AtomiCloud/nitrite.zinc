@@ -239,6 +239,8 @@ public class BookingServicePrioritizeTests
     }
 
     public Task<int> RetryVoids(DateTime olderThan, int limit = 50, CancellationToken ct = default) => Task.FromResult(0);
+    public Task<Result<Domain.Card.CardCharge?>> CurrentAttempt(Guid bookingId) => Task.FromResult(((Domain.Card.CardCharge?)null).ToResult());
+
 
     public Task<int> RetryReleases(DateTime olderThan, int limit = 50, CancellationToken ct = default) => Task.FromResult(0);
 

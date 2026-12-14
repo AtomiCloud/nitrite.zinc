@@ -234,7 +234,7 @@ public class BookingService(
   // also accepted; a human has judged the booking safe to re-expose.
   public static readonly TimeSpan StuckThreshold = TimeSpan.FromMinutes(5);
 
-  public Task<Result<BookingPrincipal?>> Revert(Guid id, bool force)
+  public Task<Result<BookingPrincipal?>> Revert(Guid id, bool force, Guid? attemptId = null, bool attemptRequired = false)
   {
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
     // then cancelled at the gateway after the commit
@@ -268,6 +268,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ =>
             repo.Update(
@@ -297,7 +298,7 @@ public class BookingService(
   // ends it as Duplicate. A successful recycle fires CDC so tin's demand counts
   // see the booking as Pending again right away (otherwise the reserver only
   // learns about it on some unrelated booking event).
-  public Task<Result<BookingPrincipal?>> RecoverRevert(Guid id, RecoveryPolicy policy)
+  public Task<Result<BookingPrincipal?>> RecoverRevert(Guid id, RecoveryPolicy policy, Guid? attemptId = null, bool attemptRequired = false)
   {
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
     // then cancelled at the gateway after the commit
@@ -339,6 +340,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)0);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ => repo.IncrementRecoveryRetries(id))
           .NullToError(id.ToString())
@@ -443,7 +445,7 @@ public class BookingService(
   // duplicate passport) until the recoverer resolves it. Wrapped in a
   // transaction so the guard read cannot go stale against a concurrent
   // transition (a blind write here could overwrite a terminal status)
-  public Task<Result<BookingPrincipal?>> Recovering(Guid id)
+  public Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false)
   {
     return transaction.Start(
       () =>
@@ -463,6 +465,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
+          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .ThenAwait(_ =>
             repo.Update(
               null,
@@ -1387,6 +1390,54 @@ public class BookingService(
   }
 
   private static bool IsCard(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Card;
+
+  // a robot transition says which buy attempt it was decided for (card bookings; wallet ignores it). Decided
+  // inside the booking transaction under the per-user lock: a stale item for an old attempt can never move or
+  // recycle a newer attempt's live hold.
+  private async Task<Result<int>> CheckAttempt(Booking b, Guid? attemptId, bool required)
+  {
+    if (!IsCard(b) || settlement == null)
+      return 0;
+    if (attemptId == null)
+      return required
+        ? new Domain.Card.CardOperationException(
+          Domain.Card.CardFailureKind.Conflict,
+          Domain.Card.CardCodes.StaleAttempt,
+          "This card booking transition requires the buy attempt id (attemptId)"
+        )
+        : 0;
+    var current = await settlement.CurrentAttempt(b.Principal.Id);
+    if (current.IsFailure())
+      return current.FailureOrDefault()!;
+    if (current.SuccessOrDefault()?.Id != attemptId)
+      return new Domain.Card.CardOperationException(
+        Domain.Card.CardFailureKind.Conflict,
+        Domain.Card.CardCodes.StaleAttempt,
+        "The booking has moved on to another buy attempt"
+      );
+    return 0;
+  }
+
+  public async Task<Result<BookingPrincipal?>> MachineGet(Guid id)
+  {
+    var got = await repo.Get(null, id);
+    if (got.IsFailure())
+      return got.FailureOrDefault()!;
+    var b = got.SuccessOrDefault();
+    if (b == null)
+      return (BookingPrincipal?)null;
+    if (!IsCard(b) || settlement == null)
+      return b.Principal;
+    var cur = await settlement.CurrentAttempt(id);
+    if (cur.IsFailure())
+      return cur.FailureOrDefault()!;
+    var c = cur.SuccessOrDefault();
+    return b.Principal with
+    {
+      PaymentAttemptId = c?.Id,
+      PaymentAttemptUncertain = c == null ? null : c.State is Domain.Card.CardChargeState.Authorizing or Domain.Card.CardChargeState.Unknown,
+    };
+  }
 
   // inside the booking transaction: the charge becomes Capturing; a card booking without an authorised
   // charge still completes (the ticket is delivered) and is logged for the admin to chase
