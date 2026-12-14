@@ -2,12 +2,12 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-
 ## Contributor Docs
 
 - [Contributor overview](docs/contributor/00-overview.mdx): architecture, module map, development guide, auth module
 - [Commit conventions](docs/developer/CommitConventions.md): generated from `atomi_release.yaml`; read before committing
 - [Domain vocabulary](docs/developer/ul/README.md): ubiquitous language per bounded context
+
 ## Development Commands
 
 ### Setup
