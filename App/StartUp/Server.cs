@@ -189,14 +189,23 @@ public class Server(
   {
     // Job shutdown contract (diene-corpus cache-and-drain.md §2): SIGTERM cancels the
     // running migration (Npgsql cancels the command, Postgres rolls the migration back),
-    // the DB pool is closed (Postgres Terminate) and the Job pod exits with 143.
+    // the DB pool is closed (Postgres Terminate) and the Job pod exits with 143. The Job's
+    // readiness signal is a file (MigrationReadiness): present while the run can take
+    // SIGTERM, removed first thing on SIGTERM (report not-ready), then the cancel.
+    var readiness = MigrationReadiness.FromEnvironment();
     using var cancel = new CancellationTokenSource();
+    void Stop()
+    {
+      readiness.MarkNotReady();
+      cancel.Cancel();
+    }
+
     using var sigterm = PosixSignalRegistration.Create(
       PosixSignal.SIGTERM,
       ctx =>
       {
         ctx.Cancel = true;
-        cancel.Cancel();
+        Stop();
       }
     );
     using var sigint = PosixSignalRegistration.Create(
@@ -204,9 +213,10 @@ public class Server(
       ctx =>
       {
         ctx.Cancel = true;
-        cancel.Cancel();
+        Stop();
       }
     );
+    readiness.MarkReady();
 
     var m1 = app.Services.GetService<DatabaseMigrator>();
     var m2 = app.Services.GetService<BlockStorageMigrator>();
@@ -236,6 +246,7 @@ public class Server(
     }
     finally
     {
+      readiness.MarkNotReady();
       NpgsqlConnection.ClearAllPools(); // sends Postgres Terminate
     }
 

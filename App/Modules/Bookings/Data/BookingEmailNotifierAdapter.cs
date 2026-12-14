@@ -19,8 +19,8 @@ public class BookingEmailNotifierAdapter(
 {
   // CompletedAt is stored UTC but user-facing emails always speak SGT
   // (GMT+8); rendering the raw UTC value shows the wrong DAY near midnight
-  private static string ToSgtDate(DateTime? utc) =>
-    utc?.AddHours(8).ToString("ddd, MMM dd yyyy") ?? "Not Applicable";
+  private static string ToSgtDate(DateTimeOffset? instant) =>
+    instant?.UtcDateTime.AddHours(8).ToString("ddd, MMM dd yyyy") ?? "Not Applicable";
 
   public async Task<Result<(string, string)>> Rendering(BookingEmailNotificationRequest request)
   {

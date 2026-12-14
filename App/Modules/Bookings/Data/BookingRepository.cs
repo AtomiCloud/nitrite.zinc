@@ -61,7 +61,7 @@ public class BookingRepository(
     }
 
     if (search.BuyingBefore != null)
-      query = query.Where(x => x.LastBuyingAt != null && x.LastBuyingAt < search.BuyingBefore);
+      query = query.Where(x => x.LastBuyingAt != null && x.LastBuyingAt < search.BuyingBefore.Value.UtcDateTime);
 
     // ticket-repair worklist: Completed bookings that carry no ticket file
     // reference. DB-level only — storage is deliberately never probed here
@@ -693,7 +693,7 @@ public class BookingRepository(
         Id = x.Id,
         BookingNo = x.BookingNo!,
         TicketNo = x.TicketNo!,
-        CompletedAt = x.CompletedAt!.Value,
+        CompletedAt = x.CompletedAt!.Value.ToInstant(),
       })
       .ToResult();
   }

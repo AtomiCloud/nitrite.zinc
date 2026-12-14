@@ -22,6 +22,18 @@ preStopSleepSeconds: 3
 
 configMountPath: /app/App/Config/settings.yaml
 
+# -- Readiness signal of the Job (diene-corpus cache-and-drain §2 "Readiness probe"). A Job has no
+# traffic, so Ready means "the migration run is live and can still take SIGTERM": the app writes
+# this file once its SIGTERM handler is registered and removes it first thing on SIGTERM. The
+# exec probe below tests the same file; its other fields are the probe timings.
+readyFile: /tmp/migration-ready
+readinessProbe:
+  initialDelaySeconds: 2
+  periodSeconds: 3
+  timeoutSeconds: 3
+  successThreshold: 1
+  failureThreshold: 3
+
 image:
   repository: dotnet-migration
   pullPolicy: IfNotPresent
