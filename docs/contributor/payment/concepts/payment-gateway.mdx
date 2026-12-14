@@ -1,0 +1,11 @@
+---
+title: 'Payment gateway'
+description: 'The domain depends on gateway interfaces; Airwallex is one implementation'
+---
+
+`Domain/Payment/IPaymentGateway.cs` defines what zinc needs to collect money: create a payment intent from a domain id, an amount and a currency. `App/Modules/Payments/Data/AirwallexGateway.cs` implements it with the Airwallex client in `App/Modules/Payments/Airwallex/`.
+
+- Every Airwallex adapter gets its access token through `IGatewayAuthenticator`. With `Payment:Airwallex:Enabled` false, `DisabledGatewayAuthenticator` is bound: payment, payout, refund and the fee and top-up sources fail closed with `PaymentProviderAbsentException` and no network call.
+- No real money moves in development. Use the Airwallex sandbox or a fake gateway.
+- The payout and refund gateways used by [withdrawals](../../withdrawal/overview.mdx) are separate interfaces (`IPayoutGateway`, `IRefundGateway`) over the same client.
+- Credentials and the webhook secret are settings and secrets, never committed.

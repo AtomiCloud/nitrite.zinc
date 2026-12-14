@@ -1,0 +1,12 @@
+---
+title: 'Confirmed day'
+description: 'Confirmed means KTMB has published the day, so its excluded times can be trusted'
+---
+
+`ScheduleRecord.Confirmed` is true once KTMB has published a day's schedule. Until then the exclusion lists may be incomplete.
+
+- A **missing** row means KTMB has not released the day. Bookings are allowed against the regular timetable.
+- An **unconfirmed** row exists but is provisional. Consumers should treat its exclusions as a hint.
+- A **confirmed** row is authoritative: [excluded departures](../features/excluded-departures.mdx) are enforced as written.
+
+Say "confirmed", not "published" or "locked" (see the [vocabulary](../../../developer/ul/schedule.md)).

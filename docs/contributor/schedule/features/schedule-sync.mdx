@@ -1,0 +1,21 @@
+---
+title: 'Schedule sync'
+description: 'Helium or an admin upserts days; anyone can read a day or a range'
+date: 2026-12-14
+status: stable
+tags: [schedule, helium, sync]
+concepts:
+  - ../concepts/confirmed-day.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/schedule-endpoints.mdx
+---
+
+Code: `App/Modules/Schedules/API/V1/ScheduleController.cs`, `Domain/Schedule/Service.cs`.
+
+- **Write.** Helium (or an admin) updates one date with `PUT /{Date}` or many with `PUT /bulk`. A write replaces the day's `ScheduleRecord`.
+- **Read.** `GET /{Date}` and `GET /range/{From}/{To}` are open to any caller, so the site can grey out excluded times.
+- **Latest.** `GET /latest` returns the most recent date with a schedule; it is a 404 `EntityNotFound` while there are none.
+- **Delete.** Only an admin may delete a day.
+
+Dates in routes use the standard date format `dd-MM-yyyy` (`Utils.StandardDateFormat`). The bulk write is a database insert-or-update by date.

@@ -1,0 +1,30 @@
+---
+title: 'Method policy'
+description: 'Admin settings decide whether a new withdrawal may use card refund or PayNow'
+date: 2026-12-14
+status: stable
+tags: [withdrawal, settings, policy]
+concepts:
+  - ../concepts/refundable-pool.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/user-endpoints.mdx
+  - ../surfaces/admin-endpoints.mdx
+---
+
+Code: `Domain/Withdrawal/WithdrawalMethodPolicy.cs`, `Domain/Withdrawal/Settings.cs`.
+
+Settings are insert-only and the newest row wins. With no row the defaults apply.
+
+| Setting             | Default        | Meaning                                                                   |
+| ------------------- | -------------- | ------------------------------------------------------------------------- |
+| `CardRefundEnabled` | true           | Whether users may create card-refund withdrawals                          |
+| `PayNowMode`        | `FallbackOnly` | `Enabled`, `Disabled`, or `FallbackOnly`                                  |
+| `SweepEnabled`      | false          | Runtime switch for tin's automated sweep; tin polls it and skips when off |
+
+## Guard for a new withdrawal
+
+- **Card refund:** refused with a clear message when `CardRefundEnabled` is false.
+- **PayNow:** accepted when `Enabled`; refused when `Disabled`; under `FallbackOnly` accepted only when the [refundable pool](../concepts/refundable-pool.mdx) cannot cover the requested amount. The pool is read only when `FallbackOnly` makes it relevant.
+
+Rejections are distinct invalid-operation errors so the site can explain why. The whole withdrawal feature is also behind `Payment:Wallet:WithdrawalEnabled`, see [payment features](../../payment/features/payment-features.mdx).

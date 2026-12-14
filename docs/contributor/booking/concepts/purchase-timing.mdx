@@ -1,0 +1,13 @@
+---
+title: 'Purchase timing'
+description: 'Booking date and time are Singapore wall clock; purchase needs three hours of lead'
+---
+
+Code: `Domain/Booking/BookingPurchaseTiming.cs`.
+
+- `Date` and `Time` on a booking are Singapore wall clock (UTC+8). The departure instant in UTC is that clock minus eight hours.
+- A customer may purchase only while at least **three hours** remain. The rule is inclusive: exactly three hours is allowed.
+- Callers pass `now` in, so the rule is pure and the unit tests pin its edges.
+- Dates so early that the UTC conversion would underflow are treated as the earliest instant and are rejected, not a server error.
+
+The same lead-time function feeds the [recovery](../features/recovery.mdx) departure rule and the [purchase](../features/purchase.mdx) check.

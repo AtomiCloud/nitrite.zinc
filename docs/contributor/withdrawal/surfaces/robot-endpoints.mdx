@@ -1,0 +1,13 @@
+---
+title: 'Withdrawal robot endpoints'
+description: 'Endpoints tin calls to approve and reconcile withdrawals'
+---
+
+Policy `AdminOrTin`. Admins can call them too.
+
+| Route                  | What it does                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `POST /{id}/approve`   | Start the [payout](../features/payout.mdx) or the [card refunds](../features/card-refund.mdx): `Pending` to `Processing` |
+| `POST /{id}/reconcile` | Ask the gateway about a `Processing` withdrawal, see [reconciliation](../features/reconciliation.mdx)                    |
+
+Tin also reads `GET /settings/current` and skips its sweep when `SweepEnabled` is false.

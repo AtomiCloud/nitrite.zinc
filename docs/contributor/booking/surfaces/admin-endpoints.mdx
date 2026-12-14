@@ -1,0 +1,16 @@
+---
+title: 'Booking admin endpoints'
+description: 'Analysis, KTMB cost and FX settings, KTMB checks and priority settings'
+---
+
+Routes under `api/v1/Booking`, policy `OnlyAdmin`.
+
+| Group             | Routes                                                                                                                  |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Analysis          | `GET /stats`, `/analysis`, `/analysis/travel`, `/analysis/profit`, `/analysis/pnl`, `/pnl/terminal`, `/analysis/boosts` |
+| KTMB cost         | `GET /ktmb-cost/history`, `POST /ktmb-cost`                                                                             |
+| KTMB FX           | `GET /ktmb-fx`, `POST /ktmb-fx`                                                                                         |
+| KTMB check        | `POST /{id}/ktmb-check` (request), `GET /{id}/ktmb-check`                                                               |
+| Priority settings | `GET`/`POST /priority/settings`, `GET /priority/access`, `POST`/`DELETE /priority/access/{userId}`                      |
+
+The KTMB cost and FX settings feed the profit analysis and the partner invoice.

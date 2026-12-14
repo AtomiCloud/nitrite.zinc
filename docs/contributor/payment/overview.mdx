@@ -1,0 +1,32 @@
+---
+title: 'Payment'
+description: 'How zinc collects money through the Airwallex gateway and credits wallets'
+---
+
+A payment is money coming in through the gateway (Airwallex) to fund a user's wallet. Zinc creates a payment intent, the user pays at the gateway, and a signed webhook tells zinc the money was captured. Zinc then books the deposit and any gateway fee in the wallet ledger.
+
+Code lives in `Domain/Payment/` (rules) and `App/Modules/Payments/` (controller, repositories, Airwallex client, webhook, fee worker). The vocabulary is in [Payment vocabulary](../../developer/ul/payment.md).
+
+Zinc uses a separate Airwallex account for the SnatcherSeal platform. Credentials are settings and secrets only, and local runs use the sandbox or a fake gateway.
+
+## What this module owns
+
+- Payment records and their status history, see [deposit flow](./features/deposit.mdx).
+- Verifying and routing gateway webhooks, see [webhook processing](./features/webhook-processing.mdx).
+- The feature switches the site reads, see [payment features](./features/payment-features.mdx).
+- Gateway fee and KTMB top-up bookkeeping, see [gateway fee sync](./features/gateway-fee-sync.mdx).
+
+## What this module does not own
+
+- Wallet balances and ledger rows: the wallet and transaction modules.
+- Paying money out: the [withdrawal module](../withdrawal/overview.mdx). Its refunds and transfers arrive through the same webhook.
+- Card-on-file charges and refunds: owned by the card work; their webhook routes are acknowledged by the router and are not described here.
+
+## Map
+
+| Section                          | Start here                                                                   |
+| -------------------------------- | ---------------------------------------------------------------------------- |
+| [Features](./features/index.mdx) | Deposit, webhook processing, switches, fee sync                              |
+| [Concepts](./concepts/index.mdx) | Captured versus authorised, the gateway abstraction                          |
+| [Surfaces](./surfaces/index.mdx) | Payment endpoints and the webhook                                            |
+| Related                          | [Withdrawal](../withdrawal/overview.mdx), [Booking](../booking/overview.mdx) |

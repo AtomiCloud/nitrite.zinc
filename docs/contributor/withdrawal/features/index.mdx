@@ -1,0 +1,13 @@
+---
+title: 'Withdrawal -- Features'
+description: 'Feature map for the withdrawal module'
+---
+
+| Feature                                | Summary                                                          |
+| -------------------------------------- | ---------------------------------------------------------------- |
+| [Method policy](./method-policy.mdx)   | Which rails a new withdrawal may use, from admin settings        |
+| [Payout](./payout.mdx)                 | PayNow transfer: approve, Processing, settle by webhook          |
+| [Card refund](./card-refund.mdx)       | Refund fragments planned oldest payment first                    |
+| [Reconciliation](./reconciliation.mdx) | Sweeps that settle or park Processing withdrawals, plus the comb |
+
+All four share the [lifecycle](../concepts/lifecycle.mdx). Card refund also uses the [refundable pool](../concepts/refundable-pool.mdx).

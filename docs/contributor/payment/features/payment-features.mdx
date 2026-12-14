@@ -1,0 +1,22 @@
+---
+title: 'Payment features'
+description: 'Settings that switch wallet top-up, withdrawal and purchase, and the card feature'
+date: 2026-12-14
+status: stable
+tags: [payment, settings, feature-flags]
+concepts: []
+algorithms: []
+surfaces:
+  - ../surfaces/payment-endpoints.mdx
+---
+
+`GET Payment/features` is anonymous and returns four booleans the site uses to show or hide screens: `CardEnabled`, `WalletTopUp`, `WalletWithdrawal`, `WalletPurchase`. Code: `App/Modules/Payments/PaymentFeatures.cs`.
+
+| Switch                             | Guards                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------- |
+| `Payment:Wallet:TopUpEnabled`      | `POST Payment/{walletId}`                                                               |
+| `Payment:Wallet:WithdrawalEnabled` | `POST Withdrawal/{userId}`                                                              |
+| `Payment:Wallet:PurchaseEnabled`   | Paying a [booking](../../booking/features/purchase.mdx) or a paid boost from the wallet |
+| `Payment:Card:Enabled`             | Card setup and checkout (card work, not described here)                                 |
+
+A switched-off feature is a 404 `EntityNotFound` ("Feature disabled"), the same as a route that does not exist. Wallet purchase is the one exception: admins may still make assisted purchases whatever the switch says.

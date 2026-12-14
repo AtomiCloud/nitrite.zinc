@@ -1,0 +1,19 @@
+---
+title: 'Refundable pool'
+description: 'Per funding payment, what the gateway has not already sent back to the card'
+---
+
+Code: `Domain/Withdrawal/RefundPool.cs`, `RefundablePoolReader.cs`. The pool is pure arithmetic over three inputs.
+
+```text
+refundable = captured
+           - ( gateway non-failed refunds
+             + zinc active fragments the gateway does not show yet )
+```
+
+- The **gateway is the authority** on what already went back to a card. Refunds an admin issued by hand in the gateway dashboard exist only there, and planning a fragment against such a payment would create a refund the gateway can never make.
+- Zinc's own fragments count only while the gateway does not list them yet (planned but not sent, or sent with the response lost). A fragment counts as present at the gateway when a non-failed gateway refund carries its refund id or its request id, so nothing is counted twice.
+- A **failed** gateway refund does not match. The fragment keeps its claim until zinc records the failure, which errs toward a smaller pool, never a larger one.
+- Funding payments are the [captured payments](../../payment/concepts/captured-payment.mdx) inside the refund window (`WithdrawalOption.RefundWindowDays`, default 180).
+
+The pool feeds the [method policy](../features/method-policy.mdx) and the [card refund planner](../features/card-refund.mdx).

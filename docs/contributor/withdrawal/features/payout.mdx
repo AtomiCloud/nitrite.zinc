@@ -1,0 +1,33 @@
+---
+title: 'Payout'
+description: 'PayNow withdrawals are approved, sent to the gateway and settled by webhook or reconciliation'
+date: 2026-12-14
+status: stable
+tags: [withdrawal, paynow, payout]
+concepts:
+  - ../concepts/lifecycle.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/admin-endpoints.mdx
+  - ../surfaces/robot-endpoints.mdx
+---
+
+Code: `Domain/Withdrawal/Service.cs`, `App/Modules/Withdrawals/Data/AirwallexPayoutGateway.cs`, `WithdrawalReserve.cs`.
+
+## Flow
+
+1. **Create.** The user asks; the [method policy](./method-policy.mdx) allows PayNow; the amount sits in `WithdrawReserve`. Status `Pending`.
+2. **Approve.** `POST /{id}/approve` (admin or tin) creates a gateway transfer: `Pending` to `Processing`. The fee is snapshotted on the withdrawal's payout record.
+3. **Settle.** A `transfer.*` webhook completes the withdrawal. A failed transfer returns it to `Pending` (a redelivered failure is a no-op). A fee that equals or exceeds the amount is refused at approve, because no transfer may be sent for zero net; reject the withdrawal instead. The reserve collection books the payout and fee ledger rows.
+4. **Reconcile.** If the webhook never arrives, [reconciliation](./reconciliation.mdx) asks the gateway.
+
+## Manual resolutions (admin)
+
+| Action            | Use when                                                                                           | Result                      |
+| ----------------- | -------------------------------------------------------------------------------------------------- | --------------------------- |
+| Reject            | The request is refused, from `Pending` or `RequireManualIntervention`                              | Reserve returns to `Usable` |
+| Force-complete    | The money has already left and the gateway confirms it                                             | `Completed`                 |
+| Requeue           | Parked, and no live transfer exists at the gateway                                                 | Back to `Pending`           |
+| Complete (manual) | Paid outside the gateway; uploads a receipt. Allowed from `Pending` or `RequireManualIntervention` | `Completed`                 |
+
+A withdrawal stuck in `Processing` past the reconcile limit becomes `RequireManualIntervention`.
