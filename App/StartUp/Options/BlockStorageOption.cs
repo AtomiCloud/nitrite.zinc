@@ -24,11 +24,16 @@ public class BlockStorageOption
   [Required]
   public BlockStorageEndpoint Read { get; set; } = new();
 
-  [Required, MinLength(1)]
+  // Static credentials are OPTIONAL: leave BOTH empty to use the default AWS credential chain
+  // (EKS Pod Identity, IRSA, environment, instance role). Setting only one is a startup error.
   public string AccessKey { get; set; } = string.Empty;
 
-  [Required, MinLength(1)]
   public string SecretKey { get; set; } = string.Empty;
+
+  public bool UsesStaticCredentials => !string.IsNullOrEmpty(this.AccessKey) || !string.IsNullOrEmpty(this.SecretKey);
+
+  public bool CredentialsConsistent =>
+    string.IsNullOrEmpty(this.AccessKey) == string.IsNullOrEmpty(this.SecretKey);
 
   [Required]
   public bool UseSSL { get; set; } = false;

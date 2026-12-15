@@ -991,8 +991,6 @@
           "required": [
             "Write",
             "Read",
-            "AccessKey",
-            "SecretKey",
             "UseSSL",
             "EnsureBucketCreation",
             "Bucket",
@@ -1006,12 +1004,10 @@
               "$ref": "#/definitions/BlockStorage/definitions/BlockStorageEndpoint"
             },
             "AccessKey": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "SecretKey": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "UseSSL": {
               "type": "boolean"
@@ -1293,13 +1289,9 @@
       "title": "EncryptionOption",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "Secret"
-      ],
       "properties": {
         "Secret": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       }
     },
@@ -1337,6 +1329,39 @@
               "format": "int32",
               "maximum": 100,
               "minimum": 0
+            },
+            "MaxSetupsPerDay": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            },
+            "EmailTokenKey": {
+              "type": "string"
+            },
+            "EmailTokenValidDays": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 90,
+              "minimum": 1
+            },
+            "StrictConsentChecks": {
+              "type": "boolean"
+            },
+            "ThreeDsSuccessValues": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "BookingsEnabled": {
+              "type": "boolean"
+            },
+            "DeclineEmailWindowHours": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 168.0,
+              "minimum": 1.0
             }
           }
         },

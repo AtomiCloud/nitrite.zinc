@@ -23,6 +23,8 @@ Cache:
   STREAM:
     Endpoints:
       - 127.0.0.1:16379
+Encryption:
+  Secret: 'local-dev-only-secret-0123456789' # 32 bytes; local landscape only
 BlockStorage:
   MAIN:
     Read:

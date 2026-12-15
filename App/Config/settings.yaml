@@ -178,6 +178,9 @@ Cache:
     SyncTimeout: 5000
 BlockStorage:
   MAIN:
+    # Static keys are for local MinIO. On AWS leave BOTH empty (set the env vars
+    # Atomi_BlockStorage__MAIN__AccessKey / __SecretKey to empty) and the app uses the default
+    # AWS credential chain, i.e. EKS Pod Identity. Setting only one of them is a startup error.
     AccessKey: 'admin'
     SecretKey: 'supersecret'
     Bucket: 'nitrite-zinc-main-storage'
@@ -192,6 +195,12 @@ BlockStorage:
     Policy: Private
     UseSSL: true
     EnsureBucketCreation: false
+
+# Application-level encryption key (AES). REQUIRED, with NO default: the app refuses to start
+# naming Encryption:Secret if it is empty. Supply it as the environment variable
+# Atomi_Encryption__Secret (exactly 16, 24 or 32 ASCII characters) from the secret store.
+Encryption:
+  Secret: ''
 
 # external
 HttpClient:
