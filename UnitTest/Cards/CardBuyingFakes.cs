@@ -323,12 +323,42 @@ public sealed class FakePayGateway : ICardPaymentGateway
   public readonly List<CardAuthRequest> Auths = [];
   public readonly List<string> Voids = [];
   public readonly List<string> Captures = [];
-  public Func<CardRefund, RefundOutcome> RefundAnswer = r => new RefundOutcome { Kind = RefundKind.Created, RefundId = "rf_" + r.Id.ToString("N") };
-  public Func<string, RefundOutcome> GetRefundAnswer = id => new RefundOutcome { Kind = RefundKind.Created, RefundId = id, Status = CardRefundStatus.Settled };
+  // the refund the (fake) gateway holds: its answers echo it, like the real gateway's own refund object
+  public CardRefund? Known;
+
+  private RefundOutcome Echo(string id, RefundKind kind, CardRefundStatus status) =>
+    new()
+    {
+      Kind = kind,
+      RefundId = id,
+      Status = status,
+      Reason = kind == RefundKind.Refused ? "gateway_failed" : null,
+      PaymentIntentId = this.Known?.IntentId,
+      Amount = this.Known?.Amount,
+      Currency = "SGD",
+      RequestId = this.Known?.RequestId,
+    };
+
+  public Func<CardRefund, RefundOutcome> RefundAnswer = null!;
+  public Func<string, RefundOutcome> GetRefundAnswer = null!;
   public readonly List<string> Refunds = [];
+
+  public FakePayGateway()
+  {
+    this.RefundAnswer = r =>
+    {
+      this.Known = r;
+      return this.Echo("rf_" + r.Id.ToString("N"), RefundKind.Created, CardRefundStatus.Accepted);
+    };
+    this.GetRefundAnswer = id => this.Echo(id, RefundKind.Created, CardRefundStatus.Settled);
+  }
+
+  // an answer for the refund the gateway holds (Known), with a chosen status
+  public RefundOutcome Seen(string id, RefundKind kind, CardRefundStatus status = CardRefundStatus.Settled) => this.Echo(id, kind, status);
 
   public Task<RefundOutcome> Refund(CardRefund refund)
   {
+    this.Known = refund;
     this.Refunds.Add(refund.RequestId);
     return Task.FromResult(this.RefundAnswer(refund));
   }

@@ -170,6 +170,8 @@ public class CardRefundRepository(
       var n = await db
         .CardRefunds.Where(x =>
           x.Id == id
+          // a refund id that differs from the one already recorded is another refund: never merged into this row
+          && (gatewayRefundId == null || x.AirwallexRefundId == null || x.AirwallexRefundId == gatewayRefundId)
           && (
             (target == Accepted && x.Status == Requested)
             || (target == Settled && (x.Status == Requested || x.Status == Accepted))
@@ -213,6 +215,10 @@ public class CardRefundRepository(
       var bookingId = await db.CardRefunds.AsNoTracking().Where(x => x.Id == id).Select(x => x.BookingId).FirstOrDefaultAsync();
       if (bookingId == Guid.Empty)
         return false;
+      // lock and move in ONE transaction, so the status checked is the status moved
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
       await this.LockUserOf(bookingId);
       var n = await db
         .CardRefunds.Where(x => x.Id == id && x.Status == Failed)
@@ -223,6 +229,8 @@ public class CardRefundRepository(
             .SetProperty(x => x.FailureReason, (string?)null)
             .SetProperty(x => x.UpdatedAt, now)
         );
+      if (tx != null)
+        await tx.CommitAsync();
       return n == 1;
     }
     catch (Exception e)
@@ -292,12 +300,12 @@ public class CardRefundRepository(
     {
       var now = this.Now;
       var cur = await db.CardRefunds.AsNoTracking().Where(x => x.Id == id).Select(x => x.Attempts).FirstOrDefaultAsync();
-      var attempts = cur + 1;
-      var next = now.AddMinutes(Math.Min(Math.Pow(2, Math.Min(attempts, 10)), 60));
+      var next = now.AddMinutes(Math.Min(Math.Pow(2, Math.Min(cur + 1, 10)), 60));
+      // the count is incremented IN the statement (two concurrent unclear attempts both count)
       await db
         .CardRefunds.Where(x => x.Id == id && x.Status == Requested)
-        .ExecuteUpdateAsync(s => s.SetProperty(x => x.Attempts, attempts).SetProperty(x => x.NextAttemptAt, next).SetProperty(x => x.UpdatedAt, now));
-      return attempts;
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.Attempts, x => x.Attempts + 1).SetProperty(x => x.NextAttemptAt, next).SetProperty(x => x.UpdatedAt, now));
+      return await db.CardRefunds.AsNoTracking().Where(x => x.Id == id).Select(x => x.Attempts).FirstOrDefaultAsync();
     }
     catch (Exception e)
     {

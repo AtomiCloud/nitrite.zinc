@@ -287,22 +287,22 @@ public class AirwallexCardPaymentGateway(
       if (r.IsSuccess())
       {
         var x = r.SuccessOrDefault()!;
-        // never trust a refund of some other amount / intent
-        if (x.Amount != refund.Amount || (x.PaymentIntentId != null && x.PaymentIntentId != refund.IntentId))
-          return await this.FindByRequest(refund);
-        return Read(x);
+        // never trust a refund of some other amount / intent / currency / request: look for OUR request id instead
+        var read = Read(x);
+        return CardRefundService.IsOurs(refund, read) ? read : await this.FindByRequest(refund);
       }
       // every create failure is ambiguous (the refund may exist): look for OUR request id before judging
       var found = await this.FindByRequest(refund);
       if (found.Kind != RefundKind.Unknown)
         return found;
+      // a 4xx is the gateway's rejection; only OUR code is kept, never the gateway's own diagnostic text
       return r.FailureOrDefault() is RefundCreateFailedException e && e.Message.StartsWith("Airwallex refund creation failed (4", StringComparison.Ordinal)
-        ? new RefundOutcome { Kind = RefundKind.Refused, Reason = e.Diagnostic.Length > 120 ? e.Diagnostic[..120] : e.Diagnostic }
+        ? new RefundOutcome { Kind = RefundKind.Refused, Reason = "gateway_rejected" }
         : found;
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Refund {Request} failed unexpectedly", refund.RequestId);
+      logger.LogError("Refund {Request} failed unexpectedly ({Type})", refund.RequestId, e.GetType().Name);
       return new RefundOutcome { Kind = RefundKind.Unknown };
     }
   }
@@ -318,7 +318,7 @@ public class AirwallexCardPaymentGateway(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Refund lookup {RefundId} failed unexpectedly", gatewayRefundId);
+      logger.LogError("Refund lookup {RefundId} failed unexpectedly ({Type})", gatewayRefundId, e.GetType().Name);
       return new RefundOutcome { Kind = RefundKind.Unknown };
     }
   }
@@ -337,13 +337,26 @@ public class AirwallexCardPaymentGateway(
   {
     var s = CardRefundService.Map(x.Status ?? "");
     if (s == CardRefundStatus.Failed)
-      return new RefundOutcome { Kind = RefundKind.Refused, RefundId = x.Id, Reason = "gateway_failed" };
+      return new RefundOutcome
+      {
+        Kind = RefundKind.Refused,
+        RefundId = x.Id,
+        Reason = "gateway_failed",
+        PaymentIntentId = x.PaymentIntentId,
+        Amount = x.Amount,
+        Currency = x.Currency,
+        RequestId = x.RequestId,
+      };
     return new RefundOutcome
     {
       Kind = RefundKind.Created,
       RefundId = x.Id,
       Status = s ?? CardRefundStatus.Accepted,
       Arn = x.AcquirerReferenceNumber,
+      PaymentIntentId = x.PaymentIntentId,
+      Amount = x.Amount,
+      Currency = x.Currency,
+      RequestId = x.RequestId,
     };
   }
 

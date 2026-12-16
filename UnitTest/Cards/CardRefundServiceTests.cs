@@ -231,12 +231,17 @@ public class CardRefundServiceTests
     var r = await h.Requested();
     await h.Svc.Send(r);
 
-    (await h.Svc.OnEvent(r.RequestId, "rf_1", "SETTLED", "ARN123")).Should().BeTrue();
+    var gid = h.Repo.Rows.Single().AirwallexRefundId!;
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled) with { Arn = "ARN123" };
+
+    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED", "ARN123")).Should().BeTrue();
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
     h.Repo.Rows.Single().Arn.Should().Be("ARN123");
 
-    (await h.Svc.OnEvent(r.RequestId, "rf_1", "ACCEPTED", null)).Should().BeFalse("backwards");
-    (await h.Svc.OnEvent(r.RequestId, "rf_1", "FAILED", null)).Should().BeFalse("a settled refund never fails");
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Accepted);
+    (await h.Svc.OnEvent(r.RequestId, gid, "ACCEPTED", null)).Should().BeFalse("backwards");
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
+    (await h.Svc.OnEvent(r.RequestId, gid, "FAILED", null)).Should().BeFalse("a settled refund never fails");
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
   }
 
@@ -253,6 +258,53 @@ public class CardRefundServiceTests
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
   }
 
+  [Theory]
+  [InlineData("int_other", 18, "SGD", null)]
+  [InlineData("int_1", 17, "SGD", null)]
+  [InlineData("int_1", 18, "USD", null)]
+  [InlineData("int_1", 18, "SGD", "ssr_somebodyelse")]
+  public async Task A_webhook_whose_refund_is_not_ours_moves_nothing(string intent, int amount, string currency, string? request)
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r with { Status = CardRefundStatus.Requested });
+    var row = h.Repo.Rows.Single();
+    h.Repo.Rows[0] = row with { Status = CardRefundStatus.Requested };
+    var gid = row.AirwallexRefundId!;
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled) with { PaymentIntentId = intent, Amount = amount, Currency = currency, RequestId = request ?? r.RequestId };
+
+    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED", null)).Should().BeFalse();
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+  }
+
+  [Fact]
+  public async Task A_webhook_for_another_gateway_refund_id_than_the_recorded_one_is_ignored()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Requested };
+
+    (await h.Svc.OnEvent(r.RequestId, "rf_someone_else", "SETTLED", null)).Should().BeFalse();
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+  }
+
+  [Fact]
+  public async Task A_create_answer_for_another_amount_is_never_taken_as_our_refund()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Gw.RefundAnswer = x => h.Gw.Seen("rf_x", RefundKind.Created, CardRefundStatus.Accepted) with { Amount = x.Amount + 1, PaymentIntentId = x.IntentId, RequestId = x.RequestId };
+
+    await h.Svc.Send(r);
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested, "not ours: retried, not recorded");
+    h.Repo.Rows.Single().AirwallexRefundId.Should().BeNull();
+    h.Mail.RefundSent.Should().BeEmpty();
+  }
+
   [Fact]
   public async Task A_failed_event_parks_the_refund_for_the_admin()
   {
@@ -260,7 +312,8 @@ public class CardRefundServiceTests
     var r = await h.Requested();
     await h.Svc.Send(r);
 
-    await h.Svc.OnEvent(r.RequestId, "rf_1", "FAILED", null);
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
+    await h.Svc.OnEvent(r.RequestId, h.Repo.Rows.Single().AirwallexRefundId, "FAILED", null);
 
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
     (await h.Svc.List(CardRefundStatus.Failed, 10)).SuccessOrDefault()!.Should().ContainSingle();
@@ -274,7 +327,11 @@ public class CardRefundServiceTests
     h.Gw.RefundAnswer = _ => new RefundOutcome { Kind = RefundKind.Unknown };
     await h.Svc.Send(r);
     h.Repo.Backoffs.Clear();
-    h.Gw.RefundAnswer = x => new RefundOutcome { Kind = RefundKind.Created, RefundId = "rf_9" };
+    h.Gw.RefundAnswer = x =>
+    {
+      h.Gw.Known = x;
+      return h.Gw.Seen("rf_9", RefundKind.Created, CardRefundStatus.Accepted);
+    };
 
     (await h.Svc.RetryOpen(DateTime.UtcNow)).Should().Be(1);
 
@@ -288,6 +345,7 @@ public class CardRefundServiceTests
     var h = new Harness();
     var r = await h.Requested();
     h.Repo.Rows[0] = h.Repo.Rows[0] with { AirwallexRefundId = "rf_1" };
+    h.Gw.Known = h.Repo.Rows[0];
 
     (await h.Svc.RetryOpen(DateTime.UtcNow)).Should().Be(1);
 

@@ -59,7 +59,15 @@ public record RefundOutcome
   public string? RefundId { get; init; }
   public CardRefundStatus Status { get; init; } = CardRefundStatus.Accepted;
   public string? Arn { get; init; }
+
+  // a short code of ours, never the gateway's own text
   public string? Reason { get; init; }
+
+  // what the gateway says this refund is, so a caller can check it is OURS before it believes the status
+  public string? PaymentIntentId { get; init; }
+  public decimal? Amount { get; init; }
+  public string? Currency { get; init; }
+  public string? RequestId { get; init; }
 }
 
 public interface ICardRefundRepository
@@ -153,6 +161,16 @@ public class CardRefundService(
   public Task<Result<IReadOnlyList<CardRefund>>> List(CardRefundStatus status, int limit) =>
     refunds.ListByStatus(status, limit);
 
+  // the gateway's answer settles OUR refund only when it is about our intent, amount and currency (and, when it says
+  // so, our request id): anything else is somebody else's refund and proves nothing about ours
+  public static bool IsOurs(CardRefund r, RefundOutcome o) =>
+    !string.IsNullOrWhiteSpace(o.RefundId)
+    && r.IntentId != null
+    && o.PaymentIntentId == r.IntentId
+    && o.Amount == r.Amount
+    && o.Currency == "SGD"
+    && (o.RequestId == null || o.RequestId == r.RequestId);
+
   public async Task Send(CardRefund refund)
   {
     try
@@ -162,8 +180,16 @@ public class CardRefundService(
       var o = await gateway.Refund(refund);
       switch (o.Kind)
       {
+        case RefundKind.Created when !IsOurs(refund, o):
+          logger.LogError("Refund {RefundId}: the gateway answered with a refund that is not ours; treated as unclear", refund.Id);
+          await this.Unclear(refund);
+          break;
         case RefundKind.Created:
           await this.Moved(await refunds.Apply(refund.Id, o.Status, o.RefundId, o.Arn, null));
+          break;
+        case RefundKind.Refused when o.RefundId != null && !IsOurs(refund, o):
+          logger.LogError("Refund {RefundId}: the gateway answered with a refund that is not ours; treated as unclear", refund.Id);
+          await this.Unclear(refund);
           break;
         case RefundKind.Refused:
           logger.LogError("Refund {RefundId} (booking {BookingId}) was refused: {Reason}", refund.Id, refund.BookingId, o.Reason);
@@ -176,7 +202,7 @@ public class CardRefundService(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Sending refund {RefundId} failed unexpectedly; the worker retries", refund.Id);
+      logger.LogError("Sending refund {RefundId} failed unexpectedly ({Type}); the worker retries", refund.Id, e.GetType().Name);
     }
   }
 
@@ -206,21 +232,39 @@ public class CardRefundService(
     var card = (await cards.GetById(r.SavedCardId)).SuccessOrDefault();
     var sent = await mail.NotifyCardRefundSent(new CardRefundNotice { Booking = booking, Card = card, Amount = r.Amount });
     if (sent.IsFailure())
-      logger.LogError(sent.FailureOrDefault(), "Could not send the refund-sent email for refund {RefundId}", r.Id);
+      logger.LogError("Could not send the refund-sent email for refund {RefundId} ({Type})", r.Id, sent.FailureOrDefault()?.GetType().Name);
   }
 
+  // The event only says WHICH refund to look at: the status that is applied is what the gateway answers when asked
+  // about that refund id, and only when the answer is ours (intent, amount, currency, request id).
   public async Task<bool> OnEvent(string requestId, string? gatewayRefundId, string status, string? arn)
   {
     if (!requestId.StartsWith("ssr_", StringComparison.Ordinal) || !Guid.TryParseExact(requestId[4..], "N", out var id))
       return false;
-    var to = Map(status);
-    if (to == null)
+    if (string.IsNullOrWhiteSpace(gatewayRefundId) || Map(status) == null)
       return false;
-    var moved = await refunds.Apply(id, to.Value, gatewayRefundId, arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
+    var row = await refunds.Get(id);
+    if (row.IsFailure() || row.SuccessOrDefault() is not { } ours)
+      return false;
+    if (ours.AirwallexRefundId != null && ours.AirwallexRefundId != gatewayRefundId)
+    {
+      logger.LogError("Refund {RefundId}: an event for another gateway refund id was ignored", id);
+      return false;
+    }
+    var seen = await gateway.GetRefund(gatewayRefundId);
+    if (seen.Kind == RefundKind.Unknown)
+      return false;
+    if (seen.RefundId != gatewayRefundId || !IsOurs(ours, seen))
+    {
+      logger.LogError("Refund {RefundId}: an event whose refund is not ours (intent, amount or currency) was ignored", id);
+      return false;
+    }
+    var to = seen.Kind == RefundKind.Refused ? CardRefundStatus.Failed : seen.Status;
+    var moved = await refunds.Apply(id, to, gatewayRefundId, seen.Arn ?? arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
     if (moved.IsFailure())
       return false;
     if (to == CardRefundStatus.Failed && moved.SuccessOrDefault() != null)
-      logger.LogError("Refund {RefundId} ended as {Status} at the gateway", id, status);
+      logger.LogError("Refund {RefundId} ended as failed at the gateway", id);
     await this.Moved(moved);
     return moved.SuccessOrDefault() != null;
   }
@@ -243,7 +287,7 @@ public class CardRefundService(
     var list = await refunds.ListOpen(olderThan, limit);
     if (list.IsFailure())
     {
-      logger.LogError(list.FailureOrDefault(), "Could not list open refunds");
+      logger.LogError("Could not list open refunds ({Type})", list.FailureOrDefault()?.GetType().Name);
       return 0;
     }
     var n = 0;
@@ -252,12 +296,12 @@ public class CardRefundService(
       if (r.AirwallexRefundId != null)
       {
         var seen = await gateway.GetRefund(r.AirwallexRefundId);
-        if (seen.Kind == RefundKind.Created)
-          await this.Moved(await refunds.Apply(r.Id, seen.Status, seen.RefundId, seen.Arn, null));
-        else if (seen.Kind == RefundKind.Refused)
-          await refunds.Apply(r.Id, CardRefundStatus.Failed, null, null, seen.Reason);
-        else
+        if (seen.Kind == RefundKind.Unknown || seen.RefundId != r.AirwallexRefundId || !IsOurs(r, seen))
           await refunds.Backoff(r.Id);
+        else if (seen.Kind == RefundKind.Created)
+          await this.Moved(await refunds.Apply(r.Id, seen.Status, seen.RefundId, seen.Arn, null));
+        else
+          await refunds.Apply(r.Id, CardRefundStatus.Failed, null, null, seen.Reason);
       }
       else
         await this.Send(r);
@@ -287,11 +331,11 @@ public class CardRefundService(
       var card = (await cards.GetById(refund.SavedCardId)).SuccessOrDefault();
       var r = await mail.NotifyCardTerminated(new CardRefundNotice { Booking = booking, Card = card, Amount = refund.Amount });
       if (r.IsFailure())
-        logger.LogError(r.FailureOrDefault(), "Failed to notify booking terminated (card)");
+        logger.LogError("Failed to notify booking terminated (card) ({Type})", r.FailureOrDefault()?.GetType().Name);
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed to notify booking terminated (card)");
+      logger.LogError("Failed to notify booking terminated (card) ({Type})", e.GetType().Name);
     }
   }
 }

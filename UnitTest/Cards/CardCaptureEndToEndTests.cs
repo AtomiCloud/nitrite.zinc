@@ -1282,13 +1282,36 @@ public class CardCaptureEndToEndTests
     var svc = Refunds(w);
     var (id, r) = await Requested(w, svc);
     await svc.Send(r);
+    var gid = (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).AirwallexRefundId!;
+    // the gateway itself settles the refund (the fake advances its stored refund, then posts its own webhook)
+    using (var http = new HttpClient())
+      await http.PostAsJsonAsync(Fake + "/_fake/webhook", new { name = "refund.settled", objectId = gid });
 
-    (await svc.OnEvent(r.RequestId, null, "SETTLED", "ARN-1")).Should().BeTrue();
-    (await svc.OnEvent(r.RequestId, null, "FAILED", null)).Should().BeFalse();
+    (await svc.OnEvent(r.RequestId, gid, "SETTLED", null)).Should().BeTrue();
+    (await svc.OnEvent(r.RequestId, gid, "FAILED", null)).Should().BeFalse("the gateway says it is settled");
 
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
     row.Status.Should().Be((byte)CardRefundStatus.Settled);
-    row.Arn.Should().Be("ARN-1");
+    row.Arn.Should().NotBeNullOrEmpty("the gateway's own acquirer reference");
+  }
+
+  [Fact]
+  public async Task A_later_event_for_another_gateway_refund_never_replaces_the_recorded_one()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+    (await repo.Apply(r.Id, CardRefundStatus.Accepted, "rf_first", null, null)).SuccessOrDefault().Should().NotBeNull();
+
+    var other = await repo.Apply(r.Id, CardRefundStatus.Settled, "rf_other", "ARN-X", null);
+
+    other.SuccessOrDefault().Should().BeNull("another refund's id is not merged into this row");
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.AirwallexRefundId.Should().Be("rf_first");
+    row.Status.Should().Be((byte)CardRefundStatus.Accepted);
   }
 
   [Fact]
