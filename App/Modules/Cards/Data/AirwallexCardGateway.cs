@@ -34,12 +34,23 @@ public class AirwallexCardGateway(AirWallexClient client) : ICardGateway
     return r.IsFailure() ? Down(r.FailureOrDefault()) : r.SuccessOrDefault()!.ClientSecret;
   }
 
-  public async Task<Result<ConsentView?>> GetConsent(string consentId)
+  public async Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true)
   {
     var r = await client.GetPaymentConsent(consentId);
     if (r.IsFailure())
       return Down(r.FailureOrDefault());
-    return r.SuccessOrDefault()?.ToView();
+    var consent = r.SuccessOrDefault();
+    var view = consent?.ToView();
+    if (consent == null || view == null)
+      return view;
+    // the consent itself carries no 3DS outcome: it is on the initial payment attempt (only needed once VERIFIED)
+    if (!read3ds || !view.IsVerified || string.IsNullOrWhiteSpace(consent.InitialPaymentIntentId))
+      return view;
+    var intent = await client.GetCardIntent(consent.InitialPaymentIntentId);
+    if (intent.IsFailure())
+      return Down(intent.FailureOrDefault());
+    var outcome = intent.SuccessOrDefault()?.LatestPaymentAttempt?.AuthenticationData?.DsData?.Outcome();
+    return view with { ThreeDsResult = outcome };
   }
 
   public async Task<Result<Unit>> DisableConsent(string consentId, string requestId)
@@ -64,7 +75,6 @@ public static class ConsentMapper
       Last4 = c.PaymentMethod?.Card?.Last4,
       ExpMonth = Int(c.PaymentMethod?.Card?.ExpiryMonth),
       ExpYear = Int(c.PaymentMethod?.Card?.ExpiryYear),
-      ThreeDsResult = c.ThreeDsResult,
       NextTriggeredBy = c.NextTriggeredBy,
       MerchantTriggerReason = c.MerchantTriggerReason,
       CreatedAt = c.CreatedAtUtc,

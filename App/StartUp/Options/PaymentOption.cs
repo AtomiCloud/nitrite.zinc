@@ -107,8 +107,12 @@ public class CardOption
   // false = status VERIFIED alone, for a sandbox that does not return those fields
   public bool StrictConsentChecks { get; set; } = true;
 
-  // 3DS outcomes that count as success in strict mode; anything else (or nothing) = not verified
-  public string[] ThreeDsSuccessValues { get; set; } = ["AUTHENTICATED", "SUCCESS", "SUCCEEDED", "PASSED", "Y"];
+  // strict mode also requires a successful 3DS outcome (read from the consent's initial payment attempt); false relaxes
+  // only that, never the merchant / unscheduled / setup_ref checks
+  public bool Require3ds { get; set; } = true;
+
+  // 3DS outcomes (EMV status letters) that count as success in strict mode: Y authenticated, A attempted
+  public string[] ThreeDsSuccessValues { get; set; } = ["Y", "A"];
   // ROLLOUT GATE for CARD BOOKINGS, separate from Enabled (saving a card): stays false until
   // capture/void (WP6), refunds (WP7) and the tin seat hand-off (WP8) are live
   public bool BookingsEnabled { get; set; } = false;

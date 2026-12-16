@@ -88,6 +88,10 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
   public Task<Result<int>> CountSetupsSince(string userId, DateTime since) =>
     Task.FromResult(this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since).ToResult());
 
+  public readonly HashSet<string> UnregisteredUsers = [];
+
+  public Task<Result<bool>> UserExists(string userId) => Task.FromResult((!this.UnregisteredUsers.Contains(userId)).ToResult());
+
   public Task<Result<string?>> GetCustomerId(string userId) =>
     Task.FromResult(this.Customers.GetValueOrDefault(userId).ToResult());
 
@@ -345,7 +349,15 @@ public sealed class FakeCardGateway : ICardGateway
   public Task<Result<string>> CreateClientSecret(string customerId) =>
     Task.FromResult(this.Down ? this.Unavailable<string>() : $"secret_{customerId}".ToResult());
 
-  public Task<Result<ConsentView?>> GetConsent(string consentId) =>
+  public bool? LastRead3ds;
+
+  public Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true)
+  {
+    this.LastRead3ds = read3ds;
+    return this.GetConsentCore(consentId);
+  }
+
+  private Task<Result<ConsentView?>> GetConsentCore(string consentId) =>
     Task.FromResult(
       this.Down ? this.Unavailable<ConsentView?>() : this.Consents.GetValueOrDefault(consentId).ToResult()
     );
@@ -360,7 +372,7 @@ public sealed class FakeCardGateway : ICardGateway
     return Task.FromResult(new Unit().ToResult());
   }
 
-  public ConsentView Verified(string customerId, string id, string last4 = "4242", string? threeDs = "AUTHENTICATED", string? setupRef = null)
+  public ConsentView Verified(string customerId, string id, string last4 = "4242", string? threeDs = "Y", string? setupRef = null)
   {
     var v = new ConsentView
     {

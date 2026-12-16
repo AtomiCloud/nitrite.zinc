@@ -79,7 +79,7 @@ public class CardRepositoryPostgresTests
       Last4 = last4,
       ExpMonth = 12,
       ExpYear = 2030,
-      ThreeDsResult = "AUTHENTICATED",
+      ThreeDsResult = "Y",
     };
 
   private static string Cst() => "cst_" + Guid.NewGuid().ToString("N");

@@ -18,6 +18,10 @@ public record CardSettings
   // verify 3DS + merchant/unscheduled on a consent (see ConsentVerification); false = status VERIFIED only
   public bool StrictConsentChecks { get; init; } = true;
 
+  // strict mode also requires a successful 3DS outcome; false relaxes ONLY that (the merchant / unscheduled / setup_ref
+  // checks stay), for issuers that go frictionless without running 3DS
+  public bool Require3ds { get; init; } = true;
+
   // 3DS outcomes that count as success in strict mode (anything else = not verified)
   public IReadOnlyCollection<string> ThreeDsSuccessValues { get; init; } = ConsentVerification.DefaultThreeDsSuccess;
   // the whole create + confirm inside Booking buying/{id}

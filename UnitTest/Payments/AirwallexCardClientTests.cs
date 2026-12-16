@@ -160,7 +160,7 @@ public class AirwallexCardClientTests
       Json(
         """
         {"id":"cst_1","customer_id":"cus_1","status":"VERIFIED","next_triggered_by":"merchant",
-         "merchant_trigger_reason":"unscheduled","three_ds_result":"AUTHENTICATED",
+         "merchant_trigger_reason":"unscheduled","initial_payment_intent_id":"int_init_1",
          "payment_method":{"id":"mtd_1","type":"card","card":{"brand":"visa","last4":"4242","expiry_month":"12","expiry_year":"2030"}}}
         """
       )
@@ -172,7 +172,7 @@ public class AirwallexCardClientTests
     c.NextTriggeredBy.Should().Be("merchant");
     c.PaymentMethod!.Card!.Last4.Should().Be("4242");
     c.PaymentMethod.Id.Should().Be("mtd_1");
-    c.ThreeDsResult.Should().Be("AUTHENTICATED");
+    c.InitialPaymentIntentId.Should().Be("int_init_1");
     h.Requests.Single().PathAndQuery.Should().Be("/api/v1/pa/payment_consents/cst_1");
   }
 

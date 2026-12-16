@@ -95,7 +95,7 @@ public class CardServiceCompleteTests
     card.Last4.Should().Be("4242");
     card.Brand.Should().Be("visa");
     card.ExpMonth.Should().Be(12);
-    card.ThreeDsResult.Should().Be("AUTHENTICATED");
+    card.ThreeDsResult.Should().Be("Y");
     (await h.Service.GetCurrent("u1")).SuccessOrDefault()!.Id.Should().Be(setup.Id);
   }
 

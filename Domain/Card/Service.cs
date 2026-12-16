@@ -39,6 +39,13 @@ public class CardService(
         $"At most {settings.MaxSetupsPerDay} card setups per day"
       );
 
+    // a signed-in user with no row here (never registered): refused BEFORE any gateway call, so no customer is created
+    var exists = await repo.UserExists(userId);
+    if (exists.IsFailure())
+      return exists.FailureOrDefault()!;
+    if (!exists.SuccessOrDefault())
+      return Fail<CardSetup>(CardFailureKind.Conflict, CardCodes.UserNotRegistered, "Register your account before adding a card");
+
     var customer = await this.CustomerOf(userId);
     if (customer.IsFailure())
       return customer.FailureOrDefault()!;
@@ -112,7 +119,7 @@ public class CardService(
 
     // when the gateway snapshot below is read: an older snapshot never overrides a newer one
     var readAt = clock.GetUtcNow().UtcDateTime;
-    var consent = await gateway.GetConsent(consentId);
+    var consent = await gateway.GetConsent(consentId, settings.StrictConsentChecks && settings.Require3ds);
     if (consent.IsFailure())
       return consent.FailureOrDefault()!;
     var view = consent.SuccessOrDefault();
@@ -135,7 +142,7 @@ public class CardService(
       return belongs;
     // from here ONE locked repository call decides: it takes the per-user guard, re-reads the rows,
     // and records / rejects / activates / revokes. Nothing below rests on the rows read above.
-    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues);
+    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues, settings.Require3ds);
     var resolved = await repo.ResolveConsent(
       new ConsentClaim
       {
@@ -395,7 +402,7 @@ public class CardService(
       logger.LogInformation("Consent {ConsentId} belongs to an unknown customer, ignored", consentId);
       return new Unit();
     }
-    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues);
+    var verdict = ConsentVerification.Evaluate(view, settings.StrictConsentChecks, settings.ThreeDsSuccessValues, settings.Require3ds);
     // ONE locked decision (see ICardRepository.ResolveConsent): activate / record / revoke
     var resolved = await repo.ResolveConsent(
       new ConsentClaim

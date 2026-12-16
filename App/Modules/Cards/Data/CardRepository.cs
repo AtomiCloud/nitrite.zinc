@@ -115,6 +115,19 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
   }
 
+  public async Task<Result<bool>> UserExists(string userId)
+  {
+    try
+    {
+      return await db.Users.AsNoTracking().AnyAsync(x => x.Id == userId && x.WipedAt == null);
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to check the user row of {UserId}", userId);
+      return CardDependency.From(e);
+    }
+  }
+
   public async Task<Result<string?>> GetCustomerId(string userId)
   {
     try
