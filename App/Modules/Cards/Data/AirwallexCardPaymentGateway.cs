@@ -297,7 +297,8 @@ public class AirwallexCardPaymentGateway(
       }
       var code = (r.FailureOrDefault() as AirwallexCardApiException)?.Code;
       var seen = await client.GetCardIntent(charge.IntentId);
-      if (seen.IsFailure() || seen.SuccessOrDefault() is not { } now)
+      // evidence about ANOTHER intent never settles this charge
+      if (seen.IsFailure() || seen.SuccessOrDefault() is not { } now || now.Id != charge.IntentId)
         return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
       if (IsFullCapture(now, charge))
         return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
@@ -315,7 +316,7 @@ public class AirwallexCardPaymentGateway(
       )
         return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_expired" };
       // still holding, and the card side said no: a refusal, and the hold must be released
-      if (now.Status == "REQUIRES_CAPTURE" && code != null && CaptureRefusalCodes.Contains(code))
+      if (now.Status == "REQUIRES_CAPTURE" && now.CapturedAmount == 0 && code != null && CaptureRefusalCodes.Contains(code))
         return new CaptureOutcome { Kind = CaptureKind.Refused, Code = code, HoldOpen = true };
       // anything else (auth, validation, 5xx, timeout, partial capture): operational, retried with the same ssk_ key
       return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
@@ -328,7 +329,7 @@ public class AirwallexCardPaymentGateway(
   }
 
   private static bool IsFullCapture(AirwallexCardIntentRes i, CardCharge c) =>
-    i.Status == "SUCCEEDED" && i.CapturedAmount == c.Amount && i.Currency == Currency;
+    i.Id == c.IntentId && i.Status == "SUCCEEDED" && i.CapturedAmount == c.Amount && i.Currency == Currency;
 
   public async Task<bool> Void(Guid chargeId, string intentId)
   {

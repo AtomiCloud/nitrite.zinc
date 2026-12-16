@@ -413,6 +413,38 @@ public class AirwallexCardPaymentGatewayTests
   }
 
   [Fact]
+  public async Task APartialCaptureThatTheCardAlsoRefusedIsRetriedNeverReleased()
+  {
+    // Arrange
+    var g = CaptureGateway(
+      HttpStatusCode.BadRequest,
+      """{"code":"issuer_declined"}""",
+      """{"id":"int_1","amount":26.4,"captured_amount":10,"currency":"SGD","status":"REQUIRES_CAPTURE"}"""
+    );
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Unknown);
+    o.HoldOpen.Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task EvidenceAboutAnotherIntentNeverSettlesTheCharge()
+  {
+    // Arrange
+    const string other = """{"id":"int_other","amount":26.4,"captured_amount":26.4,"currency":"SGD","status":"SUCCEEDED"}""";
+    var g = CaptureGateway(HttpStatusCode.OK, other, other);
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Unknown);
+  }
+
+  [Fact]
   public async Task AnAuthErrorOnCaptureIsOperationalAndRetriedNotRefused()
   {
     // Arrange
