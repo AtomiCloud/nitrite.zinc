@@ -1,3 +1,10 @@
+## [1.80.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.79.1...v1.80.0) (2026-12-16)
+
+
+### ✨ Features ✨
+
+* **booking:** idempotent purchase + card payment summary on booking reads ([#27](https://github.com/AtomiCloud/nitrite.zinc/issues/27)) ([52f3ac1](https://github.com/AtomiCloud/nitrite.zinc/commit/52f3ac17e921c00e83f72aec7b7c5e128f9a3685))
+
 ## [1.79.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.79.0...v1.79.1) (2026-12-16)
 
 
