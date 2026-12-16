@@ -72,8 +72,8 @@ fi
 cache=()
 if [[ ${CI_DOCKER_GHA_CACHE} == 'true' ]]; then
   cache=(
-    --cache-from "type=gha,scope=${CI_DOCKER_IMAGE}"
-    --cache-to "type=gha,scope=${CI_DOCKER_IMAGE},mode=max"
+    --cache-from "type=gha,scope=${CI_DOCKER_IMAGE},ignore-error=true"
+    --cache-to "type=gha,scope=${CI_DOCKER_IMAGE},mode=max,ignore-error=true"
   )
 fi
 

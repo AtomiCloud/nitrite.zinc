@@ -52,9 +52,11 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            // only export what the runner really provides: an empty value breaks the cache client
+            for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL', 'ACTIONS_CACHE_URL']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
+            core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'True');
 
       # Action (every input reaches the script through env, never interpolated into the command)
       - name: Build and Push Docker
