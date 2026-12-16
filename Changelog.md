@@ -1,3 +1,10 @@
+## [1.79.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.79.0...v1.79.1) (2026-12-16)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **card:** pending provider refunds are not final; entitlement_changed retry recomputes; termination email shows the amount sent; wallet-only 40001 retry tested ([#28](https://github.com/AtomiCloud/nitrite.zinc/issues/28)) ([fcce42d](https://github.com/AtomiCloud/nitrite.zinc/commit/fcce42d58768b7f28f8ccc6cb8fa33d47337baba))
+
 ## [1.79.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.78.0...v1.79.0) (2026-12-16)
 
 
