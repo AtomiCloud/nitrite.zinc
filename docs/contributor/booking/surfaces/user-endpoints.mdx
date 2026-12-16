@@ -5,18 +5,20 @@ description: 'Endpoints the site calls for the signed-in user'
 
 Routes under `api/v1/Booking`. A `userId` that is not the caller needs the admin role.
 
-| Route                            | What it does                                                     |
-| -------------------------------- | ---------------------------------------------------------------- |
-| `GET /`                          | Search bookings                                                  |
-| `GET /search/count`              | Count for the same query                                         |
-| `GET /{id}`                      | One booking with its user, transaction and wallet                |
-| `GET /{id}/queue`                | Position of a booking in its Timeslot's queue                    |
-| `GET /counts/{Direction}/{Date}` | Pending demand per Timeslot for a day                            |
-| `POST /{userId}/purchase`        | Create a booking, see [purchase](../features/purchase.mdx)       |
-| `POST /cancel/{id}`              | Cancel a pending booking                                         |
-| `POST /terminate/{id}`           | Terminate a bought ticket, with a minimum buffer to departure    |
-| `GET /priority/eligibility`      | May I prioritise a slot, at what fee                             |
-| `GET /{id}/priority/eligibility` | The same for an existing booking                                 |
-| `POST /{id}/prioritize`          | Prioritise, see [priority queue](../features/priority-queue.mdx) |
+| Route                            | What it does                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /`                          | Search bookings                                                                                        |
+| `GET /search/count`              | Count for the same query                                                                               |
+| `GET /{id}`                      | One booking with its user, transaction and wallet                                                      |
+| `GET /{id}/queue`                | Position of a booking in its Timeslot's queue                                                          |
+| `GET /counts/{Direction}/{Date}` | Pending demand per Timeslot for a day                                                                  |
+| `POST /{userId}/purchase`        | Create a booking, see [purchase](../features/purchase.mdx)                                             |
+| `POST /{userId}/quote-lines`     | Quote separate card bookings without creating records                                                  |
+| `POST /{userId}/submit-lines`    | Atomically create [separate bookings](../features/separate-bookings.mdx), requiring an Idempotency-Key |
+| `POST /cancel/{id}`              | Cancel a pending booking                                                                               |
+| `POST /terminate/{id}`           | Terminate a bought ticket, with a minimum buffer to departure                                          |
+| `GET /priority/eligibility`      | May I prioritise a slot, at what fee                                                                   |
+| `GET /{id}/priority/eligibility` | The same for an existing booking                                                                       |
+| `POST /{id}/prioritize`          | Prioritise, see [priority queue](../features/priority-queue.mdx)                                       |
 
 Errors use the shared problem format; an unknown booking is a 404 `EntityNotFound`.

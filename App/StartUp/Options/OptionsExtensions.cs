@@ -70,6 +70,7 @@ public static class OptionsExtensions
 
     // Register Brand Options (name, domain, contact details, sender, logo, legal entity)
     services.RegisterOption<BrandOptions>(BrandOptions.Key);
+    services.RegisterOption<BookingOption>(BookingOption.Key);
 
     // Register Swagger Options
     services.RegisterOption<OpenApiOption>(OpenApiOption.Key);

@@ -46,6 +46,9 @@
     "Encryption": {
       "$ref": "#/definitions/Encryption"
     },
+    "Booking": {
+      "$ref": "#/definitions/Booking"
+    },
     "Payment": {
       "$ref": "#/definitions/Payment"
     },
@@ -1293,6 +1296,15 @@
         "Secret": {
           "type": "string"
         }
+      }
+    },
+    "Booking": {
+      "title": "BookingOption",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "MultiTripSubmitEnabled": { "type": "boolean", "default": false },
+        "MaxLinesPerSubmit": { "type": "integer", "minimum": 1, "maximum": 10, "default": 10 }
       }
     },
     "Payment": {

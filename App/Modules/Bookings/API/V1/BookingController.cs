@@ -821,6 +821,58 @@ public class BookingController(
     return this.Refund(id);
   }
 
+  [Authorize, HttpPost("{userId}/quote-lines")]
+  public async Task<ActionResult<BookingLinesQuote>> QuoteLines(
+    string userId, [FromBody] BookingLinesReq req,
+    [FromServices] IBookingSubmitService submit,
+    [FromServices] IOptions<BookingOption> bookingOptions)
+  {
+    var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
+      .ThenAwait(_ => Task.FromResult(SubmitService.ValidateCount(req.Lines?.Count ?? 0, bookingOptions.Value.MaxLinesPerSubmit)))
+      .ThenAwait(_ => new BookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings"))
+      .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
+        this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
+        bookingOptions.Value.MaxLinesPerSubmit));
+    return this.ReturnResult(result);
+  }
+
+  [Authorize, HttpPost("{userId}/submit-lines")]
+  public async Task<ActionResult<BookingSubmitResponse>> SubmitLines(
+    string userId, [FromBody] SubmitBookingLinesReq req,
+    [FromServices] IBookingSubmitService submit,
+    [FromServices] IOptions<BookingOption> bookingOptions,
+    [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey)
+  {
+    var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
+      .ThenAwait(async _ =>
+      {
+        var valid = await new SubmitBookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings");
+        if (valid.IsSuccess() || req == null)
+          return valid;
+        // a reused key with a changed body is the documented 409, even when the new body is also malformed
+        var reused = await submit.KeyReusedWithDifferentRequest(userId, idempotencyKey ?? "", req.RequestHash());
+        return reused.IsSuccess() && reused.SuccessOrDefault()
+          ? new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
+          : valid;
+      })
+      .ThenAwait(valid => submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
+        new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
+        this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
+        bookingOptions.Value.MaxLinesPerSubmit));
+    return this.ReturnResult(result);
+  }
+
+  private Result<Unit> MultiTripGate(BookingOption options)
+  {
+    if (!options.MultiTripSubmitEnabled)
+      return PaymentFeatures.Require(false, "booking.multiTripSubmit");
+    if (!paymentOptions.Value.Card.Enabled)
+      return PaymentFeatures.Require(false, PaymentFeatures.Card);
+    return PaymentFeatures.Require(paymentOptions.Value.Card.BookingsEnabled, PaymentFeatures.CardBookings);
+  }
+
   // Purchase
   [Authorize, HttpPost("{userId}/purchase")]
   public async Task<ActionResult<BookingPrincipalRes>> Purchase(

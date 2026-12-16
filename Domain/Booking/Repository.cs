@@ -57,6 +57,22 @@ public interface IBookingRepository
   // timeslot — the numerator SlotCap is checked against
   Task<Result<int>> CountSlotPriority(TrainDirection direction, DateOnly date, TimeOnly time);
 
+  // The guards every writer of the purchase queue shares (legacy purchase, separate bookings, prioritize). ONE lock
+  // order everywhere: the user's row FIRST, then the slots (sorted), both held to the end of the caller's transaction.
+  // The reads below then see what the previous holder COMMITTED, even from a RepeatableRead snapshot. Defaults suit
+  // repositories without a database.
+  Task<Result<Unit>> LockSlots(string userId, IReadOnlyList<BookingRecord> records) => Task.FromResult(new Unit().ToResult());
+
+  // the user's row alone, for a writer that is about to touch the wallet: the user row ALWAYS comes before the wallet
+  // row (purchase, prioritize and completion alike), so no two of them can wait on each other
+  Task<Result<Unit>> LockUser(string userId) => this.LockSlots(userId, []);
+
+  // an active booking of this passport on this train owned by THIS account (never another account's)
+  Task<Result<bool>> AlreadyBookedCommitted(string userId, BookingRecord record) => Task.FromResult(false.ToResult());
+
+  Task<Result<int>> CountSlotPriorityCommitted(TrainDirection direction, DateOnly date, TimeOnly time) =>
+    this.CountSlotPriority(direction, date, time);
+
   // marks the booking priority (into the queue's priority group, which is
   // ordered by boost time — PrioritizedAt), snapshots the fee
   // charged (null = FREE boost, nothing charged so nothing to refund), stamps
