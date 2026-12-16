@@ -95,6 +95,37 @@ public class BookingPaymentSummaryTests
     s.RefundAmount.Should().Be(12.5m);
   }
 
+  [Theory]
+  [InlineData(CardRefundStatus.Due, BookingRefundState.Pending)]
+  [InlineData(CardRefundStatus.Requested, BookingRefundState.Pending)]
+  [InlineData(CardRefundStatus.Accepted, BookingRefundState.Pending)]
+  [InlineData(CardRefundStatus.Settled, BookingRefundState.Settled)]
+  [InlineData(CardRefundStatus.Failed, BookingRefundState.Failed)]
+  public void TheRefundRowDrivesTheRefundStateAndTheAmountThatIsBeingSent(CardRefundStatus status, BookingRefundState expected)
+  {
+    var s = BookingPaymentSummaries.Summarize(
+      [Charge(CardChargeState.Captured, amount: 20m, captured: 20m)],
+      new BookingRefundView(status, 10m)
+    );
+
+    s.PaymentState.Should().Be(BookingPaymentState.Captured);
+    s.PaymentAmount.Should().Be(20m);
+    s.RefundState.Should().Be(expected);
+    s.RefundAmount.Should().Be(10m, "the entitlement after the termination fee, not the whole capture");
+  }
+
+  [Fact]
+  public void TheRefundRowWinsOverTheLegacyRefundedChargeState()
+  {
+    var s = BookingPaymentSummaries.Summarize(
+      [Charge(CardChargeState.Refunded, amount: 20m, captured: 20m)],
+      new BookingRefundView(CardRefundStatus.Requested, 10m)
+    );
+
+    s.RefundState.Should().Be(BookingRefundState.Pending);
+    s.RefundAmount.Should().Be(10m);
+  }
+
   // ---- the response mapping and the enricher ----
 
   private static BookingPrincipalRes Res(string method, string? userId = "user", Guid? id = null) =>

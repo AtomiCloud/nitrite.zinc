@@ -43,11 +43,14 @@ public record BookingPaymentSummary
 // a charge together with the card it used
 public record ChargedCard(CardCharge Charge, string? Brand, string? Last4);
 
+// the booking's refund to the card as the customer may see it: the state and the amount that is (to be) sent
+public record BookingRefundView(CardRefundStatus Status, decimal Amount);
+
 public static class BookingPaymentSummaries
 {
   // The booking's single most relevant charge: money taken beats a failed capture, beats a hold, beats a released
   // hold; the newest wins a tie. Declined / unresolved attempts hold nothing and are never shown.
-  public static BookingPaymentSummary Summarize(IEnumerable<ChargedCard> charges)
+  public static BookingPaymentSummary Summarize(IEnumerable<ChargedCard> charges, BookingRefundView? refund = null)
   {
     var best = charges
       .Select(c => (c, rank: Rank(c.Charge.State)))
@@ -69,17 +72,24 @@ public static class BookingPaymentSummaries
       _ => BookingPaymentState.Authorized,
     };
     var taken = state == BookingPaymentState.Captured;
-    // TODO(card-refund): feat/card-refund adds the card refund table. Once it is on main, derive Pending / Settled /
-    // Failed and the refunded amount from it here. Until then the charge's own Refunded state is the only signal.
-    var refunded = charge.State == CardChargeState.Refunded;
+    // the card refund row (WP7) is the truth: owed or in flight = Pending, done = Settled, parked for an admin = Failed.
+    // Without one, a charge in the legacy Refunded state is a settled refund of what was taken.
+    var (refundState, refundAmount) = refund switch
+    {
+      { Status: CardRefundStatus.Settled } => (BookingRefundState.Settled, (decimal?)refund.Amount),
+      { Status: CardRefundStatus.Failed } => (BookingRefundState.Failed, refund.Amount),
+      not null => (BookingRefundState.Pending, refund.Amount),
+      _ when charge.State == CardChargeState.Refunded => (BookingRefundState.Settled, charge.CapturedAmount),
+      _ => (BookingRefundState.None, null),
+    };
     return new BookingPaymentSummary
     {
       PaymentState = state,
       PaymentAmount = taken ? charge.CapturedAmount : charge.Amount,
       CardBrand = best.Brand,
       CardLast4 = best.Last4,
-      RefundState = refunded ? BookingRefundState.Settled : BookingRefundState.None,
-      RefundAmount = refunded ? charge.CapturedAmount : null,
+      RefundState = refundState,
+      RefundAmount = refundAmount,
     };
   }
 

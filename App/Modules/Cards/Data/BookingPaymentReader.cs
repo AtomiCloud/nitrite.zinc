@@ -29,6 +29,15 @@ public class BookingPaymentReader(MainDbContext db, ILogger<BookingPaymentReader
           Card = s,
         }
       ).ToListAsync();
+      // the booking's refund to the card (one per booking): the amount shown is what is actually being sent
+      var refunds = (
+        await db.CardRefunds.AsNoTracking()
+          .Where(r => ids.Contains(r.BookingId))
+          .Select(r => new { r.BookingId, r.UserId, r.Status, r.Amount, r.RequestedAmount })
+          .ToListAsync()
+      )
+        .Where(r => owners[r.BookingId] == r.UserId)
+        .ToDictionary(r => r.BookingId, r => new BookingRefundView((CardRefundStatus)r.Status, r.RequestedAmount ?? r.Amount));
       var result = rows
         .Where(r => owners[r.Charge.BookingId] == r.Charge.UserId)
         .GroupBy(r => r.Charge.BookingId)
@@ -41,7 +50,8 @@ public class BookingPaymentReader(MainDbContext db, ILogger<BookingPaymentReader
                 r.Card?.UserId == r.Charge.UserId
                   ? new ChargedCard(r.Charge.ToDomain(), r.Card.Brand, r.Card.Last4)
                   : new ChargedCard(r.Charge.ToDomain(), null, null)
-              )
+              ),
+              refunds.GetValueOrDefault(g.Key)
             )
         );
       return new Result<IReadOnlyDictionary<Guid, BookingPaymentSummary>>(result);
