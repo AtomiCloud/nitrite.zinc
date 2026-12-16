@@ -24,7 +24,7 @@ Each step runs only if the earlier ones passed.
 4. **Purchase timing.** At least three hours must remain before departure, see [purchase timing](../concepts/purchase-timing.mdx).
 5. **Timeslot check.** The time must exist in the direction's timetable and must not be excluded by that day's schedule, see [schedule exclusions](../../schedule/features/excluded-departures.mdx). Where nothing is configured (no timetable, or no schedule row yet) the check passes, so pre-orders stay open.
 6. **Pricing.** The price uses the target user's roles joined with their admin-granted extra roles. An admin buying for a user prices with the user's roles, never the admin's own.
-7. **Quote check.** When the client sends the cost it expects, it must equal the server's final price. A client that sends none is charged the server price and a warning is logged (legacy clients).
+7. **Quote check.** (`expectedCost`, canonical string; a purchase carries no priority fee, that is a separate prioritize call with its own `expectedPriorityFee`.) When the client sends the cost it expects, it must equal the server's final price. A client that sends none is charged the server price and a warning is logged (legacy clients).
 8. **Create.** The service stores the booking with the price breakdown and reserves the amount in the wallet.
 
 ## Idempotency-Key (optional)

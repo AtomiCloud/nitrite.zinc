@@ -6,6 +6,7 @@ using App.StartUp.Options;
 using App.StartUp.Services.Auth;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Exceptions;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -135,12 +136,12 @@ public class BookingPurchaseIdempotencyTests
     public ILogger<IAuthHelper> Logger => NullLogger<IAuthHelper>.Instance;
   }
 
-  private static BookingController Controller(string? header)
+  private static BookingController Controller(string? header, IBookingService? service = null)
   {
     var http = new DefaultHttpContext
     { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "user")], "test")) };
     if (header != null) http.Request.Headers["Idempotency-Key"] = header;
-    return new BookingController(null!, null!, new CreateBookingReqValidator(), null!, null!, null!, null!, null!,
+    return new BookingController(service!, null!, new CreateBookingReqValidator(), null!, null!, null!, null!, null!,
       null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
       Options.Create(new PaymentOption { Card = new CardOption { Enabled = true, BookingsEnabled = true } }),
       new Auth())
@@ -189,6 +190,56 @@ public class BookingPurchaseIdempotencyTests
     Status(await ctl.Purchase("user", Req("11"), null!, rig.Service, "key")).Should().Be(409);
     ((BookingSubmissionProblem)ctl.HttpContext.Items["DomainProblemContext"]!).Code.Should().Be("idempotency_conflict");
     rig.Creates.Should().Be(1);
+  }
+
+  // ---- prioritize: the approved fee is a server-side guard (409 booking_price_changed) ----
+
+  private static (IBookingService Service, UnitTest.Cards.Stub<IBookingService> Stub) PrioritizeService(
+    Func<string?, Result<BookingPrincipal?>> answer)
+  {
+    var svc = UnitTest.Cards.Stub<IBookingService>.Make(out var stub);
+    stub.Handlers["Prioritize"] = a => Task.FromResult(answer((string?)a[4]));
+    return (svc, stub);
+  }
+
+  [Fact]
+  public async Task PrioritizePassesTheApprovedFeeToTheServiceAndAMismatchIs409()
+  {
+    var (svc, stub) = PrioritizeService(expected => expected == "0"
+      ? new BookingPriceChangedException("0", "2.5") : BookingSubmitTests.Principal(Record()));
+    var ctl = Controller(null, svc);
+    ctl.Request.QueryString = new QueryString("?expectedPriorityFee=0");
+
+    Status(await ctl.Prioritize(Guid.NewGuid(), "user", "0")).Should().Be(409);
+    ctl.HttpContext.Items["DomainProblemContext"].Should().BeOfType<BookingPriceChanged>()
+      .Which.Expected.Should().Be("0");
+    stub.Calls.Single().Args[4].Should().Be("0");
+
+    ctl.Request.QueryString = new QueryString("?expectedPriorityFee=2.5");
+    Status(await ctl.Prioritize(Guid.NewGuid(), "user", "2.5")).Should().Be(200);
+  }
+
+  [Fact]
+  public async Task PrioritizeWithoutAnExpectedFeeKeepsTheOldBehaviour()
+  {
+    var (svc, stub) = PrioritizeService(_ => BookingSubmitTests.Principal(Record()));
+    Status(await Controller(null, svc).Prioritize(Guid.NewGuid(), "user")).Should().Be(200);
+    stub.Calls.Single().Args[4].Should().BeNull();
+  }
+
+  [Theory]
+  [InlineData("2.50")]
+  [InlineData("-1")]
+  [InlineData("abc")]
+  [InlineData("")]
+  public async Task PrioritizeRejectsANonCanonicalExpectedFeeWith400BeforeTheService(string fee)
+  {
+    var (svc, stub) = PrioritizeService(_ => BookingSubmitTests.Principal(Record()));
+    var ctl = Controller(null, svc);
+    ctl.Request.QueryString = new QueryString("?expectedPriorityFee=" + fee);
+    // an empty value binds to null in ASP.NET; the present key still makes it malformed
+    Status(await ctl.Prioritize(Guid.NewGuid(), "user", fee == "" ? null : fee)).Should().Be(400);
+    stub.Calls.Should().BeEmpty();
   }
 
   [Fact]

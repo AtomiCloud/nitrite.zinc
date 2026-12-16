@@ -1159,14 +1159,37 @@ public class BookingController(
     );
   }
 
+  // a present-but-empty value binds to null: it is a malformed quote, not a missing one
+  private static Result<Unit> ValidateExpectedFee(string? expected, bool present) =>
+    !present || (expected != null && BookingPriceQuote.IsCanonical(expected))
+      ? new Unit()
+      : new ValidationError(
+        "Invalid expectedPriorityFee",
+        new Dictionary<string, string[]>
+        {
+          ["expectedPriorityFee"] = ["must be a canonical non-negative decimal such as 0 or 2.5"],
+        }
+      ).ToException();
+
   // prioritize: charge the priority fee and jump this booking to the front of
   // its timeslot's purchase queue (owner or admin, like cancel/terminate)
   [Authorize, HttpPost("{id:guid}/prioritize")]
-  public async Task<ActionResult<BookingPrincipalRes>> Prioritize(Guid id, string? userId)
+  public async Task<ActionResult<BookingPrincipalRes>> Prioritize(
+    Guid id,
+    string? userId,
+    // canonical fee the customer approved ("0" for a free boost). If the server fee differs: 409
+    // booking_price_changed and nothing is charged. Missing: unchecked (old clients)
+    [FromQuery] string? expectedPriorityFee = null
+  )
   {
     // the caller's sub is persisted as the granter when it is not the
     // booking's owner (admin-granted boost attribution in the boost ledger)
     var p = await this.GuardOrAnyAsync(userId, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => Task.FromResult(ValidateExpectedFee(
+          expectedPriorityFee,
+          this.Request.Query.ContainsKey(nameof(expectedPriorityFee))
+        )
+      ))
       // CARD-V1: with the wallet switched off, a PAID boost (a wallet debit) is
       // refused for non-admins; a free boost and admin boosts are unaffected
       .ThenAwait(_ =>
@@ -1179,7 +1202,8 @@ public class BookingController(
               paymentOptions.Value,
               helper.HasAll(this.HttpContext.User, AuthRoles.Field, AuthRoles.Admin)
             )
-            .IsSuccess()
+            .IsSuccess(),
+          expectedPriorityFee: expectedPriorityFee
         )
       )
       .Then(b => b?.ToRes(), Errors.MapNone);
