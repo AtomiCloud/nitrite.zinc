@@ -304,7 +304,7 @@ namespace App.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
-                    b.Property<Guid>("SavedCardId")
+                    b.Property<Guid?>("SavedCardId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("UserId")
@@ -1754,8 +1754,7 @@ namespace App.Migrations
                     b.HasOne("App.Modules.Cards.Data.SavedCardData", null)
                         .WithMany()
                         .HasForeignKey("SavedCardId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("App.Modules.Users.Data.UserData", null)
                         .WithMany()

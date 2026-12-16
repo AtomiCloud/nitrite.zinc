@@ -48,6 +48,7 @@ public class BookingController(
   BookingKtmbCheckResultReqValidator ktmbCheckResultValidator,
   ILogger<BookingController> logger,
   IBookingImageEnricher enrich,
+  IBookingPaymentEnricher paymentEnrich,
   ITimingRepository timingRepo,
   IScheduleRepository scheduleRepo,
   IOptions<PaymentOption> paymentOptions,
@@ -70,7 +71,8 @@ public class BookingController(
       )
       .ThenAwait(q => service.Search(q.ToDomain()))
       .Then(x => x.Select(u => u.ToRes()), Errors.MapAll)
-      .ThenAwait(x => enrich.Enrich(x));
+      .ThenAwait(x => enrich.Enrich(x))
+      .ThenAwait(x => paymentEnrich.Enrich(x));
 
     return this.ReturnResult(x);
   }
@@ -487,7 +489,8 @@ public class BookingController(
     var x = await this.GuardOrAnyAsync(userId, AuthRoles.Field, AuthRoles.Admin, AuthRoles.Tin)
       .ThenAwait(_ => service.Get(userId, id))
       .Then(x => x?.ToRes(), Errors.MapAll)
-      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)))
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => paymentEnrich.Enrich(r)));
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
@@ -878,9 +881,15 @@ public class BookingController(
   public async Task<ActionResult<BookingPrincipalRes>> Purchase(
     string userId,
     [FromBody] CreateBookingReq req,
-    [FromServices] ICardService cardService
+    [FromServices] ICardService cardService,
+    [FromServices] IBookingSubmitService submit,
+    // Optional. With it, a retry of the same request replays the first result and the same key with a different
+    // body is a 409 (the same rules as submit-lines); without it nothing changes.
+    [FromHeader(Name = BookingIdempotency.Header)] string? idempotencyKey = null
   )
   {
+    var keyed = this.Request.Headers.ContainsKey(BookingIdempotency.Header);
+    var key = idempotencyKey ?? "";
     // an unknown method is a 400 from the validator below, before any side effect;
     // until then only an explicit "card" counts as a card request
     var isCard = PaymentMethods.Parse(req?.PaymentMethod) == PaymentMethod.Card;
@@ -906,6 +915,25 @@ public class BookingController(
           "Failed to validate CreateBookingReq"
         )
       )
+      // a replay is answered here, before the cutoff, card or price checks that a retry could no longer pass
+      .ThenAwait(normalized => ReplayOrCreate(normalized))
+      .Then(b => b.ToRes(), Errors.MapNone);
+
+    return this.ReturnResult(p);
+
+    async Task<Result<BookingPrincipal>> ReplayOrCreate(CreateBookingReq normalized)
+    {
+      if (!keyed)
+        return await PurchaseNew(normalized, null);
+      var hash = BookingIdempotency.PurchaseHash(req);
+      var prior = await submit.FindPurchase(userId, key, hash);
+      if (prior.IsFailure())
+        return prior.FailureOrDefault()!;
+      return prior.Get() is { } replayed ? replayed : await PurchaseNew(normalized, hash);
+    }
+
+    Task<Result<BookingPrincipal>> PurchaseNew(CreateBookingReq normalized, string? hash) =>
+      Task.FromResult<Result<CreateBookingReq>>(normalized)
       .Then(r => r.ToRecord(), Errors.MapNone)
       // Reject an expired/cutoff slot before user lookup or pricing. The
       // domain Create boundary repeats this immediately before wallet work.
@@ -974,17 +1002,24 @@ public class BookingController(
       // the charged price AND its composition — the breakdown is persisted
       // on the booking so component analytics can rank policies/discounts
       .ThenAwait(cr =>
-        service.Create(
-          userId,
-          cr.c.Final,
-          cr.r!,
-          cr.c.ToBreakdown(),
-          isCard ? PaymentMethod.Card : PaymentMethod.Wallet
-        )
-      )
-      .Then(b => b.ToRes(), Errors.MapNone);
-
-    return this.ReturnResult(p);
+        hash == null
+          ? service.Create(
+            userId,
+            cr.c.Final,
+            cr.r!,
+            cr.c.ToBreakdown(),
+            isCard ? PaymentMethod.Card : PaymentMethod.Wallet
+          )
+          : submit.Purchase(
+            userId,
+            key,
+            hash,
+            cr.c.Final,
+            cr.r!,
+            cr.c.ToBreakdown(),
+            isCard ? PaymentMethod.Card : PaymentMethod.Wallet
+          )
+      );
   }
 
   // cancel

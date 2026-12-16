@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CSharp_Result;
 using Domain.Card;
 using Domain.Cost;
@@ -37,8 +38,8 @@ public class SubmitService(
   public async Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines)
   {
-    if (string.IsNullOrWhiteSpace(key) || key.Length > 128)
-      return new BookingSubmitException(400, "invalid_idempotency_key", "Supply an Idempotency-Key of 1 to 128 characters");
+    var validKey = ValidateKey(key);
+    if (validKey.IsFailure()) return validKey.FailureOrDefault()!;
 
     var created = false;
     // READ COMMITTED is essential: a waiter re-reads the committed submission/card/slot
@@ -52,8 +53,7 @@ public class SubmitService(
       var previous = await submissions.Get(userId, key);
       if (previous.IsFailure()) return previous.FailureOrDefault()!;
       if (previous.Get() is { } stored)
-        return stored.RequestHash == requestHash ? stored.Result
-          : new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request");
+        return Replayed(stored, requestHash).Then(r => r.Deserialize<BookingSubmitResponse>()!, Errors.MapNone);
 
       var count = ValidateCount(request.Lines.Count, maxLines);
       if (count.IsFailure()) return count.FailureOrDefault()!;
@@ -121,6 +121,93 @@ public class SubmitService(
     var previous = await submissions.Get(userId, key);
     if (previous.IsFailure()) return previous.FailureOrDefault()!;
     return previous.Get() is { } stored && stored.RequestHash != requestHash;
+  }
+
+  // 1-128 characters, shared by submit-lines and purchase.
+  public static Result<Unit> ValidateKey(string? key) =>
+    string.IsNullOrWhiteSpace(key) || key.Length > 128
+      ? new BookingSubmitException(400, "invalid_idempotency_key", "Supply an Idempotency-Key of 1 to 128 characters")
+      : new Unit();
+
+  // Same key and same request body: the stored result. Same key, different body: 409.
+  private static Result<JsonElement> Replayed(StoredIdempotency stored, string requestHash) =>
+    stored.RequestHash == requestHash
+      ? stored.Result
+      : new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request");
+
+  public async Task<Result<BookingPrincipal?>> FindPurchase(string userId, string key, string requestHash)
+  {
+    var validKey = ValidateKey(key);
+    if (validKey.IsFailure()) return validKey.FailureOrDefault()!;
+    var previous = await submissions.Get(userId, key);
+    if (previous.IsFailure()) return previous.FailureOrDefault()!;
+    return previous.Get() is { } stored
+      ? await this.ReplayPurchase(userId, stored, requestHash)
+      : (BookingPrincipal?)null;
+  }
+
+  private async Task<Result<BookingPrincipal?>> ReplayPurchase(string userId, StoredIdempotency stored, string requestHash)
+  {
+    var replay = Replayed(stored, requestHash);
+    if (replay.IsFailure()) return replay.FailureOrDefault()!;
+    var bookingId = replay.Get().Deserialize<PurchaseResponse>()!.BookingId;
+    var booking = await bookings.Get(userId, bookingId);
+    if (booking.IsFailure()) return booking.FailureOrDefault()!;
+    return booking.Get() is { } found
+      ? found.Principal
+      : new Domain.Exceptions.NotFoundException(typeof(BookingPrincipal), bookingId.ToString());
+  }
+
+  public async Task<Result<BookingPrincipal>> Purchase(string userId, string key, string requestHash,
+    decimal cost, BookingRecord record, BookingPriceBreakdown? breakdown, PaymentMethod paymentMethod)
+  {
+    var validKey = ValidateKey(key);
+    if (validKey.IsFailure()) return validKey.FailureOrDefault()!;
+    var timing = BookingPurchaseTiming.Validate(record, this.Clock.GetUtcNow());
+    if (timing.IsFailure()) return timing.FailureOrDefault()!;
+
+    var created = false;
+    // Same transaction shape as Submit: READ COMMITTED under the live user row lock, so a concurrent identical
+    // retry waits, then re-reads the committed key and replays instead of creating a second booking.
+    var result = await transaction.StartReadCommitted<BookingPrincipal>(async () =>
+    {
+      var live = await submissions.LockUser(userId);
+      if (live.IsFailure()) return live.FailureOrDefault()!;
+      if (!live.Get()) return new BookingSubmitException(422, "user_unavailable", "Account is unavailable");
+
+      var previous = await submissions.Get(userId, key);
+      if (previous.IsFailure()) return previous.FailureOrDefault()!;
+      if (previous.Get() is { } stored)
+      {
+        var replay = await this.ReplayPurchase(userId, stored, requestHash);
+        if (replay.IsFailure()) return replay.FailureOrDefault()!;
+        return replay.Get()!;
+      }
+
+      if (paymentMethod == PaymentMethod.Wallet)
+      {
+        var wallet = await submissions.LockWallet(userId);
+        if (wallet.IsFailure()) return wallet.FailureOrDefault()!;
+      }
+      var booking = await creator.CreateCore(userId, cost, record, breakdown, paymentMethod);
+      if (booking.IsFailure()) return booking.FailureOrDefault()!;
+      Guid? cardId = null;
+      if (paymentMethod == PaymentMethod.Card)
+      {
+        var current = await cards.GetCurrent(userId);
+        if (current.IsFailure()) return current.FailureOrDefault()!;
+        cardId = current.Get()?.Id;
+      }
+      var saved = await submissions.CreatePurchase(Guid.NewGuid(), userId, key, cardId, cost,
+        new StoredPurchase(requestHash, new PurchaseResponse(booking.Get().Id)));
+      if (saved.IsFailure()) return saved.FailureOrDefault()!;
+      created = true;
+      return booking.Get();
+    });
+    // Post-commit hook, like Create.
+    if (result.IsSuccess() && created)
+      await cdc.Add("create");
+    return result;
   }
 
   private async Task<Result<BookingLinesQuote>> Evaluate(string userId,

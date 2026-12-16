@@ -1,3 +1,4 @@
+using System.Text.Json;
 using App.Modules.Bookings.API.V1;
 using CSharp_Result;
 using Domain;
@@ -71,6 +72,11 @@ public class BookingSubmitTests
     public string[]? PricedRoles;
     public UserRecord User = new() { Username = "Test", Roles = ["target"], ExtraRoles = ["extra"] };
     public StoredBookingSubmission? Previous;
+    public StoredPurchase? PreviousPurchase;
+    public BookingPrincipal? PurchasedBooking;
+    public int WalletLocks;
+    public PaymentMethod ExpectedMethod = PaymentMethod.Card;
+    public Stub<IBookingRepository> BookingStub;
     public Stub<IBookingSubmissionRepository> SubmissionStub;
     public Stub<IBookingCreateCore> CreatorStub;
     public SubmitService Service;
@@ -85,6 +91,7 @@ public class BookingSubmitTests
       var submissions = Stub<IBookingSubmissionRepository>.Make(out this.SubmissionStub);
       var creator = Stub<IBookingCreateCore>.Make(out this.CreatorStub);
       var bookings = Stub<IBookingRepository>.Make(out var bs);
+      this.BookingStub = bs;
       var cards = Stub<ICardRepository>.Make(out var cs);
       var users = Stub<IUserRepository>.Make(out var us);
       this.Costs = Stub<ICostCalculator>.Make(out var cost);
@@ -98,7 +105,21 @@ public class BookingSubmitTests
         transaction.Inside.Should().BeTrue();
         return Task.FromResult(new Result<bool>(this.Live));
       };
-      this.SubmissionStub.Handlers["Get"] = _ => Task.FromResult(new Result<StoredBookingSubmission?>(this.Previous));
+      this.SubmissionStub.Handlers["Get"] = _ => Task.FromResult(new Result<StoredIdempotency?>(
+        this.Previous != null ? new StoredIdempotency(this.Previous.RequestHash, JsonSerializer.SerializeToElement(this.Previous.Result))
+        : this.PreviousPurchase != null ? new StoredIdempotency(this.PreviousPurchase.RequestHash, JsonSerializer.SerializeToElement(this.PreviousPurchase.Result))
+        : null));
+      this.SubmissionStub.Handlers["CreatePurchase"] = a =>
+      {
+        this.Stored++;
+        this.PreviousPurchase = (StoredPurchase)a[5]!;
+        return Task.FromResult(new Unit().ToResult());
+      };
+      this.SubmissionStub.Handlers["LockWallet"] = _ => { this.WalletLocks++; return Task.FromResult(new Unit().ToResult()); };
+      bs.Handlers["Get"] = a => Task.FromResult(new Result<Booking?>(
+        this.PurchasedBooking != null && (Guid)a[1]! == this.PurchasedBooking.Id
+          ? new Booking { Principal = this.PurchasedBooking, User = new UserPrincipal { Id = "user", Record = this.User }, Transaction = null!, Wallet = null! }
+          : null));
       this.SubmissionStub.Handlers["LockSlots"] = _ => Task.FromResult(new Unit().ToResult());
       this.SubmissionStub.Handlers["AlreadyBooked"] = _ => Task.FromResult(new Result<bool>(this.Existing));
       this.SubmissionStub.Handlers["Create"] = _ => { this.Stored++; return Task.FromResult(new Unit().ToResult()); };
@@ -107,9 +128,11 @@ public class BookingSubmitTests
       this.CreatorStub.Handlers["CreateCore"] = a =>
       {
         transaction.Inside.Should().BeTrue();
-        ((PaymentMethod)a[4]!).Should().Be(PaymentMethod.Card);
+        ((PaymentMethod)a[4]!).Should().Be(this.ExpectedMethod);
         this.Creates++;
-        return Task.FromResult(new Result<BookingPrincipal>(Principal((BookingRecord)a[2]!)));
+        var created = Principal((BookingRecord)a[2]!) with { PaymentMethod = this.ExpectedMethod };
+        this.PurchasedBooking = created;
+        return Task.FromResult(new Result<BookingPrincipal>(created));
       };
       bs.Handlers["CountSlotPriority"] = _ => Task.FromResult(new Result<int>(this.PriorityCount));
       cs.Handlers["GetCurrent"] = _ => Task.FromResult(new Result<SavedCard?>(this.Card));

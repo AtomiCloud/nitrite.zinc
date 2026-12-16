@@ -47,3 +47,14 @@ public class SubmitBookingLinesReqValidator : AbstractValidator<SubmitBookingLin
     this.RuleFor(x => x.ExpectedTotal).NotNull().Must(x => x != null && BookingPriceQuote.IsCanonical(x));
   }
 }
+
+// One idempotency contract for the two booking-creating endpoints (submit-lines and purchase).
+public static class BookingIdempotency
+{
+  public const string Header = "Idempotency-Key";
+
+  // The hash covers the parsed wire body before normalization, prefixed so a purchase and a submit can never
+  // share a hash. The key is scoped per user by the table's unique (user, key) index.
+  public static string PurchaseHash(CreateBookingReq req) =>
+    Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Endpoint = "purchase", Body = req })));
+}
