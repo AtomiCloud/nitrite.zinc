@@ -22,6 +22,9 @@ public record GatewayIntent
   public required GatewayIntentState State { get; init; }
   public decimal Amount { get; init; }
   public decimal CapturedAmount { get; init; }
+
+  // what the gateway reports; anything but the charge's own currency never settles it
+  public string Currency { get; init; } = "SGD";
 }
 
 // a charge that still needs a final answer, with what the booking looks like now
@@ -42,7 +45,7 @@ public class CardChargeReconciler(
 {
   public record Report(int Voided, int Left);
 
-  public async Task<Report> Run(DateTime olderThan, int limit = 50)
+  public async Task<Report> Run(DateTime olderThan, int limit = 50, CancellationToken ct = default)
   {
     var list = await charges.ListUnresolved(olderThan, limit);
     if (list.IsFailure())
@@ -54,6 +57,8 @@ public class CardChargeReconciler(
       left = 0;
     foreach (var u in list.SuccessOrDefault()!)
     {
+      // stopping: nothing further is dispatched; unresolved charges stay durable for the next worker
+      ct.ThrowIfCancellationRequested();
       try
       {
         if (await this.One(u))
@@ -61,36 +66,40 @@ public class CardChargeReconciler(
         else
         {
           left++;
-          await charges.Backoff(u.Charge.Id);
+          await charges.Backoff(u.Charge.Id, u.Charge.State);
         }
       }
       catch (Exception e)
       {
         left++;
-        await charges.Backoff(u.Charge.Id);
-        logger.LogError(e, "Reconciling card charge {ChargeId} failed", u.Charge.Id);
+        await charges.Backoff(u.Charge.Id, u.Charge.State);
+        logger.LogError("Reconciling card charge {ChargeId} failed ({Type})", u.Charge.Id, e.GetType().Name);
       }
     }
     return new Report(voided, left);
   }
 
+  // webhook / admin entry: settle one charge against the gateway through the same guarded path
+  public Task<bool> ReconcileOne(UnresolvedCharge u) => this.One(u);
+
   // true = the charge reached a final state
   private async Task<bool> One(UnresolvedCharge u)
   {
     var c = u.Charge;
+    // a hold that belongs to a booking that is really buying / recovering is the capture path's, and a booking
+    // parked for manual intervention keeps its hold (Authorized OR Unknown) until the operator decides
+    if (u.BookingStatus is BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention)
+      return false;
     if (c.State == CardChargeState.Authorized)
-    {
-      // a hold that belongs to a booking that is really buying / bought is the capture path's
-      if (u.BookingStatus is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering)
-        return false;
-      return await this.Cancel(c, c.IntentId, CardChargeState.Authorized);
-    }
+      return await this.Cancel(c, string.IsNullOrWhiteSpace(c.IntentId) ? null : c.IntentId, CardChargeState.Authorized);
 
     // Unknown: ask the gateway what actually happened
-    var seen = c.IntentId != null ? await gateway.Inspect(c.IntentId) : await gateway.FindByOrder(c.OrderId);
+    var intentId = string.IsNullOrWhiteSpace(c.IntentId) ? null : c.IntentId;
+    var seen = intentId != null ? await gateway.Inspect(intentId) : await gateway.FindByOrder(c.OrderId);
     if (seen.IsFailure())
     {
-      logger.LogWarning(seen.FailureOrDefault(), "Gateway lookup for charge {ChargeId} failed; will retry", c.Id);
+      // the failure can wrap a provider-derived parse error: only its type is logged
+      logger.LogWarning("Gateway lookup for charge {ChargeId} failed ({Type}); will retry", c.Id, seen.FailureOrDefault()?.GetType().Name);
       return false;
     }
     var intent = seen.SuccessOrDefault();
@@ -99,9 +108,9 @@ public class CardChargeReconciler(
       // An EMPTY answer is not proof that nothing is held (eventual consistency, a lost create).
       // A recorded intent id that the gateway cannot find needs a human; an order we never got an
       // intent id for is settled by re-issuing the idempotent create and CONFIRMING the cancel.
-      if (c.IntentId != null)
+      if (intentId != null)
       {
-        logger.LogError("Charge {ChargeId}: gateway has no intent {IntentId}; needs a human", c.Id, c.IntentId);
+        logger.LogError("Charge {ChargeId}: gateway has no intent {IntentId}; needs a human", c.Id, intentId);
         return false;
       }
       var customer = await cards.GetCustomerId(c.UserId);
@@ -134,10 +143,16 @@ public class CardChargeReconciler(
   {
     if (intentId == null)
       return false;
-    // Void only returns true when the gateway CONFIRMS the intent is cancelled
+    // claim THIS charge for voiding first (atomic, under the user lock): a capture that took the
+    // authorisation first wins, and a booking that is buying / recovering / parked keeps its hold
+    var claimed = await charges.ClaimVoid(c.Id, from, intentId, bookingMustBeIdle: true);
+    if (claimed.IsFailure() || !claimed.SuccessOrDefault())
+      return false;
+    // MarkVoided only after the gateway CONFIRMS the intent is cancelled; otherwise it stays Voiding for the worker
     if (!await gateway.Void(c.Id, intentId))
       return false;
-    return await Close(c, from, intentId);
+    var t = await charges.MarkVoided(c.Id);
+    return t.IsSuccess() && t.SuccessOrDefault();
   }
 
   private async Task<bool> Close(CardCharge c, CardChargeState from, string? intentId)

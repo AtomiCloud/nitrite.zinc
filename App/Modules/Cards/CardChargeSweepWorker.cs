@@ -31,9 +31,22 @@ public class CardChargeSweepWorker(
           logger.LogWarning("{Count} stale Authorizing card charge(s) marked Unknown", n.SuccessOrDefault());
         // then settle every Unknown / orphaned hold against the gateway: a FINAL state, not a guess
         var reconciler = scope.ServiceProvider.GetRequiredService<CardChargeReconciler>();
-        var rep = await reconciler.Run(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2));
+        var rep = await reconciler.Run(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2), 50, stoppingToken);
         if (rep.Voided > 0)
           logger.LogWarning("{Count} unresolved card hold(s) released", rep.Voided);
+        // a ticket was delivered but the capture did not finish (crash / outage): same request id, retried
+        var settlement = scope.ServiceProvider.GetRequiredService<ICardSettlement>();
+        var captured = await settlement.RetryCaptures(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1), 50, stoppingToken);
+        if (captured > 0)
+          logger.LogInformation("{Count} pending card capture(s) finished", captured);
+        // authorisations claimed for voiding that the gateway has not confirmed cancelled yet
+        var voided = await settlement.RetryVoids(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1), 50, stoppingToken);
+        if (voided > 0)
+          logger.LogInformation("{Count} claimed card void(s) finished", voided);
+        // holds still open behind a capture the card refused
+        var released = await settlement.RetryReleases(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1), 50, stoppingToken);
+        if (released > 0)
+          logger.LogInformation("{Count} hold(s) behind a refused capture released", released);
       }
       catch (Exception e) when (e is not OperationCanceledException)
       {

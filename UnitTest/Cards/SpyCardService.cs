@@ -39,5 +39,5 @@ public sealed class SpyCardService : ICardService
   public Task<Result<SavedCard>> EligibleForPurchase(string userId, DateOnly tripDate) =>
     Task.FromResult(CardEligibility.Check(this.Current, tripDate));
 
-  public Task<int> DrainConsentDisables(int limit) => Task.FromResult(0);
+  public Task<int> DrainConsentDisables(int limit, CancellationToken ct = default) => Task.FromResult(0);
 }

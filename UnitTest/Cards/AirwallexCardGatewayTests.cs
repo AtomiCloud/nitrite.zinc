@@ -46,6 +46,7 @@ public class AirwallexCardGatewayTests
   [Fact]
   public async Task GetConsentMapsTheVerifiedCard()
   {
+    // Arrange
     var (g, _) = Make(_ =>
       Json(
         """
@@ -55,8 +56,10 @@ public class AirwallexCardGatewayTests
       )
     );
 
+    // Act
     var v = (await g.GetConsent("cst_1")).SuccessOrDefault()!;
 
+    // Assert
     v.IsVerified.Should().BeTrue();
     v.CustomerId.Should().Be("cus_1");
     v.PaymentMethodId.Should().Be("mtd_1");
@@ -70,8 +73,11 @@ public class AirwallexCardGatewayTests
   [Fact]
   public async Task AMissingConsentIsNullNotAnError()
   {
+    // Arrange
     var (g, _) = Make(_ => Json("""{"code":"resource_not_found","message":"no"}""", HttpStatusCode.NotFound));
+    // Act
     var r = await g.GetConsent("cst_missing");
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault().Should().BeNull();
   }
@@ -79,8 +85,10 @@ public class AirwallexCardGatewayTests
   [Fact]
   public async Task GatewayFailuresBecomeUnavailableNeverRawErrors()
   {
+    // Arrange
     var (g, _) = Make(_ => Json("boom", HttpStatusCode.InternalServerError));
 
+    // Act
     foreach (var failed in new[]
     {
       (await g.EnsureCustomer("u1")).FailureOrDefault(),
@@ -89,6 +97,7 @@ public class AirwallexCardGatewayTests
       (await g.DisableConsent("cst_1", "ssd_1")).FailureOrDefault(),
     })
     {
+      // Assert
       var e = failed.Should().BeOfType<CardOperationException>().Subject;
       e.Kind.Should().Be(CardFailureKind.Unavailable);
       e.Code.Should().Be(CardCodes.GatewayUnavailable);
@@ -98,20 +107,24 @@ public class AirwallexCardGatewayTests
   [Fact]
   public async Task CustomerAndSecretComeFromTheGateway()
   {
+    // Arrange
     var (g, h) = Make(r =>
       r.RequestUri!.AbsolutePath.EndsWith("generate_client_secret")
         ? Json("""{"client_secret":"sek_1"}""")
         : Json("""{"id":"cus_9","merchant_customer_id":"u1"}""")
     );
 
+    // Act
     (await g.EnsureCustomer("u1")).SuccessOrDefault().Should().Be("cus_9");
     (await g.CreateClientSecret("cus_9")).SuccessOrDefault().Should().Be("sek_1");
+    // Assert
     h.Calls.Should().Contain(c => c.Contains("customers/create"));
   }
 
   [Fact]
   public void ExpiryThatIsNotANumberIsNull()
   {
+    // Act
     var v = new AirwallexPaymentConsentRes
     {
       Id = "c",
@@ -121,6 +134,7 @@ public class AirwallexCardGatewayTests
         Card = new AirwallexCardCard { ExpiryMonth = "xx", ExpiryYear = null },
       },
     }.ToView();
+    // Assert
     v.ExpMonth.Should().BeNull();
     v.ExpYear.Should().BeNull();
   }

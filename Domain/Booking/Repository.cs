@@ -5,6 +5,10 @@ namespace Domain.Booking;
 
 public interface IBookingRepository
 {
+  // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction
+  // must not decide on the previous attempt's snapshot); a repository without a cache has nothing to drop
+  void ForgetTracked() { }
+
   Task<Result<IEnumerable<BookingPrincipal>>> Search(BookingSearch search);
 
   // total matches for the same filters, ignoring Limit/Skip — lets the UI
@@ -39,6 +43,15 @@ public interface IBookingRepository
   );
 
   Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly Time);
+
+  // Reserve, skipping bookings already offered for this seat (a card booking whose purchase was declined or
+  // never sent must not be handed out again for the same seat while another pending booking exists).
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  ) => this.Reserve(direction, date, time);
 
   // priority bookings currently queued (Pending/Buying/Recovering) in the
   // timeslot — the numerator SlotCap is checked against

@@ -67,11 +67,14 @@ public class CardWebhookRoutingTests
   [MemberData(nameof(ConsentEventsGoToTheCardServiceWithTheConsentIdData))]
   public async Task ConsentEventsGoToTheCardServiceWithTheConsentId(string name)
   {
+    // Arrange
     var cards = new SpyCardService();
     var (svc, calc) = Make(cards);
 
+    // Act
     var r = await Send(svc, calc, name, "cst_42");
 
+    // Assert
     r.IsSuccess().Should().BeTrue();
     cards.ConsentEvents.Should().Equal("cst_42");
   }
@@ -89,17 +92,21 @@ public class CardWebhookRoutingTests
   [MemberData(nameof(OtherEventsNeverTouchTheCardServiceData))]
   public async Task OtherEventsNeverTouchTheCardService(string name, string rid)
   {
+    // Arrange
     var cards = new SpyCardService();
     var (svc, calc) = Make(cards);
 
+    // Act
     (await Send(svc, calc, name, "obj_1", rid)).IsSuccess().Should().BeTrue();
 
+    // Assert
     cards.ConsentEvents.Should().BeEmpty();
   }
 
   [Fact]
   public async Task AFailureInTheCardServiceMakesTheWebhookRetryable()
   {
+    // Arrange
     var cards = new SpyCardService
     {
       OnConsent = _ =>
@@ -107,18 +114,22 @@ public class CardWebhookRoutingTests
     };
     var (svc, calc) = Make(cards);
 
+    // Act & Assert
     (await Send(svc, calc, "payment_consent.verified", "cst_1")).IsFailure().Should().BeTrue();
   }
 
   [Fact]
   public async Task AnUnsignedConsentEventIsRejectedBeforeAnythingRuns()
   {
+    // Arrange
     var cards = new SpyCardService();
     var (svc, _) = Make(cards);
     var evt = new AirwallexEvent { Name = "payment_consent.verified" };
 
+    // Act
     var r = await svc.ProcessEvent(evt, "1700000000000", "{}", "deadbeef");
 
+    // Assert
     r.IsFailure().Should().BeTrue();
     cards.ConsentEvents.Should().BeEmpty();
   }

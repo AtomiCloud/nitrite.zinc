@@ -17,6 +17,7 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
     (byte)CardChargeState.Unknown,
     (byte)CardChargeState.Capturing,
     (byte)CardChargeState.CaptureFailed,
+    (byte)CardChargeState.Voiding,
   ];
 
   private static InvalidUserWipeOperationException Refusal(string userId) =>

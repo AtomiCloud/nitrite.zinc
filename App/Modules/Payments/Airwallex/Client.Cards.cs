@@ -26,8 +26,7 @@ public class AirwallexCardApiException(
   : Exception(
     $"Airwallex {operation} failed ({(status?.ToString() ?? (notSent ? "not sent" : "transport error"))}"
       + (code is null ? "" : $", {code}")
-      + ")"
-      + (gatewayMessage is null ? "" : $": {gatewayMessage}"),
+      + ")",
     inner
   )
 {
@@ -64,6 +63,20 @@ public class AirwallexCardApiException(
 // definitive decline from an unknown outcome.
 public partial class AirWallexClient
 {
+  // only codes WE know are logged / kept; anything else becomes "other" (never provider free text)
+  private static readonly HashSet<string> KnownCodes =
+  [
+    "duplicate_request", "invalid_status_for_operation", "capture_declined", "issuer_declined", "do_not_honor",
+    "card_declined", "insufficient_funds", "resource_not_found", "amount_above_limit", "validation_error",
+    "unauthorized", "forbidden", "too_many_requests", "internal_error", "auth_failed", "resource_already_exists",
+  ];
+
+  // only network / timeout causes travel with the exception: a parse error carries the provider's own values
+  private static Exception? SafeInner(Exception? e) =>
+    e is HttpRequestException or OperationCanceledException or TimeoutException ? e : null;
+
+  private static string? SafeCode(string? code) => code == null ? null : KnownCodes.Contains(code) ? code : "other";
+
   private async Task<Result<T>> CardCall<T>(
     string operation,
     HttpMethod method,
@@ -83,19 +96,15 @@ public partial class AirWallexClient
       var t = await authenticator.GetToken().WaitAsync(ct);
       if (t.IsFailure())
       {
-        logger.LogError(
-          t.FailureOrDefault(),
-          "Airwallex {Operation}: authentication failed",
-          operation
-        );
+        logger.LogError("Airwallex {Operation}: authentication failed ({Type})", operation, t.FailureOrDefault()?.GetType().Name);
         return (Result<T>)
           new AirwallexCardApiException(
             operation,
             null,
             "auth_failed",
-            t.FailureOrDefault()?.Message,
+            null,
             false,
-            t.FailureOrDefault(),
+            SafeInner(t.FailureOrDefault()),
             notSent: true
           );
       }
@@ -103,15 +112,15 @@ public partial class AirWallexClient
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Airwallex {Operation}: authentication failed or timed out", operation);
+      logger.LogError("Airwallex {Operation}: authentication failed or timed out ({Type})", operation, e.GetType().Name);
       return (Result<T>)
         new AirwallexCardApiException(
           operation,
           null,
           "auth_failed",
-          e.Message,
+          null,
           false,
-          e,
+          SafeInner(e),
           notSent: true
         );
     }
@@ -134,12 +143,6 @@ public partial class AirWallexClient
       if (notFoundIsNull && status == 404)
         return (Result<T>)(T)null!;
 
-      logger.LogError(
-        "Airwallex {Operation} failed, Status: {Status}, Response: {Body}",
-        operation,
-        status,
-        body
-      );
       AirwallexErrorRes? error = null;
       try
       {
@@ -149,19 +152,22 @@ public partial class AirWallexClient
       {
         // not the documented envelope: the status alone is still useful
       }
+      // the provider body and message are never logged (they can carry card or personal data):
+      // only the status and a code that looks like a code
+      logger.LogError("Airwallex {Operation} failed, Status: {Status}, Code: {Code}", operation, status, SafeCode(error?.Code));
       // duplicate_request / invalid status: an earlier call with this id or in
       // this state may already have taken effect, so the outcome is unknown
       var replay =
         error?.Code is not null && AirwallexCardApiException.ReplayCodes.Contains(error.Code);
       var ambiguous = status >= 500 || status is 408 or 429 || replay;
       return (Result<T>)
-        new AirwallexCardApiException(operation, status, error?.Code, error?.Message, ambiguous);
+        new AirwallexCardApiException(operation, status, SafeCode(error?.Code), error?.Message, ambiguous);
     }
     catch (Exception e)
     {
       // timeout / network fault / bad body: the gateway may have acted
-      logger.LogError(e, "Airwallex {Operation} failed (transport error)", operation);
-      return (Result<T>)new AirwallexCardApiException(operation, null, null, e.Message, true, e);
+      logger.LogError("Airwallex {Operation} failed (transport error: {Type})", operation, e.GetType().Name);
+      return (Result<T>)new AirwallexCardApiException(operation, null, null, null, true, SafeInner(e));
     }
   }
 

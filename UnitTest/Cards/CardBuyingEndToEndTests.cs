@@ -191,8 +191,29 @@ public class CardBuyingEndToEndTests
   }
 
   [Fact]
+  public async Task ReserveSkipsBookingsAlreadyOfferedForThisSeat()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var a = await NewWorld();
+    await SaveCard(a, "4242");
+    var date = Slot();
+    var first = await NewBooking(a, date, DateTime.UtcNow.AddMinutes(-10));
+    var second = await NewBooking(a, date, DateTime.UtcNow.AddMinutes(-9));
+    await using var db = NewDb();
+    var repo = new BookingRepository(db, NullLogger<BookingRepository>.Instance, new NoCdc());
+
+    // Act & Assert
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first])).SuccessOrDefault()!.Id.Should().Be(second);
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first, second])).SuccessOrDefault().Should().BeNull();
+    (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [])).SuccessOrDefault()!.Id.Should().Be(first);
+  }
+
+  [Fact]
   public async Task ApprovedCardAuthorisesAndTheBookingBecomesBuying()
   {
+    // Arrange
     if (Off)
       return;
     var w = await NewWorld();
@@ -200,8 +221,10 @@ public class CardBuyingEndToEndTests
     var date = Slot();
     var id = await NewBooking(w, date, DateTime.UtcNow);
 
+    // Act
     var r = await w.Buyer.Buy(id);
 
+    // Assert
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault()!.Status.Status.Should().Be(BookStatus.Buying);
     var charge = await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.BookingId == id);
@@ -217,6 +240,7 @@ public class CardBuyingEndToEndTests
   [Fact]
   public async Task DeclinedCardHandsTheSeatToTheNextBookingAndIsGivenBackWhenFixed()
   {
+    // Arrange
     if (Off)
       return;
     var a = await NewWorld(); // 0002: do_not_honor
@@ -226,16 +250,23 @@ public class CardBuyingEndToEndTests
     var date = Slot();
     var first = await NewBooking(a, date, DateTime.UtcNow.AddMinutes(-10));
     var second = await NewBooking(b, date, DateTime.UtcNow.AddMinutes(-9));
+    // Act
     (await Next(date)).Should().Be(first);
 
+    // Arrange
     // tin: reserve -> first; buying -> 402
+    // Act
     var declined = await a.Buyer.Buy(first);
+    // Assert
     declined.FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Code.Should().Be(CardCodes.CardDeclined);
 
+    // Arrange
     // zinc skips the declined booking: the next reserve is the next booking in the queue
+    // Act & Assert
     (await Next(date)).Should().Be(second);
     (await b.Buyer.Buy(second)).IsSuccess().Should().BeTrue();
 
+    // Assert
     // A: card Invalid, charge Declined, still Pending with its place, ONE email with a working button
     var cardA = (await a.Cards.GetCurrent(a.User)).SuccessOrDefault()!;
     cardA.Status.Should().Be(SavedCardStatus.Invalid);
@@ -246,6 +277,7 @@ public class CardBuyingEndToEndTests
     a.Mail.Sent.Should().ContainSingle();
     var token = a.Mail.Sent[0].ReactivationToken!;
 
+    // Act
     // D3: the email link works with no login, and once
     (await a.Cards.PeekToken(token)).IsSuccess().Should().BeTrue();
     (await a.Cards.Reactivate(null, token)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
@@ -256,18 +288,21 @@ public class CardBuyingEndToEndTests
   [Fact]
   public async Task SecondDeclineOnTheSameCardGetsAnEmailWithoutTheButton()
   {
+    // Arrange
     if (Off)
       return;
     var a = await NewWorld();
     await SaveCard(a, "0002");
     var id = await NewBooking(a, Slot(), DateTime.UtcNow);
 
+    // Act
     await a.Buyer.Buy(id);
     await a.Cards.Reactivate(a.User, null);
     // let the 6h email window pass for the test by clearing the stamp
     await a.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"DeclineEmailSentAt\" = NOW() - interval '7 hours' WHERE \"UserId\" = {0}", a.User);
     await a.Buyer.Buy(id);
 
+    // Assert
     a.Mail.Sent.Should().HaveCount(2);
     a.Mail.Sent[0].ReactivationToken.Should().NotBeNull();
     a.Mail.Sent[1].ReactivationToken.Should().BeNull("D2: one reactivation per card");
@@ -277,14 +312,17 @@ public class CardBuyingEndToEndTests
   [Fact]
   public async Task SoftDeclineIsVoidedAndTreatedAsADecline()
   {
+    // Arrange
     if (Off)
       return;
     var a = await NewWorld();
     await SaveCard(a, "3220"); // REQUIRES_CUSTOMER_ACTION
     var id = await NewBooking(a, Slot(), DateTime.UtcNow);
 
+    // Act
     (await a.Buyer.Buy(id)).FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Code.Should().Be(CardCodes.CardDeclined);
 
+    // Assert
     (await a.Db.CardCharges.AsNoTracking().SingleAsync(x => x.BookingId == id)).State.Should().Be((byte)CardChargeState.Declined);
     (await a.Cards.GetCurrent(a.User)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Invalid);
   }
@@ -292,6 +330,7 @@ public class CardBuyingEndToEndTests
   [Fact]
   public async Task TimeoutLeavesTheChargeUnknownAndTheBookingUnpickable()
   {
+    // Arrange
     if (Off)
       return;
     var a = await NewWorld(s => s with { AuthTimeoutSeconds = 1 });
@@ -299,8 +338,10 @@ public class CardBuyingEndToEndTests
     var date = Slot();
     var id = await NewBooking(a, date, DateTime.UtcNow);
 
+    // Act
     var e = (await a.Buyer.Buy(id)).FailureOrDefault().Should().BeOfType<CardOperationException>().Subject;
 
+    // Assert
     e.Code.Should().Be(CardCodes.CardAuthUnknown);
     (await a.Db.CardCharges.AsNoTracking().SingleAsync(x => x.BookingId == id)).State.Should().Be((byte)CardChargeState.Unknown);
     (await a.Cards.GetCurrent(a.User)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
@@ -310,18 +351,21 @@ public class CardBuyingEndToEndTests
   [Fact]
   public async Task DoubleBuyingMakesExactlyOneCharge()
   {
+    // Arrange
     if (Off)
       return;
     var a = await NewWorld();
     await SaveCard(a, "4242");
     var id = await NewBooking(a, Slot(), DateTime.UtcNow);
 
+    // Act
     var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(async _ =>
     {
       var w = await NewWorldSharing();
       return await w.Buy(id);
     }));
 
+    // Assert
     results.Count(r => r.IsSuccess()).Should().Be(1);
     (await a.Db.CardCharges.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(1);
   }

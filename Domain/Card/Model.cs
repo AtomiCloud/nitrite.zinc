@@ -218,10 +218,22 @@ public static class CardCodes
   public const string UserUnavailable = "user_unavailable";
   public const string GatewayUnavailable = "gateway_unavailable";
 
+  // a database / infrastructure dependency failed (the cause is kept on the exception, never shown to the caller)
+  public const string DependencyUnavailable = "dependency_unavailable";
+
   // booking buying (CARD-V1 section 2.5)
   public const string CardDeclined = "card_declined";
   public const string CardAuthUnknown = "card_auth_unknown";
   public const string Stale = "stale";
+
+  // a robot transition carries the buy attempt it was decided for; the booking has moved on to another one
+  public const string StaleAttempt = "stale_attempt";
+
+  // a robot transition on a card booking that did not say which buy attempt it was decided for
+  public const string AttemptRequired = "attempt_required";
+
+  // a robot transition carries the status it was decided for; the booking is no longer in it
+  public const string StaleStatus = "stale_status";
   public const string CardRequired = "card_required";
   public const string CardExpiresBeforeTrip = "card_expires_before_trip";
 }

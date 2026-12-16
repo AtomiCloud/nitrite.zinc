@@ -46,6 +46,7 @@ public class ConsentVerificationTests
   [Theory]
   [MemberData(nameof(Cases))]
   public void DecidesTheVerdict(ConsentView view, bool strict, ConsentVerdict expected) =>
+    // Act & Assert
     ConsentVerification.Evaluate(view, strict).Should().Be(expected);
 }
 
@@ -54,12 +55,15 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task AConsentCreatedForAnotherSetupNeverActivatesThisOne()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = "ref_of_an_earlier_setup" };
 
+    // Act
     var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
 
+    // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
     h.Repo.Cards.Single().Status.Should().Be(SavedCardStatus.Pending);
   }
@@ -67,12 +71,15 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task StrictModeRequiresTheSetupIdOnTheConsentInTheBrowserPathToo()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null };
 
+    // Act
     var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
 
+    // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
     h.Repo.Cards.Single().Status.Should().Be(SavedCardStatus.Pending);
   }
@@ -80,13 +87,16 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task ARejectedConsentOfAnotherSetupNeverFailsThisSetup()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     // a bad (3DS-failed) consent that belongs to an earlier setup
     h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = "FAILED", SetupRef = "ref_of_an_earlier_setup" };
 
+    // Act
     var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
 
+    // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
     h.Repo.Cards.Single().Status.Should().Be(SavedCardStatus.Pending, "it is not this setup's consent: it must not be able to fail it");
   }
@@ -94,57 +104,72 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task TheWebhookActivatesExactlyTheSetupNamedByTheConsent()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Active);
   }
 
   [Fact]
   public async Task TheWebhookOfAnotherSetupCannotDisplaceTheCurrentSetup()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = "ref_of_an_earlier_setup" };
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
   }
 
   [Fact]
   public async Task TheConsentIdIsRememberedOnThePendingSetupAssoonAsTheBrowserNamesIt()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { Status = "PENDING_VERIFICATION" };
 
+    // Act
     await h.Service.Complete("u1", setup.Id, "cst_1");
 
+    // Assert
     h.Repo.Ledger.Should().ContainKey("cst_1", "an erasure now knows which consent to revoke");
   }
 
   [Fact]
   public async Task TheWebhookRemembersTheConsentOnTheSetupBeforeActivating()
   {
+    // Arrange
     var h = new CardHarness();
     var (_, _) = h.ReadyToComplete("u1");
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
+    // Assert
     h.Repo.Ledger.Should().ContainKey("cst_1");
   }
 
   [Fact]
   public async Task AVerifiedConsentWhoseSetupIsGoneIsRevokedNotJustAcknowledged()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     // the setup was failed (e.g. by an erasure) before the verified webhook arrived
     h.Repo.Put(setup with { Status = SavedCardStatus.Failed });
 
+    // Act & Assert
     (await h.Service.HandleConsentEvent("cst_1")).IsSuccess().Should().BeTrue();
 
+    // Assert
     h.Gateway.Disabled.Should().Contain("cst_1");
     h.Repo.Cards.Single().Status.Should().Be(SavedCardStatus.Failed);
   }
@@ -152,12 +177,15 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task AWebhookForAWipedUsersConsentIsRevokedAndNeverActivates()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     h.Repo.WipedUsers.Add("u1");
 
+    // Act & Assert
     (await h.Service.HandleConsentEvent("cst_1")).IsSuccess().Should().BeTrue();
 
+    // Assert
     h.Gateway.Disabled.Should().Contain("cst_1");
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().NotBe(SavedCardStatus.Active);
   }
@@ -165,12 +193,15 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task TheBrowserCallForAWipedUserIsRefusedAndTheConsentRevoked()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     h.Repo.WipedUsers.Add("u1");
 
+    // Act
     var r = await h.Service.Complete("u1", setup.Id, "cst_1");
 
+    // Assert
     r.IsFailure().Should().BeTrue();
     h.Gateway.Disabled.Should().Contain("cst_1");
   }
@@ -178,23 +209,29 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task AConsentOfAnUnknownCustomerIsLeftAlone()
   {
+    // Arrange
     var h = new CardHarness();
     var (_, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { CustomerId = "cus_someone_else_entirely" };
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Gateway.Disabled.Should().BeEmpty();
   }
 
   [Fact]
   public async Task AnAlreadyActivatedConsentIsNeverRevokedByARedelivery()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Gateway.Disabled.Should().BeEmpty();
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Active);
   }
@@ -202,14 +239,17 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task TheWebhookIgnoresAConsentWhoseSetupBelongsToAnotherUser()
   {
+    // Arrange
     var h = new CardHarness();
     var (mine, consent) = h.ReadyToComplete("u1");
     h.Repo.Customers["u2"] = "cus_u2";
     var theirs = h.Pending("u2");
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = theirs.SetupRef };
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Repo.Cards.Single(x => x.Id == theirs.Id).Status.Should().Be(SavedCardStatus.Pending);
     h.Repo.Cards.Single(x => x.Id == mine.Id).Status.Should().Be(SavedCardStatus.Pending);
   }
@@ -217,22 +257,27 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task TheWebhookLeavesAConsentWithoutASetupIdToTheBrowserInStrictMode()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null };
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
   }
 
   [Fact]
   public async Task TheSandboxFallbackNeedsAtLeastACreationTimeNewerThanTheSetup()
   {
+    // Arrange
     var h = new CardHarness(s => s with { StrictConsentChecks = false });
     var (setup, consent) = h.ReadyToComplete("u1");
     // no setup id, no creation time: cannot be tied to the setup
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null, CreatedAt = null };
+    // Act & Assert
     CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1")).Code.Should().Be(CardCodes.SetupMismatch);
     // created before the setup started: an earlier setup's consent
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null, CreatedAt = new DateTime(2026, 12, 14, 2, 0, 0, DateTimeKind.Utc) };
@@ -245,37 +290,46 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task AnUnverifiedConsentInCustomerActionStaysPendingForTheWebhookToo()
   {
+    // Arrange
     var h = new CardHarness();
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { Status = "REQUIRES_CUSTOMER_ACTION" };
 
+    // Act
     await h.Service.HandleConsentEvent("cst_1");
 
+    // Assert
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
   }
 
   [Fact]
   public async Task LooseModeAcceptsAVerifiedConsentWithoutTheExtraFields()
   {
+    // Arrange
     var h = new CardHarness(s => s with { StrictConsentChecks = false });
     var (setup, _) = h.ReadyToComplete("u1");
     h.Gateway.Verified("cus_u1", "cst_1", threeDs: null);
 
+    // Act
     var r = await h.Service.Complete("u1", setup.Id, "cst_1");
 
+    // Assert
     r.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
   }
 
   [Fact]
   public async Task TheDailySetupLimitIsDecidedByTheAtomicRepositoryCall()
   {
+    // Arrange
     var h = new CardHarness(s => s with { MaxSetupsPerDay = 2 });
     h.Repo.Customers["u1"] = "cus_u1";
 
+    // Act
     (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
     (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
     var third = CardHarness.Err(await h.Service.Setup("u1"));
 
+    // Assert
     third.Kind.Should().Be(CardFailureKind.TooManyRequests);
     h.Repo.Cards.Count(x => x.Status == SavedCardStatus.Pending).Should().Be(1);
   }
@@ -283,16 +337,22 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task RemovingACardQueuesTheRevocationAndARepeatedDeleteRetriesIt()
   {
+    // Arrange
     var h = new CardHarness();
     h.Repo.Seed("u1", SavedCardStatus.Active, consent: "cst_x");
     h.Gateway.DisableFails = true;
 
+    // Act
     (await h.Service.Remove("u1")).IsSuccess().Should().BeTrue();
+    // Assert
     h.Repo.Jobs.Should().ContainSingle(j => !j.Done && j.Attempts == 1, "the gateway was down: still queued");
 
+    // Arrange
     h.Gateway.DisableFails = false;
+    // Act
     var again = CardHarness.Err(await h.Service.Remove("u1"));
 
+    // Assert
     again.Code.Should().Be(CardCodes.NoCard);
     h.Gateway.Disabled.Should().Contain("cst_x", "the repeated delete retried the revocation");
     h.Repo.Jobs.Should().ContainSingle(j => j.Done);
@@ -301,12 +361,15 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task ReplacingACardQueuesTheOldConsentRevocationOnce()
   {
+    // Arrange
     var h = new CardHarness();
     h.Repo.Seed("u1", SavedCardStatus.Active, consent: "cst_old");
     var (setup, _) = h.ReadyToComplete("u1", "cst_new");
 
+    // Act
     (await h.Service.Complete("u1", setup.Id, "cst_new")).IsSuccess().Should().BeTrue();
 
+    // Assert
     h.Gateway.Disabled.Should().Equal("cst_old");
     h.Repo.Jobs.Should().ContainSingle(j => j.ConsentId == "cst_old" && j.Done);
   }
@@ -314,12 +377,14 @@ public class CardSetupHardeningTests
   [Fact]
   public async Task TheWorkerStyleDrainDeliversEverythingThatIsStillQueued()
   {
+    // Arrange
     var h = new CardHarness();
     h.Repo.Seed("u1", SavedCardStatus.Active, consent: "cst_a");
     h.Gateway.DisableFails = true;
     await h.Service.Remove("u1");
     h.Gateway.DisableFails = false;
 
+    // Act & Assert
     (await h.Service.DrainConsentDisables(10)).Should().Be(1);
     (await h.Service.DrainConsentDisables(10)).Should().Be(0);
   }

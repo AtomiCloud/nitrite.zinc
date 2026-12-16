@@ -119,7 +119,8 @@ public class CardBuyer(
   {
     var id = o.Booking.Principal.Id;
     var intent = outcome.IntentId;
-    if (intent == null)
+    // a usable reference is required before the booking moves to Buying; without one the charge stays unresolved
+    if (string.IsNullOrWhiteSpace(intent))
       return await this.Unknown(o, outcome);
 
     var moved = await charges.AuthorizeAndStartBuying(o.Charge.Id, id, intent);
@@ -136,7 +137,9 @@ public class CardBuyer(
     if (moved.SuccessOrDefault())
     {
       var now = await bookings.Get(null, id);
-      return now.IsFailure() ? now.FailureOrDefault()! : (now.SuccessOrDefault()?.Principal).ToResult();
+      return now.IsFailure()
+        ? now.FailureOrDefault()!
+        : (now.SuccessOrDefault()?.Principal is { } p ? p with { PaymentAttemptId = o.Charge.Id } : null).ToResult();
     }
 
     // the booking was cancelled (or similar) while we authorised: give the money back
@@ -161,9 +164,11 @@ public class CardBuyer(
     // VERIFIED cancellation lets the charge end as Declined; otherwise it stays live
     // (Unknown) so a second hold can never be placed on top of it.
     var terminal = CardChargeState.Declined;
-    if (outcome.MustVoid && outcome.IntentId != null && !await gateway.Void(o.Charge.Id, outcome.IntentId))
+    // A hold that must be cancelled but whose intent reference is blank cannot be cancelled here either: it stays
+    // Unknown so the reconciler finds it by order id and cancels it (never a Declined that frees the guard).
+    if (outcome.MustVoid && (string.IsNullOrWhiteSpace(outcome.IntentId) || !await gateway.Void(o.Charge.Id, outcome.IntentId)))
     {
-      logger.LogError("Charge {ChargeId} declined but the void failed: kept live (Unknown)", o.Charge.Id);
+      logger.LogError("Charge {ChargeId} declined but its hold could not be cancelled: kept live (Unknown)", o.Charge.Id);
       terminal = CardChargeState.Unknown;
     }
     // the charge and the card flip together: one commit
@@ -173,7 +178,7 @@ public class CardBuyer(
         o.Charge.Id,
         CardChargeState.Authorizing,
         terminal,
-        outcome.IntentId,
+        NoBlank(outcome.IntentId),
         outcome.Code,
         outcome.Message
       );
@@ -229,6 +234,9 @@ public class CardBuyer(
     }
   }
 
+  // a blank gateway reference is no reference: it is never stored (it would bypass the lookup by order)
+  private static string? NoBlank(string? id) => string.IsNullOrWhiteSpace(id) ? null : id;
+
   private async Task<Result<BookingPrincipal?>> Unknown(Opened o, CardAuthOutcome outcome)
   {
     // the booking stays Pending but is not pickable while a charge is Unknown;
@@ -237,7 +245,7 @@ public class CardBuyer(
       o.Charge.Id,
       CardChargeState.Authorizing,
       CardChargeState.Unknown,
-      outcome.IntentId
+      NoBlank(outcome.IntentId)
     );
     if (t.IsFailure())
       logger.LogError(t.FailureOrDefault(), "Could not mark charge {ChargeId} Unknown", o.Charge.Id);
@@ -251,12 +259,8 @@ public class CardBuyer(
   // never reached the gateway / request rejected outright: nothing was authorised, free the booking
   private async Task<Result<BookingPrincipal?>> NotSent(Opened o, CardAuthOutcome outcome)
   {
-    logger.LogWarning(
-      "Card authorisation for charge {ChargeId} did not run: {Code} {Message}",
-      o.Charge.Id,
-      outcome.Code,
-      outcome.Message
-    );
+    // the provider's own message is never logged
+    logger.LogWarning("Card authorisation for charge {ChargeId} did not run: {Code}", o.Charge.Id, outcome.Code);
     await charges.Transition(o.Charge.Id, CardChargeState.Authorizing, CardChargeState.Voided);
     return Fail<BookingPrincipal?>(
       CardFailureKind.Conflict,

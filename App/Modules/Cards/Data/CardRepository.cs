@@ -36,7 +36,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the current card of {UserId}", userId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -49,7 +49,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read card {CardId}", id);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -64,7 +64,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the card of consent {ConsentId}", consentId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -79,7 +79,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the pending setup by ref");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -98,7 +98,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the pending card of {UserId}", userId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -111,7 +111,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to count card setups of {UserId}", userId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -128,7 +128,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the payment customer of {UserId}", userId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -145,7 +145,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to resolve payment customer {CustomerId}", customerId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -178,7 +178,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to save the payment customer of {UserId}", userId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -240,7 +240,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       logger.LogError(e, "Failed to create a pending card for {UserId}", userId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -327,7 +327,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       logger.LogError(e, "Failed to queue the revocation of a stray consent");
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -500,7 +500,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       logger.LogError(e, "Failed to resolve consent for {UserId}", c.UserId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -528,7 +528,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read card setup {SetupId}", setupId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -557,7 +557,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list consent revocations");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -573,7 +573,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
     catch (Exception e)
     {
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -595,7 +595,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
     catch (Exception e)
     {
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -625,7 +625,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       logger.LogError(e, "Failed to remove the card of {UserId}", userId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -660,7 +660,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to mark card {CardId} invalid", cardId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -700,7 +700,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     catch (Exception e)
     {
       logger.LogError(e, "Failed to reactivate card {CardId}", cardId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 }

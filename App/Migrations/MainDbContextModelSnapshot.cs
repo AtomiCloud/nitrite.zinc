@@ -425,6 +425,9 @@ namespace App.Migrations
                     b.Property<int>("ReconcileAttempts")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("ReleasePending")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("SavedCardId")
                         .HasColumnType("uuid");
 
@@ -444,7 +447,7 @@ namespace App.Migrations
                     b.HasIndex("BookingId")
                         .IsUnique()
                         .HasDatabaseName("IX_CardCharges_BookingId_Live")
-                        .HasFilter("\"State\" IN (0, 1, 3, 5, 6)");
+                        .HasFilter("\"State\" IN (0, 1, 3, 5, 6, 9)");
 
                     b.HasIndex("IntentId")
                         .IsUnique();

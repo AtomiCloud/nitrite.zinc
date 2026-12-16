@@ -74,7 +74,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to open a card charge for booking {BookingId}", bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -91,7 +91,28 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read card charge {ChargeId}", id);
-      return e;
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<CardCharge?>> GetCurrentLocked(Guid bookingId)
+  {
+    try
+    {
+      await this.LockUserOfBooking(bookingId);
+      return (
+        await db
+          .CardCharges.AsNoTracking()
+          .Where(x => x.BookingId == bookingId && Live.Contains(x.State))
+          .OrderByDescending(x => x.CreatedAt)
+          .FirstOrDefaultAsync()
+      )?.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read the current charge of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
     }
   }
 
@@ -108,7 +129,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to read the live charge of booking {BookingId}", bookingId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -143,7 +164,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to move card charge {ChargeId} {From}->{To}", id, from, to);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -222,7 +243,7 @@ public class CardChargeRepository(
     {
       logger.LogError(e, "Failed to authorise charge {ChargeId} and start buying {BookingId}", chargeId, bookingId);
       db.ChangeTracker.Clear();
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -233,8 +254,8 @@ public class CardChargeRepository(
       var unknown = (byte)CardChargeState.Unknown;
       var authorized = (byte)CardChargeState.Authorized;
       var buying = (byte)Domain.Booking.BookStatus.Buying;
-      var completed = (byte)Domain.Booking.BookStatus.Completed;
       var recovering = (byte)Domain.Booking.BookStatus.Recovering;
+      var manual = (byte)Domain.Booking.BookStatus.RequireManualIntervention;
       var now = this.Now;
       // the capture-owned holds are filtered out HERE, before the limit, so they can never fill the page
       var rows = await (
@@ -245,7 +266,7 @@ public class CardChargeRepository(
           && (c.NextAttemptAt == null || c.NextAttemptAt <= now)
           && (
             c.State == unknown
-            || (c.State == authorized && b.Status != buying && b.Status != completed && b.Status != recovering)
+            || (c.State == authorized && b.Status != buying && b.Status != recovering && b.Status != manual)
           )
         orderby c.NextAttemptAt ?? c.UpdatedAt
         select new { c, b.Status }
@@ -263,22 +284,24 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to list unresolved card charges");
-      return e;
+      return CardDependency.From(e);
     }
   }
 
-  public async Task<Result<Unit>> Backoff(Guid chargeId)
+  public async Task<Result<Unit>> Backoff(Guid chargeId, CardChargeState? expectedState = null)
   {
     try
     {
       var now = this.Now;
       var c = await db.CardCharges.AsNoTracking().FirstOrDefaultAsync(x => x.Id == chargeId);
-      if (c == null)
+      if (c == null || (expectedState != null && c.State != (byte)expectedState))
         return new Unit();
       var minutes = Math.Min(Math.Pow(2, Math.Min(c.ReconcileAttempts + 1, 10)), 60);
       var next = now.AddMinutes(minutes);
+      // guarded on the state the caller read: a charge that moved on (e.g. captured by the worker) keeps ITS schedule
+      var only = expectedState == null ? (byte?)null : (byte)expectedState;
       await db
-        .CardCharges.Where(x => x.Id == chargeId)
+        .CardCharges.Where(x => x.Id == chargeId && (only == null || x.State == only))
         .ExecuteUpdateAsync(s =>
           s.SetProperty(x => x.ReconcileAttempts, x => x.ReconcileAttempts + 1).SetProperty(x => x.NextAttemptAt, next)
         );
@@ -287,7 +310,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to back off charge {ChargeId}", chargeId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 
@@ -305,7 +328,433 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to promote stale Authorizing charges");
-      return e;
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<CardCharge?>> StartCapture(Guid bookingId, Guid? attemptId)
+  {
+    try
+    {
+      // the per-user lock first (shared with erasure and every card decision); no WipedAt predicate:
+      // the ticket is delivered either way, the erasure refuses while a charge is unsettled
+      await db.Database.ExecuteSqlRawAsync(
+        "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0})",
+        bookingId
+      );
+      var now = this.Now;
+      var authorized = (byte)CardChargeState.Authorized;
+      var capturing = (byte)CardChargeState.Capturing;
+      var n = await db
+        .CardCharges.Where(x =>
+          x.BookingId == bookingId
+          && x.State == authorized
+          && x.IntentId != null
+          && (attemptId == null || x.Id == attemptId)
+        )
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, capturing)
+            .SetProperty(x => x.UpdatedAt, now)
+            .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
+            .SetProperty(x => x.ReconcileAttempts, 0)
+        );
+      if (n == 0)
+        return (CardCharge?)null;
+      var row = await db.CardCharges.AsNoTracking().Where(x => x.BookingId == bookingId && x.State == capturing && (attemptId == null || x.Id == attemptId)).FirstAsync();
+      return row.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to start the capture of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
+    }
+  }
+
+  private Task<int> LockUserOfBooking(Guid bookingId) =>
+    db.Database.ExecuteSqlRawAsync(
+      "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"Bookings\" WHERE \"Id\" = {0})",
+      bookingId
+    );
+
+  private Task<int> LockUserOfCharge(Guid chargeId) =>
+    db.Database.ExecuteSqlRawAsync(
+      "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = (SELECT \"UserId\" FROM \"CardCharges\" WHERE \"Id\" = {0})",
+      chargeId
+    );
+
+  public async Task<Result<CardCharge?>> RecordUnpaid(Guid bookingId, Guid? attemptId)
+  {
+    try
+    {
+      await this.LockUserOfBooking(bookingId);
+      var failed = (byte)CardChargeState.CaptureFailed;
+      var have = await db.CardCharges.AsNoTracking().FirstOrDefaultAsync(x => x.BookingId == bookingId && x.State == failed && x.DeclineCode == "late_ticket_unpaid");
+      if (have != null)
+        return have.ToDomain();
+      var src = await db
+        .CardCharges.AsNoTracking()
+        .Where(x => x.BookingId == bookingId && (attemptId == null || x.Id == attemptId))
+        .OrderByDescending(x => x.CreatedAt)
+        .FirstOrDefaultAsync();
+      src ??= await db.CardCharges.AsNoTracking().Where(x => x.BookingId == bookingId).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync();
+      // no charge was ever opened for the booking: the debt still has to be visible, so it is built from the
+      // booking itself (frozen total = price + priority fee) and the user's most recent saved card
+      Guid? cardId = src?.SavedCardId;
+      string? userId = src?.UserId;
+      decimal? amount = src?.Amount;
+      if (src == null)
+      {
+        var bk = await db
+          .Bookings.AsNoTracking()
+          .Where(x => x.Id == bookingId && x.PaymentMethod == (byte)Domain.Booking.PaymentMethod.Card)
+          .Select(x => new { x.UserId, Total = x.Transaction.Amount + (x.PriorityFee ?? 0m) })
+          .FirstOrDefaultAsync();
+        var card =
+          bk == null
+            ? null
+            : await db
+              .SavedCards.AsNoTracking()
+              .Where(x => x.UserId == bk.UserId)
+              .OrderByDescending(x => x.CreatedAt)
+              .Select(x => (Guid?)x.Id)
+              .FirstOrDefaultAsync();
+        if (bk == null || card == null)
+        {
+          logger.LogError("Booking {BookingId} was delivered unpaid and has no card to charge; an admin must chase it", bookingId);
+          return (CardCharge?)null;
+        }
+        cardId = card;
+        userId = bk.UserId;
+        amount = bk.Total;
+      }
+      var now = this.Now;
+      var row = new CardChargeData
+      {
+        Id = Guid.NewGuid(),
+        BookingId = bookingId,
+        SavedCardId = cardId!.Value,
+        UserId = userId!,
+        Amount = amount!.Value,
+        State = failed,
+        DeclineCode = "late_ticket_unpaid",
+        CreatedAt = now,
+        UpdatedAt = now,
+      };
+      db.CardCharges.Add(row);
+      await db.SaveChangesAsync();
+      db.Entry(row).State = EntityState.Detached;
+      return row.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to record the unpaid ticket of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<CardCharge?>> StartVoid(Guid bookingId)
+  {
+    try
+    {
+      await this.LockUserOfBooking(bookingId);
+      var now = this.Now;
+      var authorized = (byte)CardChargeState.Authorized;
+      var voiding = (byte)CardChargeState.Voiding;
+      var n = await db
+        .CardCharges.Where(x => x.BookingId == bookingId && x.State == authorized && x.IntentId != null)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, voiding).SetProperty(x => x.NextAttemptAt, (DateTime?)null).SetProperty(x => x.UpdatedAt, now)
+        );
+      if (n == 0)
+        return (CardCharge?)null;
+      var row = await db.CardCharges.AsNoTracking().Where(x => x.BookingId == bookingId && x.State == voiding).OrderByDescending(x => x.UpdatedAt).FirstAsync();
+      return row.ToDomain();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to claim the void of booking {BookingId}", bookingId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> ClaimVoid(Guid chargeId, CardChargeState from, string? intentId, bool bookingMustBeIdle)
+  {
+    try
+    {
+      // ONE transaction: the per-user lock is held until the claim commits, so a parker (which takes the same
+      // lock before it moves the booking) can never change the status between our status check and our claim
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
+      await this.LockUserOfCharge(chargeId);
+      var now = this.Now;
+      var f = (byte)from;
+      var voiding = (byte)CardChargeState.Voiding;
+      var buying = (byte)Domain.Booking.BookStatus.Buying;
+      var recovering = (byte)Domain.Booking.BookStatus.Recovering;
+      var manual = (byte)Domain.Booking.BookStatus.RequireManualIntervention;
+      var n = await db
+        .CardCharges.Where(x =>
+          x.Id == chargeId
+          && x.State == f
+          && (intentId != null || x.IntentId != null)
+          && (
+            !bookingMustBeIdle
+            || !db.Bookings.Any(b => b.Id == x.BookingId && (b.Status == buying || b.Status == recovering || b.Status == manual))
+          )
+        )
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, voiding)
+            .SetProperty(x => x.IntentId, x => intentId ?? x.IntentId)
+            .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
+            .SetProperty(x => x.UpdatedAt, now)
+        );
+      if (tx != null)
+        await tx.CommitAsync();
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to claim the void of charge {ChargeId}", chargeId);
+      db.ChangeTracker.Clear();
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> MarkVoided(Guid id)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.Voiding;
+      var to = (byte)CardChargeState.Voided;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, to).SetProperty(x => x.UpdatedAt, now));
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark charge {ChargeId} voided", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListVoiding(DateTime olderThan, int limit)
+  {
+    try
+    {
+      var now = this.Now;
+      var st = (byte)CardChargeState.Voiding;
+      var rows = await db
+        .CardCharges.AsNoTracking()
+        .Where(x => x.State == st && x.UpdatedAt < olderThan && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
+        .OrderBy(x => x.NextAttemptAt ?? x.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list voiding charges");
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListReleasePending(DateTime olderThan, int limit)
+  {
+    try
+    {
+      var now = this.Now;
+      var st = (byte)CardChargeState.CaptureFailed;
+      var rows = await db
+        .CardCharges.AsNoTracking()
+        .Where(x => x.State == st && x.ReleasePending && x.UpdatedAt < olderThan && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
+        .OrderBy(x => x.NextAttemptAt ?? x.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list charges whose hold is to be released");
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> MarkReleased(Guid id)
+  {
+    try
+    {
+      var now = this.Now;
+      var st = (byte)CardChargeState.CaptureFailed;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == st && x.ReleasePending)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.ReleasePending, false).SetProperty(x => x.UpdatedAt, now));
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark the hold of charge {ChargeId} released", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> Resolve(Guid id)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.CaptureFailed;
+      var to = (byte)CardChargeState.Voided;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from && !x.ReleasePending)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, to).SetProperty(x => x.UpdatedAt, now));
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to resolve charge {ChargeId}", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<UnresolvedCharge?>> GetWithBookingStatus(Guid id)
+  {
+    try
+    {
+      var row = await (
+        from c in db.CardCharges.AsNoTracking()
+        join b in db.Bookings.AsNoTracking() on c.BookingId equals b.Id
+        where c.Id == id
+        select new { c, b.Status }
+      ).FirstOrDefaultAsync();
+      return row == null
+        ? (UnresolvedCharge?)null
+        : new UnresolvedCharge { Charge = row.c.ToDomain(), BookingStatus = (Domain.Booking.BookStatus)row.Status };
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to read charge {ChargeId}", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> MarkCaptured(Guid id, decimal amount)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.Capturing;
+      var to = (byte)CardChargeState.Captured;
+      // one transaction: the capture and, when it took less than owed, the residual's collection row commit together
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, to).SetProperty(x => x.CapturedAmount, amount).SetProperty(x => x.UpdatedAt, now)
+        );
+      if (n == 1)
+      {
+        var src = await db.CardCharges.AsNoTracking().FirstAsync(x => x.Id == id);
+        if (amount < src.Amount)
+        {
+          db.CardCharges.Add(
+            new CardChargeData
+            {
+              Id = Guid.NewGuid(),
+              BookingId = src.BookingId,
+              SavedCardId = src.SavedCardId,
+              UserId = src.UserId,
+              Amount = src.Amount - amount,
+              State = (byte)CardChargeState.CaptureFailed,
+              DeclineCode = "capture_shortfall",
+              CreatedAt = now,
+              UpdatedAt = now,
+            }
+          );
+          await db.SaveChangesAsync();
+          db.ChangeTracker.Clear();
+        }
+      }
+      if (tx != null)
+        await tx.CommitAsync();
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark charge {ChargeId} captured", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<bool>> MarkCaptureFailed(Guid id, string? code, bool releasePending)
+  {
+    try
+    {
+      var now = this.Now;
+      var from = (byte)CardChargeState.Capturing;
+      var to = (byte)CardChargeState.CaptureFailed;
+      var c = code is { Length: > 128 } ? code[..128] : code;
+      var n = await db
+        .CardCharges.Where(x => x.Id == id && x.State == from)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.State, to)
+            .SetProperty(x => x.DeclineCode, c)
+            .SetProperty(x => x.ReleasePending, releasePending)
+            .SetProperty(x => x.UpdatedAt, now)
+        );
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to mark charge {ChargeId} capture-failed", id);
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit)
+  {
+    try
+    {
+      var now = this.Now;
+      var capturing = (byte)CardChargeState.Capturing;
+      var rows = await db
+        .CardCharges.AsNoTracking()
+        .Where(x => x.State == capturing && x.UpdatedAt < olderThan && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
+        .OrderBy(x => x.NextAttemptAt ?? x.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list capturing charges");
+      return CardDependency.From(e);
+    }
+  }
+
+  public async Task<Result<IReadOnlyList<CardCharge>>> ListByState(CardChargeState state, int limit)
+  {
+    try
+    {
+      var st = (byte)state;
+      var rows = await db.CardCharges.AsNoTracking().Where(x => x.State == st).OrderBy(x => x.UpdatedAt).Take(limit).ToListAsync();
+      IReadOnlyList<CardCharge> list = rows.Select(x => x.ToDomain()).ToList();
+      return list.ToResult();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to list charges by state");
+      return CardDependency.From(e);
     }
   }
 
@@ -336,7 +785,7 @@ public class CardChargeRepository(
     catch (Exception e)
     {
       logger.LogError(e, "Failed to claim the decline email of charge {ChargeId}", chargeId);
-      return e;
+      return CardDependency.From(e);
     }
   }
 }
@@ -356,6 +805,7 @@ public static class CardChargeMapper
       DeclineCode = d.DeclineCode,
       DeclineMessage = d.DeclineMessage,
       CapturedAmount = d.CapturedAmount,
+      ReleasePending = d.ReleasePending,
       DeclineEmailSentAt = d.DeclineEmailSentAt is { } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null,
       CreatedAt = DateTime.SpecifyKind(d.CreatedAt, DateTimeKind.Utc),
       UpdatedAt = DateTime.SpecifyKind(d.UpdatedAt, DateTimeKind.Utc),

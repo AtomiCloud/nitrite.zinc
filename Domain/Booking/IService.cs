@@ -31,21 +31,36 @@ public interface IBookingService
 
   Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly time);
 
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  ) => this.Reserve(direction, date, time);
+
   Task<Result<BookingPrincipal?>> Buying(Guid id);
 
-  Task<Result<BookingPrincipal?>> Recovering(Guid id);
+  Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
-  Task<Result<BookingPrincipal?>> Duplicate(Guid id);
+  Task<Result<BookingPrincipal?>> Duplicate(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
-  Task<Result<BookingPrincipal?>> ManualIntervention(Guid id);
+  Task<Result<BookingPrincipal?>> ManualIntervention(
+    Guid id,
+    Guid? attemptId = null,
+    bool attemptRequired = false,
+    BookStatus? expectedStatus = null
+  );
 
-  Task<Result<BookingPrincipal?>> Revert(Guid id, bool force);
+  Task<Result<BookingPrincipal?>> Revert(Guid id, bool force, Guid? attemptId = null, bool attemptRequired = false);
+
+  // machine read: the booking with its current buy attempt (card) and whether that attempt is unresolved
+  Task<Result<BookingPrincipal?>> MachineGet(Guid id);
 
   // recycle a 'Recovering' booking back to 'Pending' for another purchase
   // attempt, counting the attempt; refuses with
   // RecoveryRetriesExhaustedException once the policy's budget (retries,
   // window since the first Recovering, departure lead) is spent
-  Task<Result<BookingPrincipal?>> RecoverRevert(Guid id, RecoveryPolicy policy);
+  Task<Result<BookingPrincipal?>> RecoverRevert(Guid id, RecoveryPolicy policy, Guid? attemptId = null, bool attemptRequired = false);
 
   // end recycled Pending bookings whose recovery window / departure lead ran
   // out as Duplicate (refund); returns the bookings it ended
@@ -71,7 +86,10 @@ public interface IBookingService
     string bookingNo,
     string ticketNo,
     Stream ticketFile,
-    BookingKtmbCost? ktmbCost = null);
+    BookingKtmbCost? ktmbCost = null,
+    // card bookings: the buy attempt (charge id) the ticket was bought for; attemptRequired = the robot route
+    Guid? attemptId = null,
+    bool attemptRequired = false);
 
   // record the actual KTMB-paid cost of an already-Completed booking (the
   // tin backfill). Idempotent: once recorded the existing values are

@@ -27,8 +27,14 @@ public record CardSetupRes(Guid SetupId, string CustomerId, string ClientSecret,
 // what the email landing page shows before the Confirm click (never changes anything)
 public record CardTokenPreviewRes(string? Brand, string? Last4, int? ExpMonth, int? ExpYear);
 
+// admin worklist row: ids and amounts only, never card or personal data
+public record CardChargeRes(Guid Id, Guid BookingId, string State, decimal Amount, decimal? CapturedAmount, string? DeclineCode, DateTime UpdatedAt);
+
 public static class CardMapper
 {
+  public static CardChargeRes ToRes(this CardCharge c) =>
+    new(c.Id, c.BookingId, c.State.ToString(), c.Amount, c.CapturedAmount, c.DeclineCode, c.UpdatedAt);
+
   public static CardRes ToRes(this SavedCard c, bool canReactivate) =>
     new(
       c.Id,

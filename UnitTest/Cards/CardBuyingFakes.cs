@@ -90,6 +90,8 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   public Task<Result<CardCharge?>> Get(Guid id) =>
     Task.FromResult(this.Charges.FirstOrDefault(x => x.Id == id).ToResult());
 
+  public Task<Result<CardCharge?>> GetCurrentLocked(Guid bookingId) => this.GetLiveForBooking(bookingId);
+
   public Task<Result<CardCharge?>> GetLiveForBooking(Guid bookingId) =>
     Task.FromResult(this.Charges.FirstOrDefault(x => x.BookingId == bookingId && Live(x)).ToResult());
 
@@ -140,8 +142,10 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   // a charge that backed off is not listed again in this fake (the real one waits NextAttemptAt)
   public readonly Dictionary<Guid, int> Backoffs = [];
 
-  public Task<Result<Unit>> Backoff(Guid chargeId)
+  public Task<Result<Unit>> Backoff(Guid chargeId, CardChargeState? expectedState = null)
   {
+    if (expectedState != null && this.Charges.FirstOrDefault(x => x.Id == chargeId)?.State != expectedState)
+      return Task.FromResult(new Unit().ToResult());
     this.Backoffs[chargeId] = this.Backoffs.GetValueOrDefault(chargeId) + 1;
     return Task.FromResult(new Unit().ToResult());
   }
@@ -153,7 +157,7 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
       .Charges.Where(c =>
         c.UpdatedAt < olderThan
         && !this.Backoffs.ContainsKey(c.Id)
-        && (c.State == CardChargeState.Unknown || (c.State == CardChargeState.Authorized && status is not (BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering)))
+        && (c.State == CardChargeState.Unknown || (c.State == CardChargeState.Authorized && status is not (BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention)))
       )
       .Take(limit)
       .Select(c => new UnresolvedCharge
@@ -176,6 +180,129 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
     return Task.FromResult(n.ToResult());
   }
 
+  public Task<Result<CardCharge?>> RecordUnpaid(Guid bookingId, Guid? attemptId)
+  {
+    var src = this.Charges.LastOrDefault(x => x.BookingId == bookingId && (attemptId == null || x.Id == attemptId)) ?? this.Charges.LastOrDefault(x => x.BookingId == bookingId);
+    if (src == null || this.Charges.Any(x => x.BookingId == bookingId && x.DeclineCode == "late_ticket_unpaid"))
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var row = src with { Id = Guid.NewGuid(), State = CardChargeState.CaptureFailed, DeclineCode = "late_ticket_unpaid", IntentId = null };
+    this.Charges.Add(row);
+    return Task.FromResult(((CardCharge?)row).ToResult());
+  }
+
+  public Task<Result<CardCharge?>> StartCapture(Guid bookingId, Guid? attemptId)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null && (attemptId == null || x.Id == attemptId));
+    if (c == null)
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var moved = c with { State = CardChargeState.Capturing };
+    this.Put(moved);
+    return Task.FromResult(((CardCharge?)moved).ToResult());
+  }
+
+  public Task<Result<bool>> MarkCaptured(Guid id, decimal amount)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
+    if (c != null)
+    {
+      this.Put(c with { State = CardChargeState.Captured, CapturedAmount = amount });
+      if (amount < c.Amount)
+        this.Charges.Add(c with { Id = Guid.NewGuid(), State = CardChargeState.CaptureFailed, DeclineCode = "capture_shortfall", Amount = c.Amount - amount, IntentId = null, CapturedAmount = 0m });
+    }
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  // simulate a lost / failed write of the refusal (the charge stays Capturing)
+  public bool FailMarkCaptureFailed;
+
+  public Task<Result<bool>> MarkCaptureFailed(Guid id, string? code, bool releasePending)
+  {
+    if (this.FailMarkCaptureFailed)
+      return Task.FromResult(false.ToResult());
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.CaptureFailed, DeclineCode = code, ReleasePending = releasePending });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListCapturing(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.Capturing && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListByState(CardChargeState state, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == state).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  // the booking status the (fake) database holds for ClaimVoid's idle check
+  public BookStatus? ClaimBookingStatus;
+
+  public Task<Result<CardCharge?>> StartVoid(Guid bookingId)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.BookingId == bookingId && x.State == CardChargeState.Authorized && x.IntentId != null);
+    if (c == null)
+      return Task.FromResult(((CardCharge?)null).ToResult());
+    var moved = c with { State = CardChargeState.Voiding };
+    this.Put(moved);
+    return Task.FromResult(((CardCharge?)moved).ToResult());
+  }
+
+  public Task<Result<bool>> ClaimVoid(Guid chargeId, CardChargeState from, string? intentId, bool bookingMustBeIdle)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == chargeId && x.State == from);
+    var status = this.ClaimBookingStatus ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending;
+    if (c == null || (bookingMustBeIdle && status is BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention))
+      return Task.FromResult(false.ToResult());
+    this.Put(c with { State = CardChargeState.Voiding, IntentId = intentId ?? c.IntentId });
+    return Task.FromResult(true.ToResult());
+  }
+
+  public Task<Result<bool>> MarkVoided(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Voiding);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.Voided });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListVoiding(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.Voiding && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<CardCharge>>> ListReleasePending(DateTime olderThan, int limit)
+  {
+    IReadOnlyList<CardCharge> l = this.Charges.Where(c => c.State == CardChargeState.CaptureFailed && c.ReleasePending && c.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(c.Id)).Take(limit).ToList();
+    return Task.FromResult(l.ToResult());
+  }
+
+  public Task<Result<bool>> MarkReleased(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.CaptureFailed && x.ReleasePending);
+    if (c != null)
+      this.Put(c with { ReleasePending = false });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<bool>> Resolve(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.CaptureFailed && !x.ReleasePending);
+    if (c != null)
+      this.Put(c with { State = CardChargeState.Voided });
+    return Task.FromResult((c != null).ToResult());
+  }
+
+  public Task<Result<UnresolvedCharge?>> GetWithBookingStatus(Guid id)
+  {
+    var c = this.Charges.FirstOrDefault(x => x.Id == id);
+    UnresolvedCharge? u = c == null ? null : new UnresolvedCharge { Charge = c, BookingStatus = this.BookingStatusForUnresolved ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending };
+    return Task.FromResult(u.ToResult());
+  }
+
   public Task<Result<bool>> ClaimDeclineEmail(Guid chargeId, string userId, DateTime since)
   {
     var c = this.Charges.First(x => x.Id == chargeId);
@@ -195,6 +322,14 @@ public sealed class FakePayGateway : ICardPaymentGateway
 
   public readonly List<CardAuthRequest> Auths = [];
   public readonly List<string> Voids = [];
+  public readonly List<string> Captures = [];
+  public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
+
+  public Task<CaptureOutcome> Capture(CardCharge charge)
+  {
+    this.Captures.Add(charge.IntentId ?? "");
+    return Task.FromResult(this.CaptureAnswer(charge));
+  }
   public bool VoidSucceeds = true;
   public Action? OnAuthorize;
 

@@ -373,6 +373,8 @@ public class BookingRepository(
     }
   }
 
+  public void ForgetTracked() => db.ChangeTracker.Clear();
+
   public async Task<Result<Booking?>> Get(string? userId, Guid id)
   {
     try
@@ -558,16 +560,21 @@ public class BookingRepository(
       || (
         db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
         && !db.CardCharges.Any(c =>
-          c.BookingId == x.Id && (c.State == 0 || c.State == 3 || c.State == 1)
+          c.BookingId == x.Id && (c.State == 0 || c.State == 3 || c.State == 1 || c.State == 9)
         )
       );
+
+  public Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly time) =>
+    this.Reserve(direction, date, time, []);
 
   public async Task<Result<BookingPrincipal?>> Reserve(
     TrainDirection direction,
     DateOnly date,
-    TimeOnly time
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
   )
   {
+    var skip = exclude.Take(50).ToArray();
     try
     {
       logger.LogInformation(
@@ -587,6 +594,7 @@ public class BookingRepository(
           && x.Date == date
           && x.Time == time
           && x.Status == (int)BookStatus.Pending
+          && !skip.Contains(x.Id)
         )
         .Where(this.Pickable)
         .OrderByDescending(x => x.Priority)

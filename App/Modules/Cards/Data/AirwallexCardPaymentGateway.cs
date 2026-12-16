@@ -44,6 +44,9 @@ public class AirwallexCardPaymentGateway(
       if (created.IsFailure())
         return Classify(created.FailureOrDefault(), null);
       var intent = created.SuccessOrDefault()!;
+      // a reply without a usable reference can never be trusted or cancelled by id: keep the order reconcilable
+      if (string.IsNullOrWhiteSpace(intent.Id))
+        return new CardAuthOutcome { Kind = CardAuthKind.Unknown, Code = "intent_reference_missing" };
 
       var confirmed = await client.ConfirmCardIntent(
         intent.Id,
@@ -68,7 +71,7 @@ public class AirwallexCardPaymentGateway(
     catch (Exception e)
     {
       // anything unexpected AFTER we may have reached the gateway is "unknown"
-      logger.LogError(e, "Card authorisation {Order} failed unexpectedly", r.ChargeOrderId);
+      logger.LogError("Card authorisation {Order} failed unexpectedly ({Type})", r.ChargeOrderId, e.GetType().Name);
       return new CardAuthOutcome { Kind = CardAuthKind.Unknown, Message = e.Message };
     }
   }
@@ -99,7 +102,7 @@ public class AirwallexCardPaymentGateway(
           Message = a.GatewayMessage,
         };
       // a definitive rejection of OUR request (not a card decline): nothing was authorised
-      logger.LogError(e, "Airwallex rejected the card authorisation request");
+      logger.LogError("Airwallex rejected the card authorisation request (status {Status}, code {Code})", a.Status, a.Code);
       return new CardAuthOutcome
       {
         Kind = CardAuthKind.NotSent,
@@ -209,6 +212,7 @@ public class AirwallexCardPaymentGateway(
       IntentId = i.Id,
       Amount = i.Amount,
       CapturedAmount = i.CapturedAmount,
+      Currency = i.Currency ?? string.Empty,
       State = i.Status switch
       {
         "REQUIRES_CAPTURE" => GatewayIntentState.RequiresCapture,
@@ -224,7 +228,8 @@ public class AirwallexCardPaymentGateway(
     var r = await client.GetCardIntent(intentId);
     if (r.IsFailure())
       return r.FailureOrDefault()!;
-    return new CSharp_Result.Result<GatewayIntent?>(r.SuccessOrDefault() is { } i ? ToIntent(i) : null);
+    // an answer about ANOTHER intent says nothing about this one
+    return new CSharp_Result.Result<GatewayIntent?>(r.SuccessOrDefault() is { } i && i.Id == intentId ? ToIntent(i) : null);
   }
 
   public async Task<CSharp_Result.Result<GatewayIntent?>> FindByOrder(string chargeOrderId)
@@ -258,13 +263,80 @@ public class AirwallexCardPaymentGateway(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Could not settle order {Order}", charge.OrderId);
+      logger.LogError("Could not settle order {Order} ({Type})", charge.OrderId, e.GetType().Name);
       return false;
     }
   }
 
+  // Airwallex answers a capture the card side refused with one of these codes
+  private static readonly string[] CaptureRefusalCodes =
+  [
+    "capture_declined",
+    "issuer_declined",
+    "do_not_honor",
+    "card_declined",
+    "insufficient_funds",
+  ];
+
+  // The 2xx / 4xx answer alone never decides: a lost response may hide a capture that DID happen, and a
+  // 401/403/validation error is operational, not a refusal. So after anything but a clean full capture the
+  // provider's own state is read, and only that (plus a refusal code while the hold is still open) decides.
+  public async Task<CaptureOutcome> Capture(CardCharge charge)
+  {
+    if (charge.IntentId == null)
+      return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = "no_intent" };
+    try
+    {
+      var r = await client.CaptureCardIntent(
+        charge.IntentId,
+        new AirwallexCaptureCardIntentReq { RequestId = $"ssk_{charge.Id:N}", Amount = charge.Amount }
+      );
+      if (r.IsSuccess())
+      {
+        var i = r.SuccessOrDefault()!;
+        if (IsFullCapture(i, charge))
+          return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = i.CapturedAmount };
+      }
+      var code = (r.FailureOrDefault() as AirwallexCardApiException)?.Code;
+      var seen = await client.GetCardIntent(charge.IntentId);
+      // evidence about ANOTHER intent never settles this charge
+      if (seen.IsFailure() || seen.SuccessOrDefault() is not { } now || now.Id != charge.IntentId)
+        return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
+      if (IsFullCapture(now, charge))
+        return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
+      // a terminal PARTIAL capture (the provider took part of the money and the intent is SUCCEEDED, so it takes no
+      // more): the real money is what counts. Recorded as captured for what was taken; the shortfall is logged.
+      if (now.Status == "SUCCEEDED" && now.CapturedAmount > 0 && now.CapturedAmount < charge.Amount && now.Currency == Currency)
+        return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
+      // a terminal intent that captured nothing: the capture can never happen and there is no hold to release.
+      // Airwallex can leave an expired authorisation as REQUIRES_PAYMENT_METHOD with an EXPIRED latest attempt.
+      if (now.CapturedAmount == 0 && now.Status is "CANCELLED")
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_cancelled" };
+      if (
+        now.CapturedAmount == 0
+        && (now.Status is "EXPIRED" or "REQUIRES_PAYMENT_METHOD" || now.LatestPaymentAttempt?.Status == "EXPIRED")
+      )
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = "intent_expired" };
+      // still holding, and the card side said no: a refusal, and the hold must be released
+      if (now.Status == "REQUIRES_CAPTURE" && now.CapturedAmount == 0 && code != null && CaptureRefusalCodes.Contains(code))
+        return new CaptureOutcome { Kind = CaptureKind.Refused, Code = code, HoldOpen = true };
+      // anything else (auth, validation, 5xx, timeout, partial capture): operational, retried with the same ssk_ key
+      return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Capture of intent {IntentId} failed unexpectedly ({Type})", charge.IntentId, e.GetType().Name);
+      return new CaptureOutcome { Kind = CaptureKind.Unknown };
+    }
+  }
+
+  private static bool IsFullCapture(AirwallexCardIntentRes i, CardCharge c) =>
+    i.Id == c.IntentId && i.Status == "SUCCEEDED" && i.CapturedAmount == c.Amount && i.Currency == Currency;
+
   public async Task<bool> Void(Guid chargeId, string intentId)
   {
+    if (string.IsNullOrWhiteSpace(intentId))
+      return false;
     try
     {
       var r = await client.CancelCardIntent(
@@ -276,16 +348,16 @@ public class AirwallexCardPaymentGateway(
         }
       );
       if (r.IsFailure())
-        logger.LogError(r.FailureOrDefault(), "Could not cancel intent {IntentId}", intentId);
-      // a 2xx is NOT proof: the intent itself must say CANCELLED (the response, else a fresh read)
-      if (r.IsSuccess() && r.SuccessOrDefault()!.Status == "CANCELLED")
+        logger.LogError("Could not cancel intent {IntentId} (code {Code})", intentId, (r.FailureOrDefault() as AirwallexCardApiException)?.Code);
+      // a 2xx is NOT proof: the intent itself must say CANCELLED, AND be the intent we asked about
+      if (r.IsSuccess() && r.SuccessOrDefault() is { Status: "CANCELLED" } c && c.Id == intentId)
         return true;
       var again = await client.GetCardIntent(intentId);
-      return again.IsSuccess() && again.SuccessOrDefault()?.Status == "CANCELLED";
+      return again.IsSuccess() && again.SuccessOrDefault() is { Status: "CANCELLED" } g && g.Id == intentId;
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Could not cancel intent {IntentId}", intentId);
+      logger.LogError("Could not cancel intent {IntentId} ({Type})", intentId, e.GetType().Name);
       return false;
     }
   }

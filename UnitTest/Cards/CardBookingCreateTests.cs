@@ -152,10 +152,13 @@ public class CardBookingCreateTests
   [Fact]
   public async Task CardBookingCreatesTheRowAndAZeroWalletLedgerRow()
   {
+    // Arrange
     var r = Make();
 
+    // Act
     var res = await r.Service.Create("user-1", 26.4m, Record(), null, PaymentMethod.Card);
 
+    // Assert
     res.IsSuccess().Should().BeTrue();
     res.SuccessOrDefault()!.PaymentMethod.Should().Be(PaymentMethod.Card);
     r.Wallet.Calls.Select(c => c.Name).Should().NotContain("BookStart", "a card booking reserves no wallet money");
@@ -168,10 +171,13 @@ public class CardBookingCreateTests
   [Fact]
   public async Task WalletBookingStillReservesTheWalletMoney()
   {
+    // Arrange
     var r = Make();
 
+    // Act
     var res = await r.Service.Create("user-1", 26.4m, Record());
 
+    // Assert
     res.IsSuccess().Should().BeTrue();
     r.Wallet.Calls.Select(c => c.Name).Should().Contain("BookStart");
     r.Ledger.Should().ContainSingle().Which.Type.Should().Be(TransactionType.BookingRequest);
@@ -181,9 +187,12 @@ public class CardBookingCreateTests
   [Fact]
   public async Task CardBookingStillHonoursTheCutoff()
   {
+    // Arrange
     var r = Make();
     var past = Record() with { Date = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)) };
+    // Act
     var res = await r.Service.Create("user-1", 10m, past, null, PaymentMethod.Card);
+    // Assert
     res.IsFailure().Should().BeTrue();
     r.Ledger.Should().BeEmpty();
     r.Bookings.Calls.Should().BeEmpty();
@@ -192,7 +201,9 @@ public class CardBookingCreateTests
   [Fact]
   public void TheCardLedgerRowSaysNothingWasChargedYet()
   {
+    // Act
     var rec = new TransactionGenerator().CreateCardBooking(10m, Record());
+    // Assert
     rec.Type.Should().Be(TransactionType.CardBookingRequest);
     rec.Description.Should().Contain("charged only when we secure the seat");
     ((int)TransactionType.CardBookingRequest).Should().Be(16);
@@ -201,7 +212,9 @@ public class CardBookingCreateTests
   [Fact]
   public void TheCardLedgerRowNeverContainsThePassengerName()
   {
+    // Act
     var rec = new TransactionGenerator().CreateCardBooking(10m, Record());
+    // Assert
     (rec.Name + " " + rec.Description).Should().NotContain("Test Passenger", "the ledger outlives an erasure");
   }
 
@@ -220,6 +233,7 @@ public class CardBookingCreateTests
   [MemberData(nameof(CardExpiresBeforeTheTripOnlyInALaterMonthData))]
   public void CardExpiresBeforeTheTripOnlyInALaterMonth(int cardY, int cardM, int tripY, int tripM, bool expired)
   {
+    // Arrange
     var card = new SavedCard
     {
       Id = Guid.NewGuid(),
@@ -230,12 +244,14 @@ public class CardBookingCreateTests
       CreatedAt = DateTime.UtcNow,
       UpdatedAt = DateTime.UtcNow,
     };
+    // Act & Assert
     Domain.Card.CardExpiry.ExpiresBefore(card, new DateOnly(tripY, tripM, 15)).Should().Be(expired);
   }
 
   [Fact]
   public void ACardWithoutAnExpiryIsNeverRejectedOnExpiry()
   {
+    // Arrange
     var card = new SavedCard
     {
       Id = Guid.NewGuid(),
@@ -244,6 +260,7 @@ public class CardBookingCreateTests
       CreatedAt = DateTime.UtcNow,
       UpdatedAt = DateTime.UtcNow,
     };
+    // Act & Assert
     Domain.Card.CardExpiry.ExpiresBefore(card, new DateOnly(2090, 1, 1)).Should().BeFalse();
   }
 }

@@ -3,6 +3,7 @@ using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
 using App.StartUp.Options;
+using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
 using Asp.Versioning;
@@ -24,7 +25,9 @@ public class CardController(
   ICardService service,
   CompleteCardSetupReqValidator completeValidator,
   IOptions<PaymentOption> paymentOptions,
-  IAuthHelper authHelper
+  IAuthHelper authHelper,
+  ICardChargeRepository chargeRepo,
+  ICardSettlement settlement
 ) : AtomiControllerBase(authHelper)
 {
   private Task<Result<Unit>> Enabled() =>
@@ -40,6 +43,35 @@ public class CardController(
       );
 
   private CardRes Show(SavedCard c) => c.ToRes(service.CanReactivate(c));
+
+  // admin worklist: charges in a state (CaptureFailed, Unknown, Capturing, ...)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("charges")]
+  public async Task<ActionResult<IEnumerable<CardChargeRes>>> Charges([FromQuery] string state = "CaptureFailed", [FromQuery] int limit = 100)
+  {
+    if (!Enum.TryParse<CardChargeState>(state, true, out var st))
+      return this.BadRequest("Unknown charge state");
+    var r = await this
+      .Enabled()
+      .ThenAwait(_ => chargeRepo.ListByState(st, Math.Clamp(limit, 1, 500)))
+      .Then(l => l.Select(c => c.ToRes()), Errors.MapNone);
+    return this.ReturnResult(r);
+  }
+
+  // admin: release one open authorisation by hand (never one that belongs to a buying / bought booking)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("charges/{id:guid}/void")]
+  public async Task<ActionResult<bool>> VoidCharge(Guid id)
+  {
+    var r = await this.Enabled().ThenAwait(_ => settlement.AdminVoid(id));
+    return this.ReturnResult(r);
+  }
+
+  // admin: write off a CaptureFailed charge once its gateway hold is released (lets the account be erased)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("charges/{id:guid}/resolve")]
+  public async Task<ActionResult<bool>> ResolveCharge(Guid id)
+  {
+    var r = await this.Enabled().ThenAwait(_ => settlement.AdminResolve(id));
+    return this.ReturnResult(r);
+  }
 
   // the current card, or 404
   [Authorize, HttpGet]
