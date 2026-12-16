@@ -100,6 +100,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
         Generation = newRequestId ? r.Generation + 1 : r.Generation,
         AirwallexRefundId = newRequestId ? null : r.AirwallexRefundId,
         RequestedAmount = newRequestId || r.FailureReason == "entitlement_changed" ? null : r.RequestedAmount,
+        EmailSentAt = newRequestId ? null : r.EmailSentAt,
         FailureReason = null,
       }
     );
@@ -129,10 +130,13 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public readonly Dictionary<Guid, int> Deferred = [];
 
-  public Task<Result<bool>> Defer(Guid id, int generation)
+  // what the next Defer answers: "the alert is due"
+  public bool AlertDue;
+
+  public Task<Result<bool>> Defer(Guid id, int generation, TimeSpan stuckAfter, TimeSpan repeatEvery)
   {
     this.Deferred[id] = this.Deferred.GetValueOrDefault(id) + 1;
-    return Task.FromResult(true.ToResult());
+    return Task.FromResult(this.AlertDue.ToResult());
   }
 
   public Task<Result<int>> Backoff(Guid id, int generation)
@@ -877,6 +881,7 @@ public class CardRefundServiceTests
     h.Repo.Rows.Single().Generation.Should().Be(1);
     h.Repo.Rows.Single().RequestedAmount.Should().Be(5m, "only the shortfall: the 13 that was paid is on the payment");
     h.Gw.Refunds.Should().Equal(row.RequestId, row.RequestId + "_1");
+    h.Mail.RefundSent.Select(n => n.Amount).Should().Equal([13m, 5m], "the customer is told about the shortfall payout too: the amount actually sent");
   }
 
   [Fact]
@@ -912,7 +917,7 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     var r = await h.Requested(10m);
-    h.Repo.Rows[0] = h.Repo.Rows[0] with { CreatedAt = DateTime.UtcNow.AddDays(-10) };
+    h.Repo.AlertDue = true; // the repository says this wait has lasted past the bound and is due an alert
     h.Gw.Listed = [Pending(10m)];
 
     await h.Svc.Send(h.Repo.Rows[0]);
@@ -925,7 +930,8 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     _ = await h.Requested(10m);
-    h.Repo.Rows[0] = h.Repo.Rows[0] with { CreatedAt = DateTime.UtcNow };
+    // an OLD refund (created long ago) whose wait only just began: the repository answers "no alert yet"
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { CreatedAt = DateTime.UtcNow.AddDays(-30) };
     h.Gw.Listed = [Pending(10m)];
 
     await h.Svc.Send(h.Repo.Rows[0]);

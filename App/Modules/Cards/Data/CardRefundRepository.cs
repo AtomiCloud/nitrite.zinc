@@ -212,6 +212,8 @@ public class CardRefundRepository(
             .SetProperty(x => x.Arn, x => arnCut ?? x.Arn)
             .SetProperty(x => x.FailureReason, x => target == Failed ? reasonCut : (target == Settled && reasonCut != null ? reasonCut : x.FailureReason))
             .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
+            .SetProperty(x => x.WaitingSince, (DateTime?)null)
+            .SetProperty(x => x.StuckAlertedAt, (DateTime?)null)
             .SetProperty(x => x.UpdatedAt, now)
         );
       if (n == 0)
@@ -255,6 +257,10 @@ public class CardRefundRepository(
             .SetProperty(x => x.Attempts, 0)
             .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
             .SetProperty(x => x.FailureReason, (string?)null)
+            .SetProperty(x => x.WaitingSince, (DateTime?)null)
+            .SetProperty(x => x.StuckAlertedAt, (DateTime?)null)
+            // a fresh key is a new payout: the customer is told about it too (the amount actually sent)
+            .SetProperty(x => x.EmailSentAt, x => newRequestId ? null : x.EmailSentAt)
             // the failed generation's gateway id / ARN do not belong to the next request
             .SetProperty(x => x.Generation, x => newRequestId ? x.Generation + 1 : x.Generation)
             .SetProperty(x => x.AirwallexRefundId, x => newRequestId ? null : x.AirwallexRefundId)
@@ -328,16 +334,32 @@ public class CardRefundRepository(
     }
   }
 
-  public async Task<Result<bool>> Defer(Guid id, int generation)
+  public async Task<Result<bool>> Defer(Guid id, int generation, TimeSpan stuckAfter, TimeSpan repeatEvery)
   {
     try
     {
       var now = this.Now;
-      // a fixed pause, no attempt counted
+      // a fixed pause, no attempt counted; the first call records when the wait began
       var n = await db
         .CardRefunds.Where(x => x.Id == id && x.Generation == generation && (x.Status == Requested || x.Status == Accepted))
-        .ExecuteUpdateAsync(s => s.SetProperty(x => x.NextAttemptAt, now.AddMinutes(30)).SetProperty(x => x.UpdatedAt, now));
-      return n == 1;
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.NextAttemptAt, now.AddMinutes(30))
+            .SetProperty(x => x.WaitingSince, x => x.WaitingSince ?? now)
+            .SetProperty(x => x.UpdatedAt, now)
+        );
+      if (n != 1)
+        return false;
+      var cur = await db.CardRefunds.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.WaitingSince, x.StuckAlertedAt }).FirstOrDefaultAsync();
+      if (cur?.WaitingSince == null || now - cur.WaitingSince.Value <= stuckAfter)
+        return false;
+      if (cur.StuckAlertedAt != null && now - cur.StuckAlertedAt.Value < repeatEvery)
+        return false;
+      // one caller wins the alert (compare-and-set on the value that was read)
+      var seen = cur.StuckAlertedAt;
+      var won = await db
+        .CardRefunds.Where(x => x.Id == id && x.Generation == generation && x.StuckAlertedAt == seen)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.StuckAlertedAt, now));
+      return won == 1;
     }
     catch (Exception e)
     {

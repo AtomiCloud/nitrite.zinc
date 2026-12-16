@@ -136,8 +136,10 @@ public interface ICardRefundRepository
   Task<Result<int>> Backoff(Guid id, int generation);
 
   // waiting on somebody else (a provider refund that is not final yet): pushes the next look out WITHOUT counting an
-  // attempt, so a long wait never uses up the attempts a later transient failure needs
-  Task<Result<bool>> Defer(Guid id, int generation);
+  // attempt, so a long wait never uses up the attempts a later transient failure needs. The wait's start is recorded
+  // by the first call; the result is true when the wait has lasted longer than `stuckAfter` AND no alert was raised
+  // for it within `repeatEvery` (so an alert is raised once, then at most that often)
+  Task<Result<bool>> Defer(Guid id, int generation, TimeSpan stuckAfter, TimeSpan repeatEvery);
 }
 
 public record CardRefundNotice
@@ -195,8 +197,10 @@ public class CardRefundService(
   // an unclear create is retried this many times, then parked as Failed for the admin
   public const int MaxAttempts = 8;
 
-  // waiting on a provider refund that is still not final (or has a status we do not know) for this long is not normal
+  // waiting on a provider refund that is still not final (or has a status we do not know) for this long is not normal:
+  // one alert, then a reminder this often
   public static readonly TimeSpan StuckAfter = TimeSpan.FromDays(3);
+  public static readonly TimeSpan StuckRepeat = TimeSpan.FromDays(1);
 
   public Task<Result<CardRefund?>> RecordDue(Guid bookingId, decimal amount) => refunds.RecordDue(bookingId, amount);
 
@@ -308,8 +312,7 @@ public class CardRefundService(
       if (listed.Any(x => !x.Failed && !x.Final))
       {
         logger.LogWarning("Refund {RefundId}: waiting for the provider's pending refund of this payment to finish before settling", refund.Id);
-        this.AlertIfStuck(refund);
-        await refunds.Defer(refund.Id, refund.Generation);
+        await this.WaitOnProvider(refund);
         return null;
       }
       logger.LogWarning("Refund {RefundId} (booking {BookingId}) is already refunded at the provider: nothing is created", refund.Id, refund.BookingId);
@@ -364,7 +367,7 @@ public class CardRefundService(
         if (others.Any(x => !x.Final))
         {
           to = CardRefundStatus.Accepted; // a pending provider refund we counted may still fail
-          this.AlertIfStuck(r);
+          await this.WaitOnProvider(r);
         }
         else if (others.Sum(x => x.Amount) + r.RequestedAmount.Value < r.Amount)
         {
@@ -376,9 +379,11 @@ public class CardRefundService(
     return await refunds.Apply(r.Id, r.Generation, to, gatewayRefundId, arn, null);
   }
 
-  private void AlertIfStuck(CardRefund refund)
+  // wait without counting an attempt; the alert counts from when THIS wait began (not from the refund's creation)
+  private async Task WaitOnProvider(CardRefund refund)
   {
-    if (DateTime.UtcNow - refund.CreatedAt > StuckAfter)
+    var wait = await refunds.Defer(refund.Id, refund.Generation, StuckAfter, StuckRepeat);
+    if (wait.IsSuccess() && wait.SuccessOrDefault())
       logger.LogError("ALERT refund {RefundId} (booking {BookingId}) has waited more than {Days} days on a provider refund that is not final: an admin must look at the payment", refund.Id, refund.BookingId, StuckAfter.TotalDays);
   }
 

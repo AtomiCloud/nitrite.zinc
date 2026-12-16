@@ -1525,13 +1525,32 @@ public class CardCaptureEndToEndTests
     var (id, r) = await Requested(w, svc);
     var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
 
-    (await repo.Defer(r.Id, 0)).SuccessOrDefault().Should().BeTrue();
-    (await repo.Defer(r.Id, 0)).SuccessOrDefault().Should().BeTrue();
-    (await repo.Defer(r.Id, 7)).SuccessOrDefault().Should().BeFalse("another generation's wait is not ours");
+    var after = TimeSpan.FromDays(3);
+    var every = TimeSpan.FromDays(1);
+
+    // an OLD refund whose wait only just began: no alert (the clock starts with the wait, not with the refund)
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"CreatedAt\" = now() - interval '30 days' WHERE \"BookingId\" = {0}", id);
+    (await repo.Defer(r.Id, 0, after, every)).SuccessOrDefault().Should().BeFalse();
+    (await repo.Defer(r.Id, 0, after, every)).SuccessOrDefault().Should().BeFalse();
+    (await repo.Defer(r.Id, 7, after, every)).SuccessOrDefault().Should().BeFalse("another generation's wait is not ours");
 
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
     row.Attempts.Should().Be(0);
     row.NextAttemptAt.Should().NotBeNull().And.BeAfter(DateTime.UtcNow);
+    row.WaitingSince.Should().NotBeNull();
+
+    // the wait goes past the bound: ONE alert, then none until a day has passed
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"WaitingSince\" = now() - interval '4 days' WHERE \"BookingId\" = {0}", id);
+    (await repo.Defer(r.Id, 0, after, every)).SuccessOrDefault().Should().BeTrue();
+    (await repo.Defer(r.Id, 0, after, every)).SuccessOrDefault().Should().BeFalse("alerted already, every 30 minutes is not a reminder");
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"StuckAlertedAt\" = now() - interval '2 days' WHERE \"BookingId\" = {0}", id);
+    (await repo.Defer(r.Id, 0, after, every)).SuccessOrDefault().Should().BeTrue("a daily reminder");
+
+    // moving the refund ends the wait
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, "rf_x", null, null)).SuccessOrDefault().Should().NotBeNull();
+    var moved = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    moved.WaitingSince.Should().BeNull();
+    moved.StuckAlertedAt.Should().BeNull();
   }
 
   [Fact]

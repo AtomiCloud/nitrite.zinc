@@ -1186,7 +1186,8 @@ public class BookingController(
     Guid id,
     string? userId,
     // canonical fee the customer approved ("0" for a free boost). If the server fee differs: 409
-    // booking_price_changed and nothing is charged. Missing: unchecked (old clients)
+    // booking_price_changed and nothing is charged. Missing: unchecked for wallet bookings (old clients), but REQUIRED
+    // (same 409) for a paid boost of a card booking, whose fee is charged to the card later
     [FromQuery] string? expectedPriorityFee = null
   )
   {
