@@ -74,6 +74,12 @@ public record SetBookingKtmbRefundReq(decimal RefundAmount, string RefundCurrenc
 
 public record BookingKtmbRefundRes(Guid Id, decimal RefundAmount, string RefundCurrency);
 
+// tin's terminator: KTMB confirmed the cancellation. AttemptId = the terminator's own run id (1-64 of [A-Za-z0-9_-]),
+// kept as the audit proof of which confirmation made a card refund payable
+public record KtmbCancellationConfirmedReq(string AttemptId);
+
+public record KtmbCancellationConfirmedRes(Guid Id, string? RefundStatus);
+
 // the tin backfill worklist page: Limit/Skip paging, oldest CompletedAt
 // first; Status picks the worklist (2 = Completed, the default; 5 =
 // Terminated for terminated-then-refunded history)

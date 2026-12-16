@@ -26,7 +26,9 @@ public class BookingService(
   TimeProvider? timeProvider = null,
   Domain.Card.ICardBuyer? cardBuyer = null,
   Domain.User.ITicketDeletionJobs? ticketJobs = null,
-  Domain.Card.ICardSettlement? settlement = null
+  Domain.Card.ICardSettlement? settlement = null,
+  Domain.Card.ICardRefunds? cardRefunds = null,
+  IBookingCancellationOutbox? cancellations = null
 ) : IBookingService, IBookingCreateCore
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -725,6 +727,7 @@ public class BookingService(
     // commit. A replacement attempt's hold found instead is claimed for voiding (never captured for this ticket).
     Domain.Card.CardCharge? toCapture = null;
     Domain.Card.CardCharge? toVoidLate = null;
+    var walletBooking = false;
     return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
@@ -761,7 +764,7 @@ public class BookingService(
               .DoAwait(
                 DoType.MapErrors,
                 b =>
-                  IsCard(b)
+                  (walletBooking = !IsCard(b)) == false
                     ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
                     // the user row BEFORE the wallet row, like the purchase and prioritize: the ticket attach below
                     // takes the user row too, and Wallets-then-Users here would deadlock with them (40P01)
@@ -809,7 +812,8 @@ public class BookingService(
               // Error if Null
               .NullToError(id.ToString())
               // Re-retrieve full booking
-              .ThenAwait(x => repo.Get(null, x.Id))
+              .ThenAwait(x => repo.Get(null, x.Id)),
+          () => walletBooking
         )
       )
       .NullToError(id.ToString())
@@ -909,6 +913,8 @@ public class BookingService(
   // read and the write run in ONE transaction, mirroring the cost capture.
   public Task<Result<BookingKtmbRefund?>> RecordKtmbRefund(Guid id, BookingKtmbRefund refund)
   {
+    // NEVER moves a card refund: a refund-policy QUOTE (or a backfill of an old termination) is not proof that KTMB
+    // cancelled the ticket. Only ConfirmKtmbCancellation does that.
     return transaction.Start(
       () =>
         repo.Get(null, id)
@@ -929,9 +935,63 @@ public class BookingService(
                 }
               )
               .NullToError(id.ToString())
-              .Then(BookingKtmbRefund? (_) => refund, Errors.MapNone);
+              .Then(_ => (BookingKtmbRefund?)refund, Errors.MapNone);
           })
-    );
+      );
+  }
+
+  // tin's terminator reports that KTMB CONFIRMED the cancellation of this Terminated booking's ticket. For a card
+  // booking this is the durable proof that makes the refund to the card payable (Due -> Requested, in one
+  // transaction under the per-user lock); the gateway refund is sent after the commit and the worker finishes it
+  // after a crash. Idempotent: a repeat (any attempt id) changes nothing and answers where the refund is.
+  // null = no such booking. The amount KTMB refunded is a separate, optional upsert (RecordKtmbRefund).
+  public async Task<Result<KtmbCancellationConfirmation?>> ConfirmKtmbCancellation(Guid id, string attemptId)
+  {
+    Domain.Card.CardRefund? request = null;
+    var result = await this.RetrySerialization(() =>
+    {
+      request = null;
+      return transaction.Start(
+        () =>
+          repo.Get(null, id)
+            .ThenAwait<Booking?, KtmbCancellationConfirmation?>(async b =>
+            {
+              // distinguishable from a missing route: a domain problem body with a stable code (404), and a wrong state
+              // is a retryable 409 for tin (the producer commits Terminated before it enqueues, so it is only ever early)
+              if (b == null)
+                return new Domain.Card.CardOperationException(
+                  Domain.Card.CardFailureKind.NotFound,
+                  Domain.Card.CardCodes.BookingNotFound,
+                  "Booking not found"
+                );
+              if (b.Principal.Status.Status != BookStatus.Terminated)
+                return new Domain.Card.CardOperationException(
+                  Domain.Card.CardFailureKind.Conflict,
+                  Domain.Card.CardCodes.BookingNotTerminated,
+                  "A KTMB cancellation can only be confirmed for a Terminated booking"
+                );
+              // the cancellation request is answered: the outbox stops publishing it
+              if (cancellations != null)
+              {
+                var confirmed = await cancellations.Confirm(id);
+                if (confirmed.IsFailure())
+                  return confirmed.FailureOrDefault()!;
+              }
+              if (!IsCard(b) || cardRefunds == null)
+                return new KtmbCancellationConfirmation { RefundStatus = null };
+              var started = await cardRefunds.StartRequest(id, attemptId);
+              if (started.IsFailure())
+                return started.FailureOrDefault()!;
+              request = started.SuccessOrDefault();
+              var now = request ?? (await cardRefunds.ForBooking(id)).SuccessOrDefault();
+              return new KtmbCancellationConfirmation { RefundStatus = now?.Status.ToString() };
+            })
+      );
+    });
+    // after the commit: the gateway refund (idempotent request id; the worker finishes it after a crash)
+    if (result.IsSuccess() && request != null && cardRefunds != null)
+      await cardRefunds.Send(request);
+    return result;
   }
 
   public Task<Result<IEnumerable<BookingKtmbCostMissing>>> ListMissingKtmbRefund(
@@ -955,10 +1015,14 @@ public class BookingService(
   // when the booking write is refused (erased account, lost race) the new object must not
   // linger unreferenced: with a job queue the durable job deletes it after the grace period
   // unless a booking references it by then; without one it is deleted right away
-  private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work)
+  private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work, Func<bool>? retryable = null)
   {
-    // a 40001 from the per-user lock is retried on a fresh snapshot (the blob is only dropped when the final answer is a failure)
-    var r = await this.RetrySerialization(() => transaction.Start(work));
+    var r = await transaction.Start(work);
+    // a 40001 from the per-user lock is retried on a fresh snapshot, but only where re-running is a pure repeat (a wallet
+    // completion): a card completion races a revert for the authorisation, and a rerun after the revert would "deliver"
+    // without a capturable payment
+    if (r.IsFailure() && IsSerializationFailure(r.FailureOrDefault()) && (retryable?.Invoke() ?? false))
+      r = await this.RetrySerialization(() => transaction.Start(work));
     if (r.IsFailure() && ticketJobs is null)
       await fileRepo.Remove(fileId);
     return r;
@@ -1284,15 +1348,18 @@ public class BookingService(
   // When users cancel the tickets after booking succeeded
   public Task<Result<BookingPrincipal>> Terminate(string? userId, Guid id, DateTime referenceTime)
   {
-    return transaction
-      .Start(
+    // card booking: the refund due (total - termination fee) is recorded in THIS transaction
+    Domain.Card.CardRefund? due = null;
+    return this.RetrySerialization(() =>
+      {
+        due = null;
+        return transaction.Start(
         () =>
           repo
           // get booking
           .Get(userId, id)
             // error if null
             .NullToError(id.ToString())
-            .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.Terminate))
             // block terminating if status is NOT complete
             .DoAwait(
               DoType.MapErrors,
@@ -1336,22 +1403,39 @@ public class BookingService(
                   Errors.MapNone
                 )
             )
-            // move the money
+            // move the money: a card booking refunds to the CARD after KTMB confirms (nothing to the wallet)
             .DoAwait(
               DoType.MapErrors,
               t =>
-                walletRepo
-                  .Deposit(t.Booking.Wallet.Id, t.Refund)
-                  .NullToError(t.Booking.Wallet.Id.ToString())
+                IsCard(t.Booking)
+                  ? this.RecordCardRefundDue(t.Booking, t.Refund, r => due = r)
+                  : walletRepo
+                    .Deposit(t.Booking.Wallet.Id, t.Refund)
+                    .NullToError(t.Booking.Wallet.Id.ToString())
+                    .Then(_ => 0, Errors.MapNone)
+            )
+            // card booking: the cancellation request is committed WITH the status change, so a crash before tin hears
+            // of it can never strand a Terminated booking (the worker publishes it again until tin confirms)
+            .DoAwait(
+              DoType.MapErrors,
+              async t =>
+              {
+                if (!IsCard(t.Booking) || cancellations == null)
+                  return (Result<int>)0;
+                var recorded = await cancellations.Record(id);
+                return recorded.IsFailure() ? recorded.FailureOrDefault()! : 0;
+              }
             )
             // Create transaction
             .DoAwait(
               DoType.MapErrors,
               t =>
-                transactionRepo.Create(
-                  t.Booking.Wallet.Id,
-                  transactionGenerator.TerminateBooking(t.Booking.Principal.Record, t.Refund, t.Fee)
-                )
+                IsCard(t.Booking)
+                  ? Task.FromResult(t.Booking.Transaction.ToResult())
+                  : transactionRepo.Create(
+                    t.Booking.Wallet.Id,
+                    transactionGenerator.TerminateBooking(t.Booking.Principal.Record, t.Refund, t.Fee)
+                  )
             )
             // update the booking
             .ThenAwait(x =>
@@ -1367,23 +1451,86 @@ public class BookingService(
             .NullToError(id.ToString())
             // Re-retrieve full booking
             .ThenAwait(x => repo.Get(null, x.Id))
-      )
+        );
+      })
       .NullToError(id.ToString())
-      // terminate the booking in KTMB through tin
+      // terminate the booking in KTMB through tin (a card booking's request is also durable: see the outbox)
+      .DoAwait(DoType.Ignore, b => this.PublishCancellation(b))
+      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
       .DoAwait(
         DoType.Ignore,
-        b =>
-          terminatorRepository.Terminate(
-            new BookingTermination(
-              b.Principal.Complete.BookingNumber!,
-              b.Principal.Complete.TicketNumber!,
-              b.Principal.Id
-            )
-          )
+        async b =>
+        {
+          if (IsCard(b))
+          {
+            if (due != null && cardRefunds != null)
+              await cardRefunds.NotifyTerminated(b, due);
+            return new Unit().ToResult();
+          }
+          return await notificationService.NotifyBookingTerminated(b);
+        },
+        Errors.MapNone
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
-      .DoAwait(DoType.Ignore, notificationService.NotifyBookingTerminated)
       .Then(x => x.Principal, Errors.MapNone);
+  }
+
+  // after the commit: ask tin to cancel the ticket. For a card booking a failure here loses nothing (the outbox row is
+  // already committed and the worker publishes it again); a wallet booking keeps the original behaviour.
+  private async Task<Result<Unit>> PublishCancellation(Booking b)
+  {
+    var termination = new BookingTermination(b.Principal.Complete.BookingNumber!, b.Principal.Complete.TicketNumber!, b.Principal.Id);
+    if (!IsCard(b) || cancellations == null)
+      return await terminatorRepository.Terminate(termination);
+    try
+    {
+      var sent = await terminatorRepository.Terminate(termination);
+      if (sent.IsSuccess())
+        await cancellations.Published(b.Principal.Id);
+      else
+        logger.LogError("The cancellation of booking {BookingId} could not be queued for tin ({Type}); the worker retries", b.Principal.Id, sent.FailureOrDefault()?.GetType().Name);
+    }
+    catch (Exception e)
+    {
+      logger.LogError("The cancellation of booking {BookingId} could not be queued for tin ({Type}); the worker retries", b.Principal.Id, e.GetType().Name);
+    }
+    return new Unit();
+  }
+
+  // the worker: publish again every cancellation tin has not confirmed (it dedupes by booking)
+  public async Task<int> RepublishCancellations(DateTime olderThan, int limit = 50)
+  {
+    if (cancellations == null)
+      return 0;
+    var due = await cancellations.ListDue(olderThan, limit);
+    if (due.IsFailure())
+      return 0;
+    var n = 0;
+    foreach (var id in due.SuccessOrDefault()!)
+    {
+      try
+      {
+        var got = await repo.Get(null, id);
+        if (got.IsFailure() || got.SuccessOrDefault() is not { } b || b.Principal.Status.Status != BookStatus.Terminated
+          || b.Principal.Complete.BookingNumber == null || b.Principal.Complete.TicketNumber == null)
+        {
+          // nothing to cancel (no ticket was ever captured / not Terminated): do not look again soon
+          await cancellations.Published(id);
+          continue;
+        }
+        var sent = await terminatorRepository.Terminate(
+          new BookingTermination(b.Principal.Complete.BookingNumber, b.Principal.Complete.TicketNumber, b.Principal.Id)
+        );
+        await cancellations.Published(id);
+        if (sent.IsSuccess())
+          n++;
+      }
+      catch (Exception e)
+      {
+        logger.LogError("Publishing the cancellation of booking {BookingId} failed ({Type})", id, e.GetType().Name);
+        await cancellations.Published(id);
+      }
+    }
+    return n;
   }
 
   // When the system cancels the tickets after failed
@@ -1614,6 +1761,34 @@ public class BookingService(
       );
     keepCapture(claim.Capture);
     keepVoid(claim.Void);
+    return 0;
+  }
+
+  // inside the Terminate transaction: record the refund due; a card booking whose payment was not
+  // captured cannot be refunded yet (the customer retries once it is)
+  private async Task<Result<int>> RecordCardRefundDue(Booking b, decimal amount, Action<Domain.Card.CardRefund?> keep)
+  {
+    if (cardRefunds == null)
+      return new InvalidBookingOperationException(
+        "Card bookings cannot be terminated: the card payment path is not available",
+        b.Principal.Status.Status,
+        BookingOperations.Terminate
+      );
+    if (amount <= 0)
+    {
+      logger.LogWarning("Card booking {BookingId} terminated with nothing to refund", b.Principal.Id);
+      return 0;
+    }
+    var r = await cardRefunds.RecordDue(b.Principal.Id, amount);
+    if (r.IsFailure())
+      return r.FailureOrDefault()!;
+    if (r.SuccessOrDefault() is not { } row)
+      return new InvalidBookingOperationException(
+        "Termination of a card booking requires its payment to be captured",
+        b.Principal.Status.Status,
+        BookingOperations.Terminate
+      );
+    keep(row);
     return 0;
   }
 

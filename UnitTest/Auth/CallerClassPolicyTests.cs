@@ -37,6 +37,7 @@ public class CallerClassPolicyTests
       { typeof(BookingController), "MissingKtmbCost", AuthPolicies.OnlyTin },
       { typeof(BookingController), "MissingKtmbRefund", AuthPolicies.OnlyTin },
       { typeof(BookingController), "RecordKtmbRefund", AuthPolicies.OnlyTin },
+      { typeof(BookingController), "ConfirmKtmbCancellation", AuthPolicies.OnlyTin },
       { typeof(BookingController), "GetKtmbCost", AuthPolicies.OnlyAdmin },
       { typeof(PaymentController), "SyncGatewayFees", AuthPolicies.OnlyAdmin },
       { typeof(BookingController), "Recovering", AuthPolicies.OnlyTin },

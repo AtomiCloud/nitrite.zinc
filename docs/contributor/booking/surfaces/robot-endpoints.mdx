@@ -5,13 +5,17 @@ description: 'Endpoints tin and helium use to claim, buy and report on bookings'
 
 Routes under `api/v1/Booking`, policy `AdminOrTin`. Admins can call them too.
 
-| Group           | Routes                                                                                                                           |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Claim and read  | `GET /reserve/{Direction}/{Date}/{Time}`, `GET /counts`, `GET /refund`                                                           |
-| Move status     | `POST /buying/{id}`, `/complete/{id}`, `/complete-no-collect/{id}`, `/revert/{id}`, `/refund/{id}`                               |
-| Recovery        | `POST /recovering/{id}`, `/recover-revert/{id}`, `/recovery-expire`, `/duplicate/{id}`, `/manual-intervention/{id}`              |
-| Ticket evidence | `POST /ticket/{id}`, `GET /ticket-health/{id}`                                                                                   |
-| KTMB money      | `GET /ktmb-cost/current`, `GET /ktmb-cost/missing`, `POST /{id}/ktmb-cost`, `GET /ktmb-refund/missing`, `POST /{id}/ktmb-refund` |
-| KTMB check      | `POST /ktmb-check/{checkId}/result`                                                                                              |
+| Group           | Routes                                                                                                                                                                     |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claim and read  | `GET /reserve/{Direction}/{Date}/{Time}`, `GET /counts`, `GET /refund`                                                                                                     |
+| Move status     | `POST /buying/{id}`, `/complete/{id}`, `/complete-no-collect/{id}`, `/revert/{id}`, `/refund/{id}`                                                                         |
+| Recovery        | `POST /recovering/{id}`, `/recover-revert/{id}`, `/recovery-expire`, `/duplicate/{id}`, `/manual-intervention/{id}`                                                        |
+| Ticket evidence | `POST /ticket/{id}`, `GET /ticket-health/{id}`                                                                                                                             |
+| KTMB money      | `GET /ktmb-cost/current`, `GET /ktmb-cost/missing`, `POST /{id}/ktmb-cost`, `GET /ktmb-refund/missing`, `POST /{id}/ktmb-refund`, `POST /{id}/ktmb-cancellation-confirmed` |
+| KTMB check      | `POST /ktmb-check/{checkId}/result`                                                                                                                                        |
+
+`POST /{id}/ktmb-cancellation-confirmed` (body `{"attemptId": "<1-64 of A-Za-z0-9_->"}`) is how the terminator reports that KTMB cancelled the ticket of a Terminated booking. It is the only thing that makes a card refund payable: a refund-policy quote (`POST /{id}/ktmb-refund`) or a backfill never does. It is idempotent (repeat it until a 2xx; never cancel again to repeat it), answers `{"id", "refundStatus"}` (`null` when nothing is owed to a card), and answers a domain problem body with a stable `code`: 404 `booking_not_found` (an unknown booking, distinguishable from a missing route), 409 `booking_not_terminated` (retryable: the producer commits Terminated before it enqueues), 400 for a malformed `attemptId`.
+
+The cancellation request itself is durable on zinc's side: a card booking's Terminate commits a `BookingCancellations` row with the status change, publishes it to the terminator queue after the commit, and a worker publishes it again (10 min, doubling, at most 6 h apart) until this confirmation arrives. The terminator dedupes by booking.
 
 See the [lifecycle](../concepts/lifecycle.mdx) for what each move means and [recovery](../features/recovery.mdx) for the retry budget.

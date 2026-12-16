@@ -67,6 +67,10 @@ export function startFake(opts: FakeOptions) {
   async function sendWebhook(name: string, objectId: string) {
     const object = intents.get(objectId) ?? refunds.get(objectId) ?? consents.get(objectId);
     if (!object) return { ok: false, status: 404, error: `no object ${objectId}` };
+    // refund.failed: the gateway itself failed the refund (e.g. its balance could not fund it)
+    if (name === 'refund.failed' && refunds.has(objectId)) {
+      Object.assign(object, { status: 'FAILED', updated_at: now() });
+    }
     // refund.settled advances the stored refund like the real gateway would
     if (name === 'refund.settled' && refunds.has(objectId)) {
       Object.assign(object, {

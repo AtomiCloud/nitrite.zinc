@@ -123,29 +123,44 @@ public partial class AirWallexClient(
           if (response.IsSuccessStatusCode)
             return body.ToObj<AirwallexRefundRes>().ToResult();
 
+          // the body can carry card / personal data: only the status and a code of ours are kept
           logger.LogError(
-            "Failed to create refund with Airwallex, Status: {Status}, Response: {Body}",
+            "Failed to create refund with Airwallex, Status: {Status}, Code: {Code}",
             (int)response.StatusCode,
-            body
+            SafeErrorCode(body)
           );
           return (Result<AirwallexRefundRes>)
             new RefundCreateFailedException(
-              $"Airwallex refund creation failed ({(int)response.StatusCode}): {body}",
+              $"Airwallex refund creation failed ({(int)response.StatusCode})",
               RefundCreateDiagnostic((int)response.StatusCode, body)
             );
         }
         catch (Exception e)
         {
-          logger.LogError(e, "Failed to create refund with Airwallex (transport error)");
+          // a parse error carries the provider's own values: the type only
+          logger.LogError("Failed to create refund with Airwallex (transport error: {Type})", e.GetType().Name);
           // the exception text is not ours to persist; a fixed summary is
           return (Result<AirwallexRefundRes>)
             new RefundCreateFailedException(
-              $"Airwallex refund creation failed (transport error): {e.Message}",
+              "Airwallex refund creation failed (transport error)",
               "Airwallex could not be reached (network error or timeout)",
-              e
+              e is HttpRequestException or OperationCanceledException or TimeoutException ? e : null
             );
         }
       });
+  }
+
+  // the gateway's documented error code when it is one WE know, else "other": never provider free text
+  private static string? SafeErrorCode(string body)
+  {
+    try
+    {
+      return SafeCode(body.ToObj<AirwallexErrorRes>()?.Code);
+    }
+    catch (Exception)
+    {
+      return null;
+    }
   }
 
   // A controlled one-line summary of a refund-create rejection: the HTTP
@@ -201,14 +216,12 @@ public partial class AirWallexClient(
           if (!response.IsSuccessStatusCode)
           {
             logger.LogError(
-              "Failed to look up Airwallex refund, Status: {Status}, Response: {Body}",
+              "Failed to look up Airwallex refund, Status: {Status}, Code: {Code}",
               (int)response.StatusCode,
-              body
+              SafeErrorCode(body)
             );
             return (Result<AirwallexRefundRes?>)
-              new HttpRequestException(
-                $"Airwallex refund lookup failed ({(int)response.StatusCode}): {body}"
-              );
+              new HttpRequestException($"Airwallex refund lookup failed ({(int)response.StatusCode})");
           }
           return body.ToObj<AirwallexRefundRes>()
             .ToResult()
@@ -216,8 +229,8 @@ public partial class AirWallexClient(
         }
         catch (Exception e)
         {
-          logger.LogError(e, "Failed to look up Airwallex refund (transport error)");
-          return (Result<AirwallexRefundRes?>)e;
+          logger.LogError("Failed to look up Airwallex refund (transport error: {Type})", e.GetType().Name);
+          return (Result<AirwallexRefundRes?>)new HttpRequestException("Airwallex refund lookup failed (transport error)");
         }
       });
   }
@@ -334,14 +347,14 @@ public partial class AirWallexClient(
             {
               logger.LogError(
                 "Failed to list Airwallex refunds of intent '{IntentId}', "
-                  + "Status: {Status}, Response: {Body}",
+                  + "Status: {Status}, Code: {Code}",
                 paymentIntentId,
                 (int)response.StatusCode,
-                body
+                SafeErrorCode(body)
               );
               return (Result<AirwallexRefundRes[]>)
                 new HttpRequestException(
-                  $"Airwallex refund listing for intent '{paymentIntentId}' failed ({(int)response.StatusCode}): {body}"
+                  $"Airwallex refund listing for intent '{paymentIntentId}' failed ({(int)response.StatusCode})"
                 );
             }
 
@@ -355,11 +368,11 @@ public partial class AirWallexClient(
         catch (Exception e)
         {
           logger.LogError(
-            e,
-            "Failed to list Airwallex refunds of intent '{IntentId}' (transport error)",
-            paymentIntentId
+            "Failed to list Airwallex refunds of intent '{IntentId}' (transport error: {Type})",
+            paymentIntentId,
+            e.GetType().Name
           );
-          return (Result<AirwallexRefundRes[]>)e;
+          return (Result<AirwallexRefundRes[]>)new HttpRequestException("Airwallex refund listing failed (transport error)");
         }
       });
   }

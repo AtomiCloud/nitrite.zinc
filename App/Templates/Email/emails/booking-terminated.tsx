@@ -17,6 +17,10 @@ interface BookingTerminatedEmailProps {
   bookingDate: string;
   bookingTime: string;
   terminationDate: string;
+  // CARD-V1: a card booking is refunded to the card, not credited to the wallet
+  isCard: string;
+  cardLast4: string;
+  refundAmount: string;
 }
 
 export const BookingTerminatedEmail = ({
@@ -34,6 +38,9 @@ export const BookingTerminatedEmail = ({
   bookingDate = '{{ bookingDate }}',
   bookingTime = '{{ bookingTime }}',
   terminationDate = '{{ terminationDate }}',
+  isCard = '{{ isCard }}',
+  cardLast4 = '{{ cardLast4 }}',
+  refundAmount = '{{ refundAmount }}',
 }: BookingTerminatedEmailProps) => {
   const subject = 'Booking Terminated - Partial Refund Processed';
   const previewText = `Hi ${userName}, your booking has been terminated with partial refund.`;
@@ -64,10 +71,20 @@ export const BookingTerminatedEmail = ({
         Booking Terminated, {userName}
       </Heading>
 
-      <Text style={emailStyles.message}>
-        Your booking has been terminated as requested. According to our cancellation policy, a partial refund has been
-        instantly credited to your wallet as {brandName} credits.
-      </Text>
+      <div>
+        {'{{#if isCard}}'}
+        <Text style={emailStyles.message}>
+          Your booking has been terminated as requested. Refund of S${refundAmount} will go to your card ••{cardLast4}
+          once KTMB confirms the cancellation. We will email you again when the refund is sent. Usually it shows on your
+          statement within 5-10 business days.
+        </Text>
+        {'{{else}}'}
+        <Text style={emailStyles.message}>
+          Your booking has been terminated as requested. According to our cancellation policy, a partial refund has been
+          instantly credited to your wallet as {brandName} credits.
+        </Text>
+        {'{{/if}}'}
+      </div>
 
       <BookingDetails
         bookingId={bookingId}
@@ -78,13 +95,17 @@ export const BookingTerminatedEmail = ({
         terminationDate={terminationDate}
       />
 
-      <RefundInfo
-        refundType="Partial Refund (Per Policy)"
-        refundStatus="Instant"
-        refundMethod={`${brandName} Credits`}
-        withdrawalAvailable={true}
-        variant="yellow"
-      />
+      <div>
+        {'{{#unless isCard}}'}
+        <RefundInfo
+          refundType="Partial Refund (Per Policy)"
+          refundStatus="Instant"
+          refundMethod={`${brandName} Credits`}
+          withdrawalAvailable={true}
+          variant="yellow"
+        />
+        {'{{/unless}}'}
+      </div>
 
       <Section style={emailStyles.infoSection}>
         <Row>
@@ -136,6 +157,9 @@ BookingTerminatedEmail.PreviewProps = {
   bookingDate: 'Saturday, December 23, 2024',
   bookingTime: '08:30',
   terminationDate: 'Friday, December 22, 2024',
+  isCard: '',
+  cardLast4: '4242',
+  refundAmount: '18.00',
 } as BookingTerminatedEmailProps;
 
 export default BookingTerminatedEmail;

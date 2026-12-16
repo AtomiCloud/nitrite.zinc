@@ -232,6 +232,13 @@ public static class CardCodes
   // a robot transition on a card booking that did not say which buy attempt it was decided for
   public const string AttemptRequired = "attempt_required";
 
+  // the payment's refunds already cover the amount a retry would send
+  public const string RefundOutstanding = "refund_outstanding";
+
+  // tin's KTMB-cancellation confirmation: no such booking / the booking is not Terminated
+  public const string BookingNotFound = "booking_not_found";
+  public const string BookingNotTerminated = "booking_not_terminated";
+
   // a robot transition carries the status it was decided for; the booking is no longer in it
   public const string StaleStatus = "stale_status";
   public const string CardRequired = "card_required";

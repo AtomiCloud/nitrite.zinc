@@ -243,6 +243,17 @@ public class SetBookingKtmbRefundReqValidator : AbstractValidator<SetBookingKtmb
   }
 }
 
+public class KtmbCancellationConfirmedReqValidator : AbstractValidator<KtmbCancellationConfirmedReq>
+{
+  public KtmbCancellationConfirmedReqValidator()
+  {
+    this.RuleFor(x => x.AttemptId)
+      .NotNull()
+      .Matches("^[A-Za-z0-9_-]{1,64}$")
+      .WithMessage("AttemptId must be 1 to 64 characters of letters, digits, '_' or '-'");
+  }
+}
+
 public class KtmbCostMissingQueryValidator : AbstractValidator<KtmbCostMissingQuery>
 {
   public KtmbCostMissingQueryValidator()

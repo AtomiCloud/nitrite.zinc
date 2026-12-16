@@ -323,6 +323,58 @@ public sealed class FakePayGateway : ICardPaymentGateway
   public readonly List<CardAuthRequest> Auths = [];
   public readonly List<string> Voids = [];
   public readonly List<string> Captures = [];
+  // the refund the (fake) gateway holds: its answers echo it, like the real gateway's own refund object
+  public CardRefund? Known;
+
+  private RefundOutcome Echo(string id, RefundKind kind, CardRefundStatus status) =>
+    new()
+    {
+      Kind = kind,
+      RefundId = id,
+      Status = status,
+      Reason = kind == RefundKind.Refused ? "gateway_failed" : null,
+      PaymentIntentId = this.Known?.IntentId,
+      Amount = this.Known?.SendAmount,
+      Currency = "SGD",
+      RequestId = this.Known?.RequestId,
+    };
+
+  public Func<CardRefund, RefundOutcome> RefundAnswer = null!;
+  public Func<string, RefundOutcome> GetRefundAnswer = null!;
+  public readonly List<string> Refunds = [];
+
+  public FakePayGateway()
+  {
+    this.RefundAnswer = r =>
+    {
+      this.Known = r;
+      return this.Echo("rf_" + r.Id.ToString("N"), RefundKind.Created, CardRefundStatus.Accepted);
+    };
+    this.GetRefundAnswer = id => this.Echo(id, RefundKind.Created, CardRefundStatus.Settled);
+  }
+
+  // an answer for the refund the gateway holds (Known), with a chosen status
+  public RefundOutcome Seen(string id, RefundKind kind, CardRefundStatus status = CardRefundStatus.Settled) => this.Echo(id, kind, status);
+
+  public Task<RefundOutcome> Refund(CardRefund refund)
+  {
+    this.Known = refund;
+    this.Refunds.Add(refund.RequestId);
+    return Task.FromResult(this.RefundAnswer(refund));
+  }
+
+  public Task<RefundOutcome> GetRefund(string gatewayRefundId) => Task.FromResult(this.GetRefundAnswer(gatewayRefundId));
+
+  // what every non-failed refund of the intent already adds up to (null = cannot be read now)
+  public decimal? RefundedTotal = 0m;
+
+  public Task<decimal?> RefundedSoFar(string intentId) => Task.FromResult(this.RefundedTotal);
+
+  // every refund the (fake) provider lists against the payment, a dashboard refund included; null = unreadable
+  public List<ProviderRefund>? Listed = [];
+
+  public Task<IReadOnlyList<ProviderRefund>?> RefundsOf(string intentId) => Task.FromResult((IReadOnlyList<ProviderRefund>?)this.Listed);
+
   public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
 
   public Task<CaptureOutcome> Capture(CardCharge charge)
@@ -387,6 +439,22 @@ public sealed class FakeNotifications : ICardNotificationService
     this.Sent.Add(notice);
     return Task.FromResult(new Unit().ToResult());
   }
+
+  public readonly List<CardRefundNotice> Terminated = [];
+  public readonly List<CardRefundNotice> RefundSent = [];
+
+  public Task<Result<Unit>> NotifyCardTerminated(CardRefundNotice n)
+  {
+    this.Terminated.Add(n);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<Unit>> NotifyCardRefundSent(CardRefundNotice n)
+  {
+    this.RefundSent.Add(n);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
 }
 
 public sealed class PassThroughTx : ITransactionManager

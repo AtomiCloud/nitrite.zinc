@@ -632,6 +632,26 @@ public class BookingController(
     );
   }
 
+  // tin's terminator reports that KTMB CONFIRMED the cancellation of a Terminated booking's ticket. This - and only
+  // this, never the refund-policy quote above - makes a card booking's refund payable. Idempotent: tin persists the
+  // report and repeats it until it gets a 2xx, and never re-cancels to do so. 404 unknown booking, 409 not Terminated.
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("{id:guid}/ktmb-cancellation-confirmed")]
+  public async Task<ActionResult<KtmbCancellationConfirmedRes>> ConfirmKtmbCancellation(
+    Guid id,
+    [FromBody] KtmbCancellationConfirmedReq req,
+    [FromServices] KtmbCancellationConfirmedReqValidator confirmValidator
+  )
+  {
+    var x = await confirmValidator
+      .ValidateAsyncResult(req, "Invalid KtmbCancellationConfirmedReq")
+      .ThenAwait(r => service.ConfirmKtmbCancellation(id, r.AttemptId))
+      .Then(c => c == null ? null : new KtmbCancellationConfirmedRes(id, c.RefundStatus), Errors.MapAll);
+    return this.ReturnNullableResult(
+      x,
+      new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
+    );
+  }
+
   // Complete a RequireManualIntervention booking with an admin-supplied ticket
   // but WITHOUT collecting the money — the held BookingReserve is left untouched
   // for manual settlement later.

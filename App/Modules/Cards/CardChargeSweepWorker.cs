@@ -47,6 +47,16 @@ public class CardChargeSweepWorker(
         var released = await settlement.RetryReleases(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1), 50, stoppingToken);
         if (released > 0)
           logger.LogInformation("{Count} hold(s) behind a refused capture released", released);
+        // cancellations tin has not confirmed yet (the request is durable: a crash or a lost queue never strands one)
+        var bookings = scope.ServiceProvider.GetRequiredService<Domain.Booking.IBookingService>();
+        var republished = await bookings.RepublishCancellations(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(2));
+        if (republished > 0)
+          logger.LogWarning("{Count} unconfirmed KTMB cancellation(s) published to tin again", republished);
+        // refunds KTMB confirmed but the gateway has not yet accepted / settled (CARD-V1 section 2.8)
+        var refunds = scope.ServiceProvider.GetRequiredService<ICardRefunds>();
+        var finished = await refunds.RetryOpen(clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(1));
+        if (finished > 0)
+          logger.LogInformation("{Count} card refund(s) moved on", finished);
       }
       catch (Exception e) when (e is not OperationCanceledException)
       {
