@@ -6,8 +6,6 @@ using App.Modules.Cards.Data;
 using App.Modules.Transactions.Data;
 using App.Modules.Users.Data;
 using App.Modules.Wallets.Data;
-using TransactionManager = App.Modules.System.TransactionManager;
-using Transaction = System.Transactions.Transaction;
 using App.StartUp.Database;
 using App.StartUp.Options;
 using CSharp_Result;
@@ -20,6 +18,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using UnitTest.Cards;
+using Transaction = System.Transactions.Transaction;
+using TransactionManager = App.Modules.System.TransactionManager;
 
 namespace UnitTest.Bookings;
 
@@ -98,11 +98,13 @@ public class BookingSubmitPostgresTests
 
   private static SubmitService Service(MainDbContext db, Events events, bool failSecond = false, int cap = 3)
   {
-    var rig = new BookingSubmitTests.Rig();
-    rig.Policies = new PrioritySettingsRecord
+    var rig = new BookingSubmitTests.Rig
     {
-      Policies = [new PriorityPolicyRecord
+      Policies = new PrioritySettingsRecord
+      {
+        Policies = [new PriorityPolicyRecord
       { Name = "test priority", Allow = true, FeeValue = 2, SlotCap = cap }]
+      }
     };
     var repository = new BookingRepository(db, NullLogger<BookingRepository>.Instance, events);
     var users = new UserRepository(db, NullLogger<UserRepository>.Instance);

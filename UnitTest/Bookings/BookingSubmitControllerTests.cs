@@ -29,11 +29,13 @@ public class BookingSubmitControllerTests
     var ctl = new BookingController(null!, null!, new CreateBookingReqValidator(), null!, null!, null!,
       null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
       null!, null!, null!, Options.Create(new PaymentOption
-      { Card = new CardOption { Enabled = card, BookingsEnabled = cardBookings } }), new Auth(admin));
-    ctl.ControllerContext = new ControllerContext
+      { Card = new CardOption { Enabled = card, BookingsEnabled = cardBookings } }), new Auth(admin))
     {
-      HttpContext = new DefaultHttpContext
-      { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, caller)], "test")) }
+      ControllerContext = new ControllerContext
+      {
+        HttpContext = new DefaultHttpContext
+        { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, caller)], "test")) }
+      }
     };
     return ctl;
   }

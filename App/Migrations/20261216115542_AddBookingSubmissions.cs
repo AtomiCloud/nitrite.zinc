@@ -49,7 +49,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_BookingSubmissions_UserId_IdempotencyKey",
                 table: "BookingSubmissions",
-                columns: new[] { "UserId", "IdempotencyKey" },
+                columns: ["UserId", "IdempotencyKey"],
                 unique: true);
 
             migrationBuilder.AddForeignKey(

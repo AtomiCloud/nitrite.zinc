@@ -94,7 +94,7 @@ public class SubmitService(
           if (booking.FailureOrDefault() is Domain.Exceptions.InvalidBookingOperationException)
           {
             var changed = quote.Lines.Select(q => q.Index == i
-              ? q with { Problems = q.Problems.Append("past_cutoff").ToArray() } : q).ToArray();
+              ? q with { Problems = [.. q.Problems, "past_cutoff"] } : q).ToArray();
             return new BookingSubmitException(422, "line_problems", "Cannot create these separate bookings", changed);
           }
           return booking.FailureOrDefault()!;

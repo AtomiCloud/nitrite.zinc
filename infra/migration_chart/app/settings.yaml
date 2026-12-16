@@ -208,6 +208,10 @@ HttpClient:
     BaseAddress: https://api-demo.airwallex.com # sandbox; live needs Payment:Airwallex:AllowLive
     Timeout: 30
 
+Booking:
+  MultiTripSubmitEnabled: false # separate bookings form; also requires Payment:Card:BookingsEnabled
+  MaxLinesPerSubmit: 10
+
 Payment:
   Airwallex:
     Enabled: false # provider-absent by default; attach an approved TEST binding per profile
