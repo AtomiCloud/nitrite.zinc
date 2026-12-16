@@ -87,6 +87,8 @@ public static class DomainServices
     s.AddScoped<IBookingStorage, BookingStorage>().AutoTrace<IBookingStorage>();
 
     s.AddScoped<IBookingImageEnricher, BookingImageEnricher>().AutoTrace<IBookingImageEnricher>();
+    s.AddScoped<IBookingPaymentEnricher, BookingPaymentEnricher>().AutoTrace<IBookingPaymentEnricher>();
+    s.AddScoped<IBookingPaymentReader, BookingPaymentReader>().AutoTrace<IBookingPaymentReader>();
 
     s.AddScoped<IBookingTerminatorRepository, BookingTerminatorRepository>()
       .AutoTrace<IBookingTerminatorRepository>();

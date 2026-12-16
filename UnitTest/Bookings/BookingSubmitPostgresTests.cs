@@ -643,4 +643,217 @@ public class BookingSubmitPostgresTests
     await using var check = NewDb();
     (await check.Bookings.SingleAsync(b => b.UserId == user)).PriorityFee.Should().Be(quote.Lines[0].PriorityFee);
   }
+
+  // ---- POST purchase with an Idempotency-Key: same lock, same table, same rules ----
+
+  private static string PurchaseHash(string body) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("purchase:" + body)));
+
+  private static Task<Result<BookingPrincipal>> Purchase(SubmitService service, string user, DateOnly date,
+    string key = "pk", string body = "a", PaymentMethod method = PaymentMethod.Card, string passport = "TEST123") =>
+    service.Purchase(user, key, PurchaseHash(body), 10m, Line(date, passport).Booking, null, method);
+
+  [Fact]
+  public async Task PurchaseReplaysTheSameBookingAndConflictsOnADifferentBody()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var events = new Events();
+    var date = Slot();
+    var first = (await Purchase(Service(db, events), user, date)).Get();
+    await using var other = NewDb();
+    var again = (await Purchase(Service(other, events), user, date)).Get();
+    again.Id.Should().Be(first.Id);
+    var conflict = (BookingSubmitException)(await Purchase(Service(other, events), user, date, body: "b")).FailureOrDefault()!;
+    conflict.Status.Should().Be(409);
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(b => b.UserId == user)).Should().Be(1);
+    var audit = await check.BookingSubmissions.SingleAsync(s => s.UserId == user);
+    audit.IdempotencyKey.Should().Be("pk");
+    audit.Response.Should().Contain(first.Id.ToString()).And.NotContain("TEST123").And.NotContain("Passenger");
+    audit.SavedCardId.Should().NotBeNull();
+    (await check.Bookings.SingleAsync(b => b.UserId == user)).SubmissionId.Should().BeNull();
+    events.Count.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task PurchaseKeysAreScopedPerUserAndSharedWithSubmitLines()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var a = await NewUser(db);
+    var b = await NewUser(db);
+    var events = new Events();
+    var date = Slot();
+    var one = (await Purchase(Service(db, events), a, date)).Get();
+    var two = (await Purchase(Service(db, events), b, date, passport: "OTHER999")).Get();
+    one.Id.Should().NotBe(two.Id);
+    var submitUser = await NewUser(db);
+    (await Submit(Service(db, events), submitUser, new BookingSubmitRequest([Line(Slot())], "10"), "same")).IsSuccess().Should().BeTrue();
+    ((BookingSubmitException)(await Purchase(Service(db, events), submitUser, Slot(), "same")).FailureOrDefault()!)
+      .Code.Should().Be("idempotency_conflict");
+    (await db.Bookings.CountAsync(x => x.UserId == submitUser)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ConcurrentIdenticalPurchasesAcrossTwoConnectionsCreateOneBooking()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    await using var connection = new NpgsqlConnection(Conn);
+    await connection.OpenAsync();
+    await using var tx = await connection.BeginTransactionAsync();
+    await using var cmd = new NpgsqlCommand("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = @u", connection, tx);
+    cmd.Parameters.AddWithValue("u", user);
+    await cmd.ExecuteNonQueryAsync();
+    Task<Result<BookingPrincipal>> Run() => Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      return await Purchase(Service(d, events), user, date);
+    });
+    var a = Run();
+    var b = Run();
+    await Task.Delay(250);
+    a.IsCompleted.Should().BeFalse();
+    b.IsCompleted.Should().BeFalse();
+    await tx.CommitAsync();
+    var results = await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(20));
+    results.Should().OnlyContain(r => r.IsSuccess());
+    results[0].Get().Id.Should().Be(results[1].Get().Id);
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(x => x.UserId == user)).Should().Be(1);
+    (await check.BookingSubmissions.CountAsync(x => x.UserId == user)).Should().Be(1);
+    events.Count.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task AWalletPurchaseWithAKeyDebitsTheWalletOnceAndAFailureRollsEverythingBack()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    (await Purchase(Service(db, events), user, date, method: PaymentMethod.Wallet)).IsSuccess().Should().BeTrue();
+    (await Purchase(Service(db, events), user, date, method: PaymentMethod.Wallet)).IsSuccess().Should().BeTrue();
+    await using var check = NewDb();
+    var wallet = await check.Wallets.SingleAsync(w => w.UserId == user);
+    wallet.Usable.Should().Be(15);
+    wallet.BookingReserve.Should().Be(10);
+    // 25 is the whole balance: a second distinct booking costing 20 must fail and leave no audit row behind
+    var failed = await Service(db, events).Purchase(user, "poor", PurchaseHash("x"), 20m, Line(Slot()).Booking, null, PaymentMethod.Wallet);
+    failed.IsFailure().Should().BeTrue();
+    await using var after = NewDb();
+    (await after.BookingSubmissions.CountAsync(s => s.UserId == user && s.IdempotencyKey == "poor")).Should().Be(0);
+    (await after.Wallets.SingleAsync(w => w.UserId == user)).Usable.Should().Be(15);
+    events.Count.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task AnErasedAccountCannotPurchaseOrReplay()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    (await Purchase(Service(db, new Events()), user, date)).IsSuccess().Should().BeTrue();
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", user);
+    ((BookingSubmitException)(await Purchase(Service(db, new Events()), user, date)).FailureOrDefault()!)
+      .Code.Should().Be("user_unavailable");
+  }
+
+  // ---- the customer-facing card payment summary on a real database ----
+
+  private static async Task<Guid> AddBooking(MainDbContext db, string user)
+  {
+    var events = new Events();
+    return (await Purchase(Service(db, events), user, Slot(), key: Guid.NewGuid().ToString("N"))).Get().Id;
+  }
+
+  private static CardChargeData Charge(Guid booking, string user, Guid card, CardChargeState state,
+    decimal amount = 10, decimal captured = 0, int minutes = 0) => new()
+  {
+    Id = Guid.NewGuid(),
+    BookingId = booking,
+    SavedCardId = card,
+    UserId = user,
+    Amount = amount,
+    IntentId = "int_" + Guid.NewGuid().ToString("N"),
+    State = (byte)state,
+    CapturedAmount = captured,
+    CreatedAt = DateTime.UtcNow.AddMinutes(minutes),
+    UpdatedAt = DateTime.UtcNow.AddMinutes(minutes),
+  };
+
+  [Fact]
+  public async Task PaymentReaderShowsTheCardThatWasChargedNotTheUsersCurrentCardAndNeverAnotherUsersCard()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var stranger = await NewUser(db);
+    var booking = await AddBooking(db, user);
+    var withoutCharge = await AddBooking(db, user);
+    var chargedCard = await db.SavedCards.SingleAsync(c => c.UserId == user);
+    chargedCard.Brand = "visa";
+    chargedCard.Last4 = "4242";
+    // the customer later replaces the card
+    chargedCard.Status = (byte)SavedCardStatus.Removed;
+    var current = new SavedCardData
+    {
+      Id = Guid.NewGuid(), UserId = user, Status = (byte)SavedCardStatus.Active, Brand = "mastercard", Last4 = "9999",
+      ConsentId = "c_" + Guid.NewGuid().ToString("N"), CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+    };
+    var strangerCard = await db.SavedCards.SingleAsync(c => c.UserId == stranger);
+    strangerCard.Brand = "amex";
+    strangerCard.Last4 = "0005";
+    db.SavedCards.Add(current);
+    db.CardCharges.Add(Charge(booking, user, chargedCard.Id, CardChargeState.Captured, 10, 10));
+    await db.SaveChangesAsync();
+
+    var reader = new BookingPaymentReader(db, NullLogger<BookingPaymentReader>.Instance);
+    var map = (await reader.Summaries([(booking, user), (withoutCharge, user)])).Get();
+    var s = map[booking];
+    s.PaymentState.Should().Be(BookingPaymentState.Captured);
+    s.PaymentAmount.Should().Be(10);
+    s.CardBrand.Should().Be("visa");
+    s.CardLast4.Should().Be("4242");
+    map.Should().NotContainKey(withoutCharge);
+
+    // asking as someone who is not the booking's owner yields nothing
+    (await reader.Summaries([(booking, stranger)])).Get().Should().BeEmpty();
+
+    // a charge pointing at another user's card shows the amount but never that card
+    var leaky = await AddBooking(db, user);
+    db.CardCharges.Add(Charge(leaky, user, strangerCard.Id, CardChargeState.Authorized, 7));
+    await db.SaveChangesAsync();
+    var leak = (await reader.Summaries([(leaky, user)])).Get()[leaky];
+    leak.PaymentState.Should().Be(BookingPaymentState.Authorized);
+    leak.CardBrand.Should().BeNull();
+    leak.CardLast4.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task PaymentReaderPicksTheMostRelevantChargeOfSeveralAttempts()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var booking = await AddBooking(db, user);
+    var card = await db.SavedCards.SingleAsync(c => c.UserId == user);
+    card.Brand = "visa";
+    card.Last4 = "4242";
+    db.CardCharges.Add(Charge(booking, user, card.Id, CardChargeState.Declined, minutes: -3));
+    db.CardCharges.Add(Charge(booking, user, card.Id, CardChargeState.Voided, minutes: -2));
+    db.CardCharges.Add(Charge(booking, user, card.Id, CardChargeState.Authorized, amount: 12, minutes: -1));
+    await db.SaveChangesAsync();
+    var reader = new BookingPaymentReader(db, NullLogger<BookingPaymentReader>.Instance);
+    var s = (await reader.Summaries([(booking, user)])).Get()[booking];
+    s.PaymentState.Should().Be(BookingPaymentState.Authorized);
+    s.PaymentAmount.Should().Be(12);
+  }
 }

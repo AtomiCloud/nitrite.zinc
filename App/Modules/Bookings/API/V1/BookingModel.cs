@@ -173,7 +173,18 @@ public record BookingPrincipalRes(
   // machine read only: the current attempt is still authorising / unknown
   bool? PaymentAttemptUncertain = null,
   // machine read only, while uncertain: when that attempt began (UTC)
-  DateTime? PaymentAttemptUncertainAt = null
+  DateTime? PaymentAttemptUncertainAt = null,
+  // Customer-facing card payment summary, card bookings only (else all null). Set on the booking list and the
+  // single read; null elsewhere. Authorized | Captured | CaptureFailed | Voided, or null when nothing is held / taken.
+  string? PaymentState = null,
+  // SGD held (Authorized, Voided, CaptureFailed) or taken (Captured) on the card
+  decimal? PaymentAmount = null,
+  // the card actually charged / held (not the user's current card)
+  string? CardBrand = null,
+  string? CardLast4 = null,
+  // None | Pending | Settled | Failed; null for a wallet booking
+  string? RefundState = null,
+  decimal? RefundAmount = null
 );
 
 public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);

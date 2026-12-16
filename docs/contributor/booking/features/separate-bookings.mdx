@@ -29,7 +29,7 @@ A flat priority fee is rounded to eight decimals (the stored precision, away fro
 
 The `AddBookingSubmissions` migration is forward-only (`Down` throws): dropping the table would orphan live card bookings and lose the replay evidence retrying clients rely on. Roll forward with a new migration.
 
-The idempotency/audit row stores the request hash and response, not passenger data. One CDC event fires after a successful commit; replays fire none. Receipt email delivery is outside this release.
+The idempotency/audit row stores the request hash and response, not passenger data. `POST purchase` shares this table, lock and 409 rule, see [purchase](./purchase.mdx). One CDC event fires after a successful commit; replays fire none. Receipt email delivery is outside this release.
 
 ## Local verification
 

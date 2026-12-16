@@ -2067,16 +2067,18 @@ public class BookingService(
     string? userId,
     Guid id,
     string? callerSub = null,
-    bool allowWalletDebit = true
+    bool allowWalletDebit = true,
+    string? expectedPriorityFee = null
   ) =>
     // the user row + slot locks can be refused by a concurrent writer (40001): run again on a fresh snapshot
-    this.RetrySerialization(() => this.PrioritizeOnce(userId, id, callerSub, allowWalletDebit));
+    this.RetrySerialization(() => this.PrioritizeOnce(userId, id, callerSub, allowWalletDebit, expectedPriorityFee));
 
   private Task<Result<BookingPrincipal?>> PrioritizeOnce(
     string? userId,
     Guid id,
     string? callerSub,
-    bool allowWalletDebit
+    bool allowWalletDebit,
+    string? expectedPriorityFee
   )
   {
     return transaction
@@ -2125,6 +2127,18 @@ public class BookingService(
                   );
                   return Task.FromResult((Result<(Booking b, PriorityEligibility e)>)r);
                 })
+            )
+            // guard: the fee the server would take must be the fee the customer approved. A free boost that
+            // became paid (the policy changed after the screen was shown) is refused here, before the card
+            // snapshot or the wallet debit, so it cannot be charged unseen
+            .DoAwait(
+              DoType.MapErrors,
+              t =>
+                Task.FromResult(
+                  BookingPriceQuote
+                    .Validate(t.e.Free ? 0m : (t.e.Fee ?? 0m), expectedPriorityFee)
+                    .Then(_ => 0, Errors.MapNone)
+                )
             )
             // collect the fee from Usable + ledger row (a zero or free fee
             // books neither — a "SGD 0.00 charged" row would contradict the

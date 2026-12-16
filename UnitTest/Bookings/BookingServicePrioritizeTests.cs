@@ -424,6 +424,91 @@ public class BookingServicePrioritizeTests
     fr.Calls.Should().BeEmpty();
   }
 
+  // ---- server-side fee guard: the fee the customer approved must be the fee the server takes ----
+
+  [Fact]
+  public async Task Prioritize_with_the_approved_fee_succeeds()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, wallet, _) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: "10");
+
+    result.IsSuccess().Should().BeTrue();
+    wallet.CollectCalls.Should().Be(1);
+    repo.PrioritizeCalls.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task A_free_boost_the_customer_approved_for_0_stays_free()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, wallet, txn) = Make(b, Rules(Allow(fee: 0m)));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: "0");
+
+    result.IsSuccess().Should().BeTrue();
+    wallet.CollectCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.LastPrioritizeFee.Should().BeNull();
+  }
+
+  [Theory]
+  [InlineData("0", "10")]
+  [InlineData("5", "10")]
+  [InlineData("12", "10")]
+  public async Task A_fee_different_from_the_approved_one_is_refused_before_anything_is_charged(string approved, string actual)
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, wallet, txn) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: approved);
+
+    var error = result.FailureOrDefault().Should().BeOfType<BookingPriceChangedException>().Subject;
+    error.Expected.Should().Be(approved);
+    error.Actual.Should().Be(actual);
+    wallet.CollectCalls.Should().Be(0);
+    txn.Records.Should().BeEmpty();
+    repo.PrioritizeCalls.Should().Be(0, "the booking is not flagged and no fee is snapshotted");
+  }
+
+  [Fact]
+  public async Task A_free_boost_that_turned_paid_is_refused_for_a_card_booking_too()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    b = b with { Principal = b.Principal with { PaymentMethod = PaymentMethod.Card } };
+    var (service, repo, wallet, _) = Make(b, Rules(Allow(fee: 3m)));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: "0");
+
+    result.FailureOrDefault().Should().BeOfType<BookingPriceChangedException>();
+    repo.PrioritizeCalls.Should().Be(0, "no fee is snapshotted, so the card charge cannot grow unseen");
+    wallet.CollectCalls.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task A_card_boost_with_the_approved_fee_snapshots_exactly_that_fee()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    b = b with { Principal = b.Principal with { PaymentMethod = PaymentMethod.Card } };
+    var (service, repo, wallet, _) = Make(b, Rules(Allow(fee: 3m)));
+
+    (await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: "3")).IsSuccess().Should().BeTrue();
+
+    repo.LastPrioritizeFee.Should().Be(3m);
+    wallet.CollectCalls.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task Without_an_expected_fee_the_old_behaviour_is_unchanged()
+  {
+    var b = BookingWith(BookStatus.Pending);
+    var (service, repo, _, _) = Make(b, Rules(Allow(fee: 3m)));
+
+    (await service.Prioritize("user-1", b.Principal.Id)).IsSuccess().Should().BeTrue();
+    repo.LastPrioritizeFee.Should().Be(3m);
+  }
+
   // ---- CARD-V1 WP6: capture on complete, void on every exit without a ticket ----
 
   private sealed class FakeSettlement : Domain.Card.ICardSettlement

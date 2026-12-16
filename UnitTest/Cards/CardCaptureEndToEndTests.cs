@@ -1483,6 +1483,39 @@ public class CardCaptureEndToEndTests
   }
 
   [Fact]
+  public async Task The_booking_payment_summary_reads_the_real_refund_row_and_never_another_users()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    var reader = new BookingPaymentReader(w.Db, NullLogger<BookingPaymentReader>.Instance);
+    async Task<BookingPaymentSummary> Read(string user) =>
+      (await reader.Summaries([(id, user)])).SuccessOrDefault()![id];
+
+    (await Read(w.User)).RefundState.Should().Be(BookingRefundState.Pending, "KTMB confirmed, the refund is owed");
+    (await Read(w.User)).RefundAmount.Should().Be(18m);
+
+    await svc.Send(r);
+    var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+    var gid = (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).AirwallexRefundId!;
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Settled, gid, null, null)).SuccessOrDefault().Should().NotBeNull();
+    var settled = await Read(w.User);
+    settled.RefundState.Should().Be(BookingRefundState.Settled);
+    settled.RefundAmount.Should().Be(18m);
+    settled.PaymentAmount.Should().NotBeNull();
+
+    // the amount shown is what is actually sent after a partial dashboard refund
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"RequestedAmount\" = 13 WHERE \"BookingId\" = {0}", id);
+    (await Read(w.User)).RefundAmount.Should().Be(13m);
+
+    // a refund row of another user is ignored
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"UserId\" = 'someone-else' WHERE \"BookingId\" = {0}", id);
+    (await Read(w.User)).RefundState.Should().Be(BookingRefundState.None);
+  }
+
+  [Fact]
   public async Task Reopening_a_refund_parked_as_entitlement_changed_clears_the_fixed_amount_and_keeps_the_key()
   {
     if (Off)

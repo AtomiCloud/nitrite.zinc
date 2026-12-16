@@ -22,11 +22,15 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
       "UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0} AND \"WipedAt\" IS NULL", userId) == 1;
   });
 
-  public Task<Result<StoredBookingSubmission?>> Get(string userId, string key) => Run<StoredBookingSubmission?>(async () =>
+  public Task<Result<StoredIdempotency?>> Get(string userId, string key) => Run<StoredIdempotency?>(async () =>
   {
     var row = await db.BookingSubmissions.AsNoTracking()
       .SingleOrDefaultAsync(s => s.UserId == userId && s.IdempotencyKey == key);
-    return row == null ? null : JsonSerializer.Deserialize<StoredBookingSubmission>(row.Response);
+    if (row == null) return (StoredIdempotency?)null;
+    // submit-lines and purchase share the key space: read the envelope generically, the caller types the result
+    using var doc = JsonDocument.Parse(row.Response);
+    return new StoredIdempotency(
+      doc.RootElement.GetProperty("RequestHash").GetString()!, doc.RootElement.GetProperty("Result").Clone());
   });
 
   public Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines) => Run<Unit>(async () =>
@@ -63,6 +67,30 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
       CreatedAt = DateTime.UtcNow,
     });
     await db.SaveChangesAsync();
+    return new Unit();
+  });
+
+  public Task<Result<Unit>> CreatePurchase(Guid id, string userId, string key, Guid? cardId, decimal total,
+    StoredPurchase response) => Run<Unit>(async () =>
+  {
+    db.BookingSubmissions.Add(new BookingSubmissionData
+    {
+      Id = id,
+      UserId = userId,
+      IdempotencyKey = key,
+      SavedCardId = cardId,
+      LineCount = 1,
+      QuotedTotal = total,
+      Response = JsonSerializer.Serialize(response),
+      CreatedAt = DateTime.UtcNow,
+    });
+    await db.SaveChangesAsync();
+    return new Unit();
+  });
+
+  public Task<Result<Unit>> LockWallet(string userId) => Run<Unit>(async () =>
+  {
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Wallets\" SET \"Id\" = \"Id\" WHERE \"UserId\" = {0}", userId);
     return new Unit();
   });
 

@@ -28,7 +28,7 @@ public class BookingSubmitControllerTests
   {
     var ctl = new BookingController(null!, null!, new CreateBookingReqValidator(), null!, null!, null!,
       null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
-      null!, null!, null!, Options.Create(new PaymentOption
+      null!, null!, null!, null!, Options.Create(new PaymentOption
       { Card = new CardOption { Enabled = card, BookingsEnabled = cardBookings } }), new Auth(admin))
     {
       ControllerContext = new ControllerContext

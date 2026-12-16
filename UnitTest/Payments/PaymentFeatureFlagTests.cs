@@ -375,12 +375,13 @@ public class PaymentFeatureFlagTests
         null!,
         null!,
         null!,
+        null!,
         Options.Create(Opt(purchase: false)),
         new StubAuth(false)
       ),
       "u1"
     );
-    var res = await ctl.Purchase("u1", null!, null!);
+    var res = await ctl.Purchase("u1", null!, null!, null!);
     AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.Purchase);
   }
 
@@ -391,6 +392,7 @@ public class PaymentFeatureFlagTests
       new BookingController(
         null!, null!, new CreateBookingReqValidator(), null!, null!, null!, null!, null!, null!, null!, null!,
         null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
+        null!,
         Options.Create(o),
         new StubAuth(false)
       ),
@@ -411,7 +413,7 @@ public class PaymentFeatureFlagTests
   public async Task Card_purchase_is_404_when_card_BOOKINGS_are_not_rolled_out_even_if_cards_can_be_saved()
   {
     var ctl = BookingCtl(Opt(card: true, cardBookings: false));
-    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService());
+    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService(), null!);
     AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.CardBookings);
   }
 
@@ -420,7 +422,7 @@ public class PaymentFeatureFlagTests
   {
     var ctl = BookingCtl(Opt(card: true, purchase: true));
     var req = CardReq() with { PaymentMethod = "bitcoin" };
-    var res = await ctl.Purchase("u1", req, new UnitTest.Cards.SpyCardService());
+    var res = await ctl.Purchase("u1", req, new UnitTest.Cards.SpyCardService(), null!);
     (res.Result as StatusCodeResult)!.StatusCode.Should().Be(400);
   }
 
@@ -438,7 +440,7 @@ public class PaymentFeatureFlagTests
   public async Task Card_purchase_is_404_when_the_card_flag_is_off()
   {
     var ctl = BookingCtl(Opt(card: false, purchase: true));
-    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService());
+    var res = await ctl.Purchase("u1", CardReq(), new UnitTest.Cards.SpyCardService(), null!);
     AssertFeatureDisabled(res.Result as ActionResult, ctl.HttpContext, PaymentFeatures.Card);
   }
 
@@ -449,10 +451,23 @@ public class PaymentFeatureFlagTests
     var ctl = BookingCtl(Opt(card: true, purchase: false));
     var cards = new UnitTest.Cards.SpyCardService { Current = null };
 
-    var res = await ctl.Purchase("u1", CardReq(), cards);
+    var res = await ctl.Purchase("u1", CardReq(), cards, null!);
 
     (res.Result as StatusCodeResult)!.StatusCode.Should().Be(422);
     ctl.HttpContext.Items["DomainProblemContext"].Should().BeOfType<CardProblem>().Which.Code.Should().Be("card_required");
+  }
+
+  [Fact]
+  public async Task A_purchase_without_an_idempotency_key_never_touches_the_idempotency_service()
+  {
+    var ctl = BookingCtl(Opt(card: true));
+    var cards = new UnitTest.Cards.SpyCardService { Current = null };
+    var rig = new UnitTest.Bookings.BookingSubmitTests.Rig();
+
+    var res = await ctl.Purchase("u1", CardReq(), cards, rig.Service);
+
+    (res.Result as StatusCodeResult)!.StatusCode.Should().Be(422);
+    rig.SubmissionStub.Calls.Should().BeEmpty();
   }
 
   [Fact]
@@ -472,7 +487,7 @@ public class PaymentFeatureFlagTests
       },
     };
 
-    var res = await ctl.Purchase("u1", CardReq(), cards);
+    var res = await ctl.Purchase("u1", CardReq(), cards, null!);
 
     (res.Result as StatusCodeResult)!.StatusCode.Should().Be(422);
   }
@@ -510,6 +525,7 @@ public class PaymentFeatureFlagTests
     var ctl = WithContext(
       new BookingController(
         svc,
+        null!,
         null!,
         null!,
         null!,

@@ -170,6 +170,9 @@ public interface IBookingService
     string? userId,
     Guid id,
     string? callerSub = null,
-    bool allowWalletDebit = true
+    bool allowWalletDebit = true,
+    // canonical fee the customer approved ("0" for a free boost); null = unchecked (old clients).
+    // A different server fee is rejected with BookingPriceChangedException before anything is collected
+    string? expectedPriorityFee = null
   );
 }

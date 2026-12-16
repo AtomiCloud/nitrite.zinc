@@ -4,6 +4,7 @@ using App.Modules.Timings.API.V1;
 using App.Modules.Users.API.V1;
 using App.Utility;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Passenger;
 using Domain.Timings;
 
@@ -55,6 +56,18 @@ public static class BookingMapper
       p.PaymentAttemptUncertainAt
     );
   }
+
+  // the customer-facing card payment summary; the caller has already restricted this to card bookings
+  public static BookingPrincipalRes WithPayment(this BookingPrincipalRes res, BookingPaymentSummary s) =>
+    res with
+    {
+      PaymentState = s.PaymentState?.ToString(),
+      PaymentAmount = s.PaymentAmount,
+      CardBrand = s.CardBrand,
+      CardLast4 = s.CardLast4,
+      RefundState = s.RefundState.ToString(),
+      RefundAmount = s.RefundAmount,
+    };
 
   public static BookingRes ToRes(this Booking p) => new(p.Principal.ToRes(), p.User.ToRes());
 

@@ -24,8 +24,17 @@ Each step runs only if the earlier ones passed.
 4. **Purchase timing.** At least three hours must remain before departure, see [purchase timing](../concepts/purchase-timing.mdx).
 5. **Timeslot check.** The time must exist in the direction's timetable and must not be excluded by that day's schedule, see [schedule exclusions](../../schedule/features/excluded-departures.mdx). Where nothing is configured (no timetable, or no schedule row yet) the check passes, so pre-orders stay open.
 6. **Pricing.** The price uses the target user's roles joined with their admin-granted extra roles. An admin buying for a user prices with the user's roles, never the admin's own.
-7. **Quote check.** When the client sends the cost it expects, it must equal the server's final price. A client that sends none is charged the server price and a warning is logged (legacy clients).
+7. **Quote check.** (`expectedCost`, canonical string; a purchase carries no priority fee, that is a separate prioritize call with its own `expectedPriorityFee`.) When the client sends the cost it expects, it must equal the server's final price. A client that sends none is charged the server price and a warning is logged (legacy clients).
 8. **Create.** The service stores the booking with the price breakdown and reserves the amount in the wallet.
+
+## Idempotency-Key (optional)
+
+Send an `Idempotency-Key` header (1 to 128 characters) so a retried request cannot buy twice. It follows exactly the rules of [submit-lines](./separate-bookings.mdx): keys are scoped per user, and the same key shares one table and one user lock with submit-lines.
+
+- A retry with the same key and body returns the booking the first call created (200, no new booking, no CDC event), even after the cutoff, the price or the saved card changed. The answer is read before the timing, card and price checks above.
+- The same key with a different body is 409 `idempotency_conflict`, even when the new body is also malformed (409 wins over the validation 400). A key used by a submit-lines call conflicts the same way.
+- An empty or longer-than-128 header is 400 `invalid_idempotency_key`. A missing header keeps the old behaviour, with no key stored.
+- With a key, the booking, its ledger rows and the key row commit in one read-committed transaction under the user-row lock; a wallet purchase also holds the wallet row. The audit row stores the request hash and the booking id, not the passenger. A replay re-reads that booking, so it shows the booking's current status.
 
 ## Money
 
