@@ -5,6 +5,10 @@ namespace Domain.Booking;
 
 public interface IBookingRepository
 {
+  // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction
+  // must not decide on the previous attempt's snapshot); a repository without a cache has nothing to drop
+  void ForgetTracked() { }
+
   Task<Result<IEnumerable<BookingPrincipal>>> Search(BookingSearch search);
 
   // total matches for the same filters, ignoring Limit/Skip — lets the UI

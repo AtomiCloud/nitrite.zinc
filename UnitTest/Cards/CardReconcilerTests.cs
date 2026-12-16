@@ -197,6 +197,40 @@ public class CardReconcilerTests
     h.Charges.Charges.Single().State.Should().Be(expected);
   }
 
+  [Theory]
+  [InlineData(BookStatus.RequireManualIntervention)]
+  [InlineData(BookStatus.Buying)]
+  [InlineData(BookStatus.Recovering)]
+  public async Task AnUnknownOpenIntentOfAProtectedBookingIsNeverVoidedAutomatically(BookStatus booking)
+  {
+    // Arrange
+    var (h, r, _) = WithCharge(CardChargeState.Unknown, booking: booking);
+    h.Gateway.Intents["int_1"] = Intent(GatewayIntentState.RequiresCapture);
+
+    // Act
+    var rep = await r.Run(Later);
+
+    // Assert
+    rep.Voided.Should().Be(0);
+    h.Gateway.Voids.Should().BeEmpty();
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Unknown);
+  }
+
+  [Fact]
+  public async Task ABlankIntentIdIsNoIntentIdSoTheOrderLookupDecides()
+  {
+    // Arrange
+    var (h, r, _) = WithCharge(CardChargeState.Unknown, intent: "  ");
+    h.Gateway.ByOrder[h.Charges.Charges.Single().OrderId] = Intent(GatewayIntentState.Cancelled);
+
+    // Act
+    var rep = await r.Run(Later);
+
+    // Assert
+    rep.Voided.Should().Be(1, "the order-based lookup found the cancelled intent");
+    h.Charges.Charges.Single().State.Should().Be(CardChargeState.Voided);
+  }
+
   [Fact]
   public async Task FreshChargesAreLeftAloneAndRerunsAreHarmless()
   {

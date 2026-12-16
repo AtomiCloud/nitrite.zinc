@@ -718,6 +718,30 @@ public class AirwallexCardClientTests
     h.Requests.Should().BeEmpty();
   }
 
+  private sealed class ParseFailingAuthenticator : IGatewayAuthenticator
+  {
+    public Task<Result<string>> GetToken() => throw new FormatException("The string 'PROVIDER-SECRET-VALUE' was not recognized as a valid DateTime");
+  }
+
+  [Fact]
+  public async Task An_auth_parse_failure_keeps_no_provider_value_in_the_exception_it_returns()
+  {
+    // Arrange
+    var h = new StubHandler(_ => Json("{}"));
+
+    // Act
+    var ex = Failure(
+      await ClientWith(h, new ParseFailingAuthenticator())
+        .CancelCardIntent("int_1", new AirwallexCancelCardIntentReq { RequestId = "ssv" })
+    );
+
+    // Assert
+    ex.Code.Should().Be("auth_failed");
+    ex.GatewayMessage.Should().BeNull();
+    ex.InnerException.Should().BeNull("a parse error carries the provider's own values");
+    ex.ToString().Should().NotContain("PROVIDER-SECRET-VALUE");
+  }
+
   // ---- against the real fake server (skipped unless FAKE_AIRWALLEX_URL is set) ----
 
   [Fact]

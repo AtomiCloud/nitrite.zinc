@@ -134,7 +134,7 @@ public class CardCaptureEndToEndTests
   }
 
   // a REAL BookingService (real repositories, real transaction manager) over its own DbContext, like one tin worker
-  private static BookingService NewService(MainDbContext db, CardSettlement settle, Notified mail) =>
+  private static BookingService NewService(MainDbContext db, ICardSettlement settle, Notified mail) =>
     new(
       new BookingRepository(db, NullLogger<BookingRepository>.Instance, new NoCdc()),
       new FakeStore(),
@@ -240,8 +240,20 @@ public class CardCaptureEndToEndTests
     return await http.GetStringAsync(Fake + "/_fake/log");
   }
 
-  private static Task<Result<BookingPrincipal?>> Complete(BookingService svc, Guid id, Guid? attempt = null, bool required = false) =>
-    svc.Complete(id, "BN" + id.ToString("N")[..6], "TN", new MemoryStream(), null, attempt, required);
+  // names the booking's live attempt when the caller does not (a completion without one is its own test)
+  private static async Task<Result<BookingPrincipal?>> Complete(BookingService svc, Guid id, Guid? attempt = null, bool required = false)
+  {
+    if (attempt == null && !required)
+    {
+      using var db = NewDb();
+      var live = await db.CardCharges.AsNoTracking().Where(x => x.BookingId == id && (x.State == 0 || x.State == 1 || x.State == 3 || x.State == 5 || x.State == 9)).Select(x => (Guid?)x.Id).FirstOrDefaultAsync();
+      attempt = live;
+    }
+    return await svc.Complete(id, "BN" + id.ToString("N")[..6], "TN", new MemoryStream(), null, attempt, required);
+  }
+
+  private static Task<Result<BookingPrincipal?>> CompleteUnnamed(BookingService svc, Guid id) =>
+    svc.Complete(id, "BN" + id.ToString("N")[..6], "TN", new MemoryStream(), null, null, false);
 
   [Fact]
   public async Task Completing_through_BookingService_captures_the_exact_charge_and_notifies_without_touching_the_wallet()
@@ -1028,5 +1040,183 @@ public class CardCaptureEndToEndTests
     first.PaymentAttemptUncertainAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
     first.PaymentAttemptUncertainAt!.Value.Should().BeCloseTo(b.CreatedAt, TimeSpan.FromSeconds(1));
     second.PaymentAttemptUncertainAt.Should().Be(first.PaymentAttemptUncertainAt);
+  }
+
+  [Fact]
+  public async Task An_admin_completion_that_names_no_attempt_never_captures_the_live_hold()
+  {
+    // Arrange: attempt A voided, attempt B live and authorised; the old ticket arrives with no attempt id
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var (id, _, b) = await TwoAttempts(w);
+
+    // Act
+    var r = await CompleteUnnamed(w.Svc, id);
+
+    // Assert
+    r.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Authorized, "B's authorisation is untouched");
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.Buying);
+  }
+
+  [Fact]
+  public async Task An_admin_completion_of_a_parked_booking_binds_to_the_parked_attempts_hold()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = await Charge(w, id);
+    (await w.Svc.ManualIntervention(id, a.Id, true)).IsSuccess().Should().BeTrue();
+    w.Db.ChangeTracker.Clear();
+
+    // Act
+    var r = await CompleteUnnamed(w.Svc, id);
+
+    // Assert
+    r.IsSuccess().Should().BeTrue();
+    (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Captured);
+  }
+
+  [Fact]
+  public async Task An_unknown_hold_of_a_booking_parked_for_manual_intervention_is_refused_by_the_void_claim()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = await Charge(w, id);
+    (await w.Svc.ManualIntervention(id, a.Id, true)).IsSuccess().Should().BeTrue();
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"State\" = {0} WHERE \"Id\" = {1}", (byte)CardChargeState.Unknown, a.Id);
+    w.Db.ChangeTracker.Clear();
+
+    // Act
+    var voided = await w.Settle.AdminVoid(a.Id);
+
+    // Assert
+    voided.SuccessOrDefault().Should().BeFalse("an operator is deciding this hold");
+    (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Unknown);
+  }
+
+  [Fact]
+  public async Task A_serialisation_failure_while_parking_is_retried_and_decided_on_the_fresh_status()
+  {
+    // Arrange: the booking is recycled (committed) between the status read and the per-user lock
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = await Charge(w, id);
+    var raced = false;
+    var racing = new RacingSettlement(
+      w.Settle,
+      async () =>
+      {
+        if (raced)
+          return null;
+        raced = true;
+        // a different connection and transaction: the concurrent recycle is not part of ours
+        using var apart = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeOption.Suppress, System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+        using var other = NewDb();
+        await other.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Pending, id);
+        // what PostgreSQL answers the lock with when a concurrent commit touched the user row after our snapshot
+        return new Domain.Card.CardOperationException(Domain.Card.CardFailureKind.Unavailable, Domain.Card.CardCodes.DependencyUnavailable, "retry", new SerializationFailure());
+      }
+    );
+    var svc = NewService(NewDb(), racing, new Notified());
+
+    // Act
+    var r = await svc.ManualIntervention(id, a.Id, true, BookStatus.Buying);
+
+    // Assert
+    raced.Should().BeTrue();
+    var e = r.FailureOrDefault();
+    e.Should().BeOfType<Domain.Card.CardOperationException>();
+    ((Domain.Card.CardOperationException)e!).Code.Should().Be("stale_status", "not a 503: the retry sees the recycled booking");
+  }
+
+  private sealed class SerializationFailure : System.Data.Common.DbException
+  {
+    public override string? SqlState => "40001";
+  }
+
+  private sealed class RacingSettlement(ICardSettlement inner, Func<Task<Exception?>> before) : ICardSettlement
+  {
+    public async Task<Result<CardCharge?>> CurrentAttempt(Guid bookingId)
+    {
+      if (await before() is { } failure)
+        return failure;
+      return await inner.CurrentAttempt(bookingId);
+    }
+
+    public Task<Result<CompletionClaim>> BeginCompletion(Guid bookingId, Guid? attemptId) => inner.BeginCompletion(bookingId, attemptId);
+
+    public Task<Result<CardCharge?>> BeginVoid(Guid bookingId) => inner.BeginVoid(bookingId);
+
+    public Task Capture(CardCharge claimed) => inner.Capture(claimed);
+
+    public Task Void(CardCharge claimed) => inner.Void(claimed);
+
+    public Task<int> RetryCaptures(DateTime olderThan, int limit = 50, CancellationToken ct = default) => inner.RetryCaptures(olderThan, limit, ct);
+
+    public Task<int> RetryVoids(DateTime olderThan, int limit = 50, CancellationToken ct = default) => inner.RetryVoids(olderThan, limit, ct);
+
+    public Task<int> RetryReleases(DateTime olderThan, int limit = 50, CancellationToken ct = default) => inner.RetryReleases(olderThan, limit, ct);
+
+    public Task<Result<bool>> AdminVoid(Guid chargeId) => inner.AdminVoid(chargeId);
+
+    public Task<Result<bool>> AdminResolve(Guid chargeId) => inner.AdminResolve(chargeId);
+
+    public Task OnChargeEvent(string requestId) => inner.OnChargeEvent(requestId);
+  }
+
+  [Fact]
+  public async Task A_capture_that_took_less_than_owed_lists_the_residual_for_collection_in_postgres()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = await Charge(w, id);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"State\" = {0} WHERE \"Id\" = {1}", (byte)CardChargeState.Capturing, a.Id);
+    w.Db.ChangeTracker.Clear();
+    var repo = new CardChargeRepository(w.Db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
+
+    // Act
+    var done = await repo.MarkCaptured(a.Id, 10m);
+
+    // Assert
+    done.SuccessOrDefault().Should().BeTrue();
+    var rows = await w.Db.CardCharges.AsNoTracking().Where(x => x.BookingId == id).ToListAsync();
+    rows.Single(x => x.Id == a.Id).CapturedAmount.Should().Be(10m);
+    var rest = rows.Single(x => x.DeclineCode == "capture_shortfall");
+    rest.State.Should().Be((byte)CardChargeState.CaptureFailed);
+    rest.Amount.Should().Be(a.Amount - 10m);
+  }
+
+  [Fact]
+  public async Task A_sweep_that_lost_the_charge_to_the_capture_worker_does_not_touch_its_retry_schedule()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = await Charge(w, id);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"State\" = {0} WHERE \"Id\" = {1}", (byte)CardChargeState.Capturing, a.Id);
+    w.Db.ChangeTracker.Clear();
+    var repo = new CardChargeRepository(w.Db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
+
+    // Act: the sweep read it as Authorized
+    await repo.Backoff(a.Id, CardChargeState.Authorized);
+
+    // Assert
+    var now = await Charge(w, id);
+    now.NextAttemptAt.Should().BeNull();
+    now.ReconcileAttempts.Should().Be(0);
   }
 }

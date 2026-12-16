@@ -373,6 +373,8 @@ public class BookingRepository(
     }
   }
 
+  public void ForgetTracked() => db.ChangeTracker.Clear();
+
   public async Task<Result<Booking?>> Get(string? userId, Guid id)
   {
     try

@@ -271,7 +271,7 @@ public class CardSettlement(
       return false;
     // claimed atomically for THIS charge id under the user lock: a capture that took it first wins, and
     // a hold that belongs to a buying / bought booking is never an admin's
-    var claimed = await charges.ClaimVoid(c.Id, c.State, c.IntentId, bookingMustBeIdle: c.State == CardChargeState.Authorized);
+    var claimed = await charges.ClaimVoid(c.Id, c.State, c.IntentId, bookingMustBeIdle: true);
     if (claimed.IsFailure() || !claimed.SuccessOrDefault())
       return claimed;
     logger.LogWarning("Admin released card charge {ChargeId}", c.Id);
@@ -303,6 +303,12 @@ public class CardSettlement(
           var seen = await gateway.Inspect(c.IntentId);
           if (seen.IsFailure() || seen.SuccessOrDefault() is not { } i)
             return;
+          // the event settles THIS charge only when the provider's answer is about its own intent, amount and currency
+          if (i.IntentId != c.IntentId || i.Amount != c.Amount || i.Currency != "SGD")
+          {
+            logger.LogError("A charge event for {ChargeId} came back for another intent, amount or currency; ignored", c.Id);
+            return;
+          }
           if (c.State == CardChargeState.Capturing && i.State == GatewayIntentState.Succeeded && i.CapturedAmount == c.Amount)
             await charges.MarkCaptured(c.Id, i.CapturedAmount);
           else if (c.State == CardChargeState.Capturing && i.State == GatewayIntentState.Cancelled)

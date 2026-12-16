@@ -71,6 +71,10 @@ public partial class AirWallexClient
     "unauthorized", "forbidden", "too_many_requests", "internal_error", "auth_failed", "resource_already_exists",
   ];
 
+  // only network / timeout causes travel with the exception: a parse error carries the provider's own values
+  private static Exception? SafeInner(Exception? e) =>
+    e is HttpRequestException or OperationCanceledException or TimeoutException ? e : null;
+
   private static string? SafeCode(string? code) => code == null ? null : KnownCodes.Contains(code) ? code : "other";
 
   private async Task<Result<T>> CardCall<T>(
@@ -98,9 +102,9 @@ public partial class AirWallexClient
             operation,
             null,
             "auth_failed",
-            t.FailureOrDefault()?.Message,
+            null,
             false,
-            t.FailureOrDefault(),
+            SafeInner(t.FailureOrDefault()),
             notSent: true
           );
       }
@@ -114,9 +118,9 @@ public partial class AirWallexClient
           operation,
           null,
           "auth_failed",
-          e.Message,
+          null,
           false,
-          e,
+          SafeInner(e),
           notSent: true
         );
     }
@@ -163,7 +167,7 @@ public partial class AirWallexClient
     {
       // timeout / network fault / bad body: the gateway may have acted
       logger.LogError("Airwallex {Operation} failed (transport error: {Type})", operation, e.GetType().Name);
-      return (Result<T>)new AirwallexCardApiException(operation, null, null, e.Message, true, e);
+      return (Result<T>)new AirwallexCardApiException(operation, null, null, null, true, SafeInner(e));
     }
   }
 

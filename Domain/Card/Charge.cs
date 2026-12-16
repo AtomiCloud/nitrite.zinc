@@ -111,7 +111,9 @@ public interface ICardChargeRepository
   Task<Result<IReadOnlyList<UnresolvedCharge>>> ListUnresolved(DateTime olderThan, int limit);
 
   // could not be settled this time: retry later (exponential, capped), so it cannot starve the rest
-  Task<Result<Unit>> Backoff(Guid chargeId);
+  // expectedState: only back off the charge while it is STILL in that state (a sweep that read it Authorized must not
+  // overwrite the retry time of the capture worker that has since taken it)
+  Task<Result<Unit>> Backoff(Guid chargeId, CardChargeState? expectedState = null);
 
   // crash safety: a charge stuck in Authorizing since before `cutoff` (the process died
   // between the gateway call and the result) becomes Unknown, for reconciliation. Returns how many.
@@ -127,6 +129,8 @@ public interface ICardChargeRepository
   Task<Result<CardCharge?>> RecordUnpaid(Guid bookingId, Guid? attemptId);
 
   // guarded: Capturing -> Captured with the amount the gateway captured
+  // A capture that took LESS than the charge also records the residual as a CaptureFailed row ("capture_shortfall") in the
+  // same transaction, so the debt is on the D4 collection worklist.
   Task<Result<bool>> MarkCaptured(Guid id, decimal amount);
 
   // guarded: Capturing -> CaptureFailed (the ticket was delivered; an admin chases payment). releasePending:

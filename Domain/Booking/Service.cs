@@ -483,11 +483,38 @@ public class BookingService(
   // transaction so the guard read cannot go stale against a concurrent
   // transition (a blind write here could resurrect a refunded booking into
   // a refund-eligible state and double-refund the pooled reserve)
-  public Task<Result<BookingPrincipal?>> ManualIntervention(
+  public async Task<Result<BookingPrincipal?>> ManualIntervention(
     Guid id,
     Guid? attemptId = null,
     bool attemptRequired = false,
     BookStatus? expectedStatus = null
+  )
+  {
+    // The transaction reads the booking BEFORE it takes the per-user lock, so a recycle that commits in between makes
+    // PostgreSQL refuse the lock (40001). That is not a failure: run again, and the fresh snapshot then decides
+    // (a status that moved on is the 409 stale_status).
+    var result = await this.ManualInterventionOnce(id, attemptId, attemptRequired, expectedStatus);
+    for (var retry = 0; retry < 3 && result.IsFailure() && IsSerializationFailure(result.FailureOrDefault()); retry++)
+    {
+      repo.ForgetTracked();
+      result = await this.ManualInterventionOnce(id, attemptId, attemptRequired, expectedStatus);
+    }
+    return result;
+  }
+
+  private static bool IsSerializationFailure(Exception? e)
+  {
+    for (var x = e; x != null; x = x.InnerException)
+      if (x is System.Data.Common.DbException { SqlState: "40001" })
+        return true;
+    return false;
+  }
+
+  private Task<Result<BookingPrincipal?>> ManualInterventionOnce(
+    Guid id,
+    Guid? attemptId,
+    bool attemptRequired,
+    BookStatus? expectedStatus
   )
   {
     return transaction.Start(
@@ -1502,6 +1529,26 @@ public class BookingService(
         Domain.Card.CardCodes.AttemptRequired,
         "Completing a card booking requires the buy attempt id (attemptId) returned by buying"
       );
+    // an admin completion that names no attempt must never capture whichever hold happens to be live (a late
+    // ticket from attempt A would capture attempt B's authorisation). It binds to the CURRENT attempt only for a
+    // booking parked for manual intervention (the operator is resolving exactly that hold); with no live charge
+    // there is nothing to bind; any other booking must name the attempt.
+    if (attemptId == null)
+    {
+      var current = await settlement.CurrentAttempt(b.Principal.Id);
+      if (current.IsFailure())
+        return current.FailureOrDefault()!;
+      if (current.SuccessOrDefault() is { } live)
+      {
+        if (b.Principal.Status.Status != BookStatus.RequireManualIntervention)
+          return new Domain.Card.CardOperationException(
+            Domain.Card.CardFailureKind.Conflict,
+            Domain.Card.CardCodes.AttemptRequired,
+            "Completing a card booking that has a live payment attempt requires the attempt id (attemptId)"
+          );
+        attemptId = live.Id;
+      }
+    }
     var started = await settlement.BeginCompletion(b.Principal.Id, attemptId);
     if (started.IsFailure())
       return started.FailureOrDefault()!;

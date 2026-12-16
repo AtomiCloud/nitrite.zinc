@@ -119,8 +119,28 @@ public class CardSettlementTests
     await s.Capture(c);
 
     // Assert
-    repo.Charges.Single().State.Should().Be(CardChargeState.Captured);
-    repo.Charges.Single().CapturedAmount.Should().Be(10m);
+    repo.Charges.First().State.Should().Be(CardChargeState.Captured);
+    repo.Charges.First().CapturedAmount.Should().Be(10m);
+    var residual = repo.Charges.Single(x => x.DeclineCode == "capture_shortfall");
+    residual.State.Should().Be(CardChargeState.CaptureFailed, "the unpaid rest is on the collection worklist");
+    residual.Amount.Should().Be(15m);
+  }
+
+  [Theory]
+  [InlineData("int_other", "SGD", 25)]
+  [InlineData("int_1", "USD", 25)]
+  [InlineData("int_1", "SGD", 24)]
+  public async Task A_charge_event_never_settles_from_an_answer_for_another_intent_amount_or_currency(string intent, string currency, int amount)
+  {
+    // Arrange
+    var (s, repo, gw, c) = Make(CardChargeState.Capturing);
+    gw.Intents["int_1"] = new GatewayIntent { IntentId = intent, State = GatewayIntentState.Succeeded, Amount = amount, CapturedAmount = amount, Currency = currency };
+
+    // Act
+    await s.OnChargeEvent($"ssa_{c.Id:N}");
+
+    // Assert
+    repo.Charges.Single().State.Should().Be(CardChargeState.Capturing);
   }
 
   [Fact]

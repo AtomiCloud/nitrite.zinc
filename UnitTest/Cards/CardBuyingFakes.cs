@@ -142,8 +142,10 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   // a charge that backed off is not listed again in this fake (the real one waits NextAttemptAt)
   public readonly Dictionary<Guid, int> Backoffs = [];
 
-  public Task<Result<Unit>> Backoff(Guid chargeId)
+  public Task<Result<Unit>> Backoff(Guid chargeId, CardChargeState? expectedState = null)
   {
+    if (expectedState != null && this.Charges.FirstOrDefault(x => x.Id == chargeId)?.State != expectedState)
+      return Task.FromResult(new Unit().ToResult());
     this.Backoffs[chargeId] = this.Backoffs.GetValueOrDefault(chargeId) + 1;
     return Task.FromResult(new Unit().ToResult());
   }
@@ -202,7 +204,11 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   {
     var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
     if (c != null)
+    {
       this.Put(c with { State = CardChargeState.Captured, CapturedAmount = amount });
+      if (amount < c.Amount)
+        this.Charges.Add(c with { Id = Guid.NewGuid(), State = CardChargeState.CaptureFailed, DeclineCode = "capture_shortfall", Amount = c.Amount - amount, IntentId = null, CapturedAmount = 0m });
+    }
     return Task.FromResult((c != null).ToResult());
   }
 

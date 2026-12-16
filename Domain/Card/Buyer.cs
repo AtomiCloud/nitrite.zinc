@@ -164,7 +164,7 @@ public class CardBuyer(
     // VERIFIED cancellation lets the charge end as Declined; otherwise it stays live
     // (Unknown) so a second hold can never be placed on top of it.
     var terminal = CardChargeState.Declined;
-    if (outcome.MustVoid && outcome.IntentId != null && !await gateway.Void(o.Charge.Id, outcome.IntentId))
+    if (outcome.MustVoid && !string.IsNullOrWhiteSpace(outcome.IntentId) && !await gateway.Void(o.Charge.Id, outcome.IntentId))
     {
       logger.LogError("Charge {ChargeId} declined but the void failed: kept live (Unknown)", o.Charge.Id);
       terminal = CardChargeState.Unknown;
@@ -176,7 +176,7 @@ public class CardBuyer(
         o.Charge.Id,
         CardChargeState.Authorizing,
         terminal,
-        outcome.IntentId,
+        NoBlank(outcome.IntentId),
         outcome.Code,
         outcome.Message
       );
@@ -232,6 +232,9 @@ public class CardBuyer(
     }
   }
 
+  // a blank gateway reference is no reference: it is never stored (it would bypass the lookup by order)
+  private static string? NoBlank(string? id) => string.IsNullOrWhiteSpace(id) ? null : id;
+
   private async Task<Result<BookingPrincipal?>> Unknown(Opened o, CardAuthOutcome outcome)
   {
     // the booking stays Pending but is not pickable while a charge is Unknown;
@@ -240,7 +243,7 @@ public class CardBuyer(
       o.Charge.Id,
       CardChargeState.Authorizing,
       CardChargeState.Unknown,
-      outcome.IntentId
+      NoBlank(outcome.IntentId)
     );
     if (t.IsFailure())
       logger.LogError(t.FailureOrDefault(), "Could not mark charge {ChargeId} Unknown", o.Charge.Id);

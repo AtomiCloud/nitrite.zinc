@@ -431,6 +431,22 @@ public class AirwallexCardPaymentGatewayTests
   }
 
   [Fact]
+  public async Task InspectingAnIntentThatAnswersForAnotherOneFindsNothing()
+  {
+    // Arrange
+    var h = new Handler(_ => Json("""{"id":"int_other","amount":26.4,"currency":"SGD","status":"SUCCEEDED"}"""));
+    var client = new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance);
+    var gateway = new AirwallexCardPaymentGateway(client, new Brand(), NullLogger<AirwallexCardPaymentGateway>.Instance);
+
+    // Act
+    var seen = await gateway.Inspect("int_1");
+
+    // Assert
+    seen.IsSuccess().Should().BeTrue();
+    seen.SuccessOrDefault().Should().BeNull();
+  }
+
+  [Fact]
   public async Task EvidenceAboutAnotherIntentNeverSettlesTheCharge()
   {
     // Arrange

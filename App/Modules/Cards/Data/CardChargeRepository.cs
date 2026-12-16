@@ -288,18 +288,20 @@ public class CardChargeRepository(
     }
   }
 
-  public async Task<Result<Unit>> Backoff(Guid chargeId)
+  public async Task<Result<Unit>> Backoff(Guid chargeId, CardChargeState? expectedState = null)
   {
     try
     {
       var now = this.Now;
       var c = await db.CardCharges.AsNoTracking().FirstOrDefaultAsync(x => x.Id == chargeId);
-      if (c == null)
+      if (c == null || (expectedState != null && c.State != (byte)expectedState))
         return new Unit();
       var minutes = Math.Min(Math.Pow(2, Math.Min(c.ReconcileAttempts + 1, 10)), 60);
       var next = now.AddMinutes(minutes);
+      // guarded on the state the caller read: a charge that moved on (e.g. captured by the worker) keeps ITS schedule
+      var only = expectedState == null ? (byte?)null : (byte)expectedState;
       await db
-        .CardCharges.Where(x => x.Id == chargeId)
+        .CardCharges.Where(x => x.Id == chargeId && (only == null || x.State == only))
         .ExecuteUpdateAsync(s =>
           s.SetProperty(x => x.ReconcileAttempts, x => x.ReconcileAttempts + 1).SetProperty(x => x.NextAttemptAt, next)
         );
@@ -482,6 +484,11 @@ public class CardChargeRepository(
   {
     try
     {
+      // ONE transaction: the per-user lock is held until the claim commits, so a parker (which takes the same
+      // lock before it moves the booking) can never change the status between our status check and our claim
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
       await this.LockUserOfCharge(chargeId);
       var now = this.Now;
       var f = (byte)from;
@@ -505,6 +512,8 @@ public class CardChargeRepository(
             .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
             .SetProperty(x => x.UpdatedAt, now)
         );
+      if (tx != null)
+        await tx.CommitAsync();
       return n == 1;
     }
     catch (Exception e)
@@ -643,11 +652,40 @@ public class CardChargeRepository(
       var now = this.Now;
       var from = (byte)CardChargeState.Capturing;
       var to = (byte)CardChargeState.Captured;
+      // one transaction: the capture and, when it took less than owed, the residual's collection row commit together
+      await using var tx = global::System.Transactions.Transaction.Current == null
+        ? await db.Database.BeginTransactionAsync()
+        : null;
       var n = await db
         .CardCharges.Where(x => x.Id == id && x.State == from)
         .ExecuteUpdateAsync(s =>
           s.SetProperty(x => x.State, to).SetProperty(x => x.CapturedAmount, amount).SetProperty(x => x.UpdatedAt, now)
         );
+      if (n == 1)
+      {
+        var src = await db.CardCharges.AsNoTracking().FirstAsync(x => x.Id == id);
+        if (amount < src.Amount)
+        {
+          db.CardCharges.Add(
+            new CardChargeData
+            {
+              Id = Guid.NewGuid(),
+              BookingId = src.BookingId,
+              SavedCardId = src.SavedCardId,
+              UserId = src.UserId,
+              Amount = src.Amount - amount,
+              State = (byte)CardChargeState.CaptureFailed,
+              DeclineCode = "capture_shortfall",
+              CreatedAt = now,
+              UpdatedAt = now,
+            }
+          );
+          await db.SaveChangesAsync();
+          db.ChangeTracker.Clear();
+        }
+      }
+      if (tx != null)
+        await tx.CommitAsync();
       return n == 1;
     }
     catch (Exception e)

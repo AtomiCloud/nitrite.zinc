@@ -212,6 +212,7 @@ public class AirwallexCardPaymentGateway(
       IntentId = i.Id,
       Amount = i.Amount,
       CapturedAmount = i.CapturedAmount,
+      Currency = i.Currency ?? string.Empty,
       State = i.Status switch
       {
         "REQUIRES_CAPTURE" => GatewayIntentState.RequiresCapture,
@@ -227,7 +228,8 @@ public class AirwallexCardPaymentGateway(
     var r = await client.GetCardIntent(intentId);
     if (r.IsFailure())
       return r.FailureOrDefault()!;
-    return new CSharp_Result.Result<GatewayIntent?>(r.SuccessOrDefault() is { } i ? ToIntent(i) : null);
+    // an answer about ANOTHER intent says nothing about this one
+    return new CSharp_Result.Result<GatewayIntent?>(r.SuccessOrDefault() is { } i && i.Id == intentId ? ToIntent(i) : null);
   }
 
   public async Task<CSharp_Result.Result<GatewayIntent?>> FindByOrder(string chargeOrderId)
