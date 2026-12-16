@@ -156,3 +156,15 @@ public class BookingSubmitControllerTests
     rig.Creates.Should().Be(0);
   }
 }
+
+// dotnet-ef (the migration bundle in the Docker build) refuses to run when the App assembly holds more than one DbContext
+public class OneDbContextTests
+{
+  [Fact]
+  public void TheAppAssemblyHoldsExactlyOneDbContext() =>
+    typeof(App.StartUp.Database.MainDbContext)
+      .Assembly.GetTypes()
+      .Where(t => typeof(Microsoft.EntityFrameworkCore.DbContext).IsAssignableFrom(t) && !t.IsAbstract)
+      .Should()
+      .ContainSingle();
+}

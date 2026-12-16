@@ -4,6 +4,7 @@ using App.StartUp.Database;
 using Domain.Booking;
 using Domain.Timings;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace App.Modules.Bookings.Data;
 
@@ -29,25 +30,25 @@ public static class BookingSlots
 
   public static IReadOnlyList<byte> QueuedStatuses { get; } = [(byte)BookStatus.Pending, (byte)BookStatus.Buying, (byte)BookStatus.Recovering];
 
-  private sealed class Probe(string connection) : DbContext
-  {
-    protected override void OnConfiguring(DbContextOptionsBuilder b) => b.UseNpgsql(connection);
-  }
-
+  // a plain connection (NOT a DbContext: the migrations tooling would find it) opened outside the ambient transaction
   private static async Task<int> Count(MainDbContext db, string sql, params object[] args)
   {
     var connection = db.Database.GetConnectionString() ?? throw new InvalidOperationException("No connection string");
     using var outside = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-    await using var probe = new Probe(connection);
-    return await probe.Database.SqlQueryRaw<int>(sql, args).SingleAsync();
+    await using var conn = new NpgsqlConnection(connection);
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand(sql, conn);
+    foreach (var a in args)
+      cmd.Parameters.Add(new NpgsqlParameter { Value = a });
+    return Convert.ToInt32(await cmd.ExecuteScalarAsync());
   }
 
   // an ACTIVE booking of this passport on this train, whoever owns it (committed rows only)
   public static Task<int> ActiveBookings(MainDbContext db, BookingRecord line) =>
     Count(
       db,
-      "SELECT COUNT(*)::int AS \"Value\" FROM \"Bookings\" WHERE \"Date\" = {0} AND \"Time\" = {1} AND \"Direction\" = {2} "
-        + "AND UPPER(\"Passenger_PassportNumber\") = {3} AND \"Status\" = ANY({4})",
+      "SELECT COUNT(*)::int FROM \"Bookings\" WHERE \"Date\" = $1 AND \"Time\" = $2 AND \"Direction\" = $3 "
+        + "AND UPPER(\"Passenger_PassportNumber\") = $4 AND \"Status\" = ANY($5)",
       line.Date,
       line.Time,
       line.Direction.ToData(),
@@ -59,8 +60,8 @@ public static class BookingSlots
   public static Task<int> QueuedPriority(MainDbContext db, TrainDirection direction, DateOnly date, TimeOnly time) =>
     Count(
       db,
-      "SELECT COUNT(*)::int AS \"Value\" FROM \"Bookings\" WHERE \"Date\" = {0} AND \"Time\" = {1} AND \"Direction\" = {2} "
-        + "AND \"Priority\" AND \"Status\" = ANY({3})",
+      "SELECT COUNT(*)::int FROM \"Bookings\" WHERE \"Date\" = $1 AND \"Time\" = $2 AND \"Direction\" = $3 "
+        + "AND \"Priority\" AND \"Status\" = ANY($4)",
       date,
       time,
       direction.ToData(),
