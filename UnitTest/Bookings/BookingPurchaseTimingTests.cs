@@ -201,6 +201,48 @@ public class BookingPurchaseTimingTests
     accessCalls.Should().BeEmpty();
   }
 
+  [Fact]
+  public async Task Domain_create_rechecks_cutoff_again_after_the_slot_locks_were_acquired()
+  {
+    var departureUtc = BookingPurchaseTiming.DepartureUtc(DepartureDate, DepartureTime);
+    // the wait for the locks crosses the cutoff: the third read is one tick too late
+    var clock = new SequenceTimeProvider(
+      new DateTimeOffset(departureUtc - TimeSpan.FromHours(3)),
+      new DateTimeOffset(departureUtc - TimeSpan.FromHours(3)),
+      new DateTimeOffset(departureUtc - TimeSpan.FromHours(3) + TimeSpan.FromTicks(1))
+    );
+    var wallet = new CutoffWalletRepository();
+    var bookingRepo = UnitTest.Cards.Stub<IBookingRepository>.Make(out var bookings);
+    bookings.Handlers["LockSlots"] = _ => Task.FromResult(new Result<Unit>(new Unit()));
+    bookings.Handlers["AlreadyBookedCommitted"] = _ => Task.FromResult(new Result<bool>(false));
+    var service = new BookingService(
+      bookingRepo,
+      RecordCalls<IBookingStorage>(out var storageCalls),
+      wallet,
+      RecordCalls<ITransactionRepository>(out var transactionRepoCalls),
+      new ImmediateTransactionManager(),
+      RecordCalls<ITransactionGenerator>(out _),
+      RecordCalls<IFeeCalculator>(out _),
+      RecordCalls<IBookingTerminatorRepository>(out _),
+      RecordCalls<IBookingCdcRepository>(out var cdcCalls),
+      RecordCalls<IBookingNotificationService>(out _),
+      RecordCalls<IPrioritySettingsRepository>(out _),
+      RecordCalls<IPriorityAccessRepository>(out _),
+      null!,
+      NullLogger<BookingService>.Instance,
+      clock
+    );
+
+    var result = await service.Create("user", 10m, Record(DepartureDate, DepartureTime));
+
+    result.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
+    clock.Reads.Should().Be(3);
+    bookings.Calls.Select(c => c.Name).Should().Equal("LockSlots", "AlreadyBookedCommitted");
+    wallet.BookStartCalls.Should().Be(0, "nothing is reserved once the wait crossed the cutoff");
+    transactionRepoCalls.Should().BeEmpty();
+    cdcCalls.Should().BeEmpty();
+  }
+
   private sealed class SequenceTimeProvider(params DateTimeOffset[] times) : TimeProvider
   {
     private int index;

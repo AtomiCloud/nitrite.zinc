@@ -117,7 +117,7 @@ public class BookingSubmitControllerTests
     Status(await ctl.SubmitLines("user", new SubmitBookingLinesReq([Line()], "10"), rig.Service, OptionsFor(), "key")).Should().Be(422);
     var problem = (BookingSubmissionProblem)ctl.HttpContext.Items["DomainProblemContext"]!;
     problem.Lines.Should().ContainSingle().Which.Index.Should().Be(0);
-    problem.Lines[0].Problems.Should().Contain("unavailable");
+    problem.Lines[0].Problems.Should().Contain("already_booked");
     System.Text.Json.JsonSerializer.Serialize(problem).Should().NotContain("P123").And.NotContain("Test Passenger");
   }
 

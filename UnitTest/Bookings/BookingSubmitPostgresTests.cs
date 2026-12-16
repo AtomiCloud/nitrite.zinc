@@ -310,7 +310,7 @@ public class BookingSubmitPostgresTests
   };
 
   [Fact]
-  public async Task ConcurrentSubmitsCannotCreateTheSamePassportOnTheSameTrainForDifferentUsers()
+  public async Task TwoAccountsMayBookTheSamePassengerAndNeitherLearnsOfTheOther()
   {
     if (Conn == null) return;
     await using var db = NewDb();
@@ -319,10 +319,8 @@ public class BookingSubmitPostgresTests
     var request = new BookingSubmitRequest([Line(Slot())], "10");
     var events = new Events();
     var results = await Task.WhenAll(Concurrent(first, request, events), Concurrent(second, request, events));
-    results.Count(r => r.IsSuccess()).Should().Be(1);
-    ((BookingSubmitException)results.Single(r => r.IsFailure()).FailureOrDefault()!).Lines[0]
-      .Problems.Should().Contain("unavailable");
-    events.Count.Should().Be(1);
+    results.Should().OnlyContain(r => r.IsSuccess(), "KTMB rejects a duplicate passport at buy time; a customer is never told");
+    events.Count.Should().Be(2);
   }
 
   [Fact]
@@ -380,7 +378,7 @@ public class BookingSubmitPostgresTests
     var result = await Submit(Service(other, events), user, request, "second");
     result.IsFailure().Should().Be(blocks);
     if (blocks)
-      ((BookingSubmitException)result.FailureOrDefault()!).Lines[0].Problems.Should().Contain("unavailable");
+      ((BookingSubmitException)result.FailureOrDefault()!).Lines[0].Problems.Should().Contain("already_booked");
   }
 
   // holds the slot's advisory lock on its own connection, like a writer that is half way through its transaction
@@ -388,6 +386,15 @@ public class BookingSubmitPostgresTests
   {
     private readonly NpgsqlConnection connection = new(Conn);
     private NpgsqlTransaction? tx;
+
+    public static async Task<SlotHolder> TakeUser(string userId)
+    {
+      var h = new SlotHolder();
+      await h.connection.OpenAsync();
+      h.tx = await h.connection.BeginTransactionAsync();
+      await h.Run("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = @u", ("u", userId));
+      return h;
+    }
 
     public static async Task<SlotHolder> Take(BookingRecord slot)
     {
@@ -414,7 +421,7 @@ public class BookingSubmitPostgresTests
   }
 
   [Fact]
-  public async Task AQuoteNeverTellsWhoseBookingBlocksAPassenger()
+  public async Task AQuoteNeverLooksAtAnotherAccountsBookings()
   {
     if (Conn == null) return;
     await using var db = NewDb();
@@ -428,9 +435,11 @@ public class BookingSubmitPostgresTests
     var rig = Service(other, events);
     var quote = await rig.Quote(stranger, [Line(date, "OWNED123")], null, 10);
 
-    var problems = quote.Get().Lines.Single().Problems;
-    problems.Should().Equal("unavailable");
-    JsonSerializer.Serialize(quote.Get()).Should().NotContain("OWNED123").And.NotContain("already_booked");
+    quote.Get().Lines.Single().Problems.Should().BeEmpty("another account's booking is invisible to a quote");
+    JsonSerializer.Serialize(quote.Get()).Should().NotContain("OWNED123").And.NotContain("already_booked").And.NotContain("unavailable");
+    // the account's OWN booking is still reported (it is their own data)
+    var own = await rig.Quote(owner, [Line(date, "OWNED123")], null, 10);
+    own.Get().Lines.Single().Problems.Should().Equal("already_booked");
   }
 
   [Fact]
@@ -439,7 +448,6 @@ public class BookingSubmitPostgresTests
     if (Conn == null) return;
     await using var db = NewDb();
     var first = await NewUser(db);
-    var second = await NewUser(db);
     var date = Slot();
     var events = new Events();
     var accepted = (await Submit(Service(db, events), first, new BookingSubmitRequest([Line(date, "AAA123")], "10"))).Get();
@@ -450,11 +458,11 @@ public class BookingSubmitPostgresTests
     {
       using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
       await using var d = NewDb();
-      return await Legacy(d, events).Service.Create(second, 10m, slot, null, PaymentMethod.Card);
+      return await Legacy(d, events).Service.Create(first, 10m, slot, null, PaymentMethod.Card);
     });
     await Task.Delay(300);
     purchase.IsCompleted.Should().BeFalse("the purchase waits for the slot lock like the submit does");
-    // the writer that held the slot commits the same passenger on the same train
+    // the writer that held the slot commits the same passenger on the same train for the same account
     await holder.Run("UPDATE \"Bookings\" SET \"Passenger_PassportNumber\" = 'BBB123' WHERE \"Id\" = @id", ("id", accepted.BookingIds[0]));
     await holder.Commit();
 
@@ -462,9 +470,41 @@ public class BookingSubmitPostgresTests
 
     var refusal = result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Subject;
     refusal.Status.Should().Be(409);
-    refusal.Code.Should().Be("unavailable");
+    refusal.Code.Should().Be("already_booked");
     await using var check = NewDb();
-    (await check.Bookings.CountAsync(b => b.UserId == second && b.Date == slot.Date)).Should().Be(0);
+    (await check.Bookings.CountAsync(b => b.UserId == first && b.Date == slot.Date)).Should().Be(1, "only the accepted booking");
+  }
+
+  [Fact]
+  public async Task ALegacyPurchaseAndASubmitOfTheSameAccountNeverDeadlockOnASharedSlot()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    var slot = Line(date, "LEGACY1").Booking;
+    // another writer of this account holds the user row: both of ours queue behind it, then race for the same slot
+    await using var holder = await SlotHolder.TakeUser(user);
+
+    var batch = Concurrent(user, new BookingSubmitRequest([Line(date, "BATCH01")], "10"), events);
+    var purchase = Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      return await Legacy(d, events).Service.Create(user, 10m, slot, null, PaymentMethod.Card);
+    });
+    await Task.Delay(400);
+    batch.IsCompleted.Should().BeFalse();
+    purchase.IsCompleted.Should().BeFalse();
+    await holder.Commit();
+
+    var results = await Task.WhenAll(batch.ContinueWith(t => t.Result.IsSuccess() ? "" : t.Result.FailureOrDefault()!.ToString()),
+      purchase.ContinueWith(t => t.Result.IsSuccess() ? "" : t.Result.FailureOrDefault()!.ToString())).WaitAsync(TimeSpan.FromSeconds(30));
+
+    results.Should().OnlyContain(r => r == "", "one lock order (user row, then slot): nobody waits on the other for ever");
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(b => b.UserId == user && b.Date == date)).Should().Be(2);
   }
 
   [Fact]

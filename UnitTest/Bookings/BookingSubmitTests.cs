@@ -193,7 +193,7 @@ public class BookingSubmitTests
   }
 
   public static TheoryData<string> Problems => new()
-    { "past_cutoff", "not_running", "duplicate_line", "unavailable", "card_expires_before_trip",
+    { "past_cutoff", "not_running", "duplicate_line", "already_booked", "card_expires_before_trip",
       "priority_full", "priority_unavailable", "price_changed" };
 
   [Theory, MemberData(nameof(Problems))]
@@ -207,7 +207,7 @@ public class BookingSubmitTests
       case "past_cutoff": bad = bad with { Booking = bad.Booking with { Date = new DateOnly(2040, 1, 1) } }; break;
       case "not_running": r.Runs = false; break;
       case "duplicate_line": bad = good; break;
-      case "unavailable": r.Existing = true; break;
+      case "already_booked": r.Existing = true; break;
       case "card_expires_before_trip": r.Card = r.Card! with { ExpYear = 2049 }; break;
       case "priority_full": bad = bad with { Priority = true, ExpectedCost = "12" }; r.PriorityCount = 3; break;
       case "priority_unavailable": bad = bad with { Priority = true }; r.Policies = PrioritySettingsRecord.Default; break;

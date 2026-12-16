@@ -36,12 +36,12 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
     return new Unit();
   });
 
-  public Task<Result<bool>> AlreadyBooked(BookingRecord line) => Run<bool>(async () =>
+  public Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line) => Run<bool>(async () =>
   {
     var passport = line.Passenger.PassportNumber.ToUpperInvariant();
     var direction = line.Direction.ToData();
     return await db.Bookings.AsNoTracking().AnyAsync(b =>
-      b.Date == line.Date && b.Time == line.Time && b.Direction == direction
+      b.UserId == userId && b.Date == line.Date && b.Time == line.Time && b.Direction == direction
       && b.Passenger.PassportNumber.ToUpper() == passport
       && (b.Status == (byte)BookStatus.Pending || b.Status == (byte)BookStatus.Buying
         || b.Status == (byte)BookStatus.Completed || b.Status == (byte)BookStatus.Recovering

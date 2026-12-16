@@ -155,11 +155,12 @@ public class SubmitService(
       if (!BookingTimeslot.Runs(rec, timing.Get()?.Principal.Record, schedule.Get()?.Principal.Record)) problems.Add("not_running");
       if (lines.Count(l => SameTrain(l.Booking, rec) && string.Equals(l.Booking.Passenger.PassportNumber,
         rec.Passenger.PassportNumber, StringComparison.OrdinalIgnoreCase)) > 1) problems.Add("duplicate_line");
-      // An active booking of this passport on this train, whoever owns it. ONE generic answer: a quote is open to every
-      // signed-in account, so it must never say whose booking it is, or that it is another account's.
-      var existing = await submissions.AlreadyBooked(rec);
+      // The account's OWN active booking of this passport on this train. Another account's is never looked at, so a
+      // quote can reveal nothing about who else booked a passenger (KTMB rejects a duplicate passport at buy time and
+      // the terminator handles that conflict).
+      var existing = await submissions.AlreadyBooked(userId, rec);
       if (existing.IsFailure()) return existing.FailureOrDefault()!;
-      if (existing.Get()) problems.Add("unavailable");
+      if (existing.Get()) problems.Add("already_booked");
       if (card != null && CardExpiry.ExpiresBefore(card, rec.Date)) problems.Add("card_expires_before_trip");
 
       var cost = await costs.BookingCostDetail(userId, roles, rec);

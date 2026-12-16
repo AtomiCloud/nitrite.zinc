@@ -651,11 +651,11 @@ public class BookingRepository(
     }
   }
 
-  public async Task<Result<Unit>> LockSlots(IReadOnlyList<BookingRecord> records)
+  public async Task<Result<Unit>> LockSlots(string userId, IReadOnlyList<BookingRecord> records)
   {
     try
     {
-      await BookingSlots.Lock(db, records);
+      await BookingSlots.LockUserThenSlots(db, userId, records);
       return new Unit();
     }
     catch (Exception e)
@@ -665,11 +665,11 @@ public class BookingRepository(
     }
   }
 
-  public async Task<Result<bool>> AlreadyBookedCommitted(BookingRecord record)
+  public async Task<Result<bool>> AlreadyBookedCommitted(string userId, BookingRecord record)
   {
     try
     {
-      return await BookingSlots.ActiveBookings(db, record) > 0;
+      return await BookingSlots.ActiveBookings(db, userId, record) > 0;
     }
     catch (Exception e)
     {

@@ -18,7 +18,14 @@ public static class BookingSlots
   public static string Key(BookingRecord b) =>
     FormattableString.Invariant($"booking-slot:{b.Date:yyyy-MM-dd}:{b.Time:HH:mm:ss.fffffff}:{(int)b.Direction}");
 
-  // one lock order for everybody (sorted), released at the end of the caller's transaction
+  // ONE lock order for every writer: the user's row, then the slots (sorted); released at the end of the transaction
+  public static async Task LockUserThenSlots(MainDbContext db, string userId, IEnumerable<BookingRecord> records)
+  {
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0}", userId);
+    await Lock(db, records);
+  }
+
+  // slots only (sorted): the caller already holds the user's row
   public static async Task Lock(MainDbContext db, IEnumerable<BookingRecord> records)
   {
     foreach (var slot in records.Select(Key).Distinct().Order(StringComparer.Ordinal))
@@ -43,17 +50,18 @@ public static class BookingSlots
     return Convert.ToInt32(await cmd.ExecuteScalarAsync());
   }
 
-  // an ACTIVE booking of this passport on this train, whoever owns it (committed rows only)
-  public static Task<int> ActiveBookings(MainDbContext db, BookingRecord line) =>
+  // an ACTIVE booking of this passport on this train owned by this account (committed rows only)
+  public static Task<int> ActiveBookings(MainDbContext db, string userId, BookingRecord line) =>
     Count(
       db,
       "SELECT COUNT(*)::int FROM \"Bookings\" WHERE \"Date\" = $1 AND \"Time\" = $2 AND \"Direction\" = $3 "
-        + "AND UPPER(\"Passenger_PassportNumber\") = $4 AND \"Status\" = ANY($5)",
+        + "AND UPPER(\"Passenger_PassportNumber\") = $4 AND \"UserId\" = $6 AND \"Status\" = ANY($5)",
       line.Date,
       line.Time,
       line.Direction.ToData(),
       line.Passenger.PassportNumber.ToUpperInvariant(),
-      ActiveStatuses.Select(x => (short)x).ToArray()
+      ActiveStatuses.Select(x => (short)x).ToArray(),
+      userId
     );
 
   // priority bookings queued in the slot (committed rows only)

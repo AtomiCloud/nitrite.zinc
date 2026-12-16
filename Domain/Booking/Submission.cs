@@ -32,7 +32,9 @@ public interface IBookingSubmissionRepository
   Task<Result<StoredBookingSubmission?>> Get(string userId, string key);
   // Sorted slot locks serialize duplicate checks and priority-cap decisions across users.
   Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines);
-  Task<Result<bool>> AlreadyBooked(BookingRecord line);
+  // THIS account already holds an active booking of the passport on the train. Never another account's: whether somebody
+  // else booked a passenger is KTMB's rule to enforce at buy time, not something a customer may probe.
+  Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line);
   Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId,
     StoredBookingSubmission response);
   Task<Result<Unit>> Attach(Guid bookingId, Guid submissionId, bool priority, decimal fee);

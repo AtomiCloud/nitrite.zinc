@@ -80,28 +80,31 @@ public class BookingService(
     var timing = BookingPurchaseTiming.Validate(record, this.Clock.GetUtcNow());
     if (timing.IsFailure())
       return Task.FromResult((Result<BookingPrincipal>)timing.FailureOrDefault()!);
-    return transaction.Start(() => this.CreateCore(userId, cost, record, breakdown, paymentMethod))
+    // the per-user lock can be refused by a concurrent writer of the same account (40001): run again on a fresh snapshot
+    return this.RetrySerialization(() => transaction.Start(() => this.CreateCore(userId, cost, record, breakdown, paymentMethod)))
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("create"));
   }
 
-  // The shared slot guard of every queue writer: take the slot lock, then refuse a passenger who already holds an active
-  // booking of this train. The refusal is the same whoever owns that booking: it never says whose, or what.
-  private async Task<Result<Unit>> GuardSlot(BookingRecord record)
+  // The shared guard of every queue writer: the user's row, THEN the slot (one lock order everywhere, so a legacy purchase
+  // and a batch submit of the same account can never wait on each other), then refuse a passenger this account already
+  // holds an active booking of on this train. The cutoff is checked again once the locks are held: the wait may have
+  // crossed it.
+  private async Task<Result<Unit>> GuardSlot(string userId, BookingRecord record)
   {
-    var locked = await repo.LockSlots([record]);
+    var locked = await repo.LockSlots(userId, [record]);
     if (locked.IsFailure())
       return locked.FailureOrDefault()!;
-    var taken = await repo.AlreadyBookedCommitted(record);
+    var taken = await repo.AlreadyBookedCommitted(userId, record);
     if (taken.IsFailure())
       return taken.FailureOrDefault()!;
-    return taken.SuccessOrDefault()
-      ? new BookingSubmitException(409, "unavailable", "This booking is unavailable")
-      : new Unit();
+    if (taken.SuccessOrDefault())
+      return new BookingSubmitException(409, "already_booked", "You already have a booking for this passenger on this train");
+    return BookingPurchaseTiming.Validate(record, this.Clock.GetUtcNow()).Then(_ => new Unit(), Errors.MapNone);
   }
 
-  private async Task<Result<T>> GuardSlotThen<T>(BookingRecord record, T value)
+  private async Task<Result<T>> GuardSlotThen<T>(string userId, BookingRecord record, T value)
   {
-    var guard = await this.GuardSlot(record);
+    var guard = await this.GuardSlot(userId, record);
     return guard.IsFailure() ? guard.FailureOrDefault()! : value;
   }
 
@@ -126,7 +129,7 @@ public class BookingService(
           .Then(_ => w, Errors.MapNone)
       )
       // the slot lock + duplicate guard every queue writer shares (the cutoff above is the last thing checked first)
-      .ThenAwait(w => this.GuardSlotThen(record, w))
+      .ThenAwait(w => this.GuardSlotThen(userId, record, w))
       // a card booking moves NO wallet money: the card is charged only when a seat is secured
       .ThenAwait(x =>
         paymentMethod == PaymentMethod.Card
@@ -528,6 +531,26 @@ public class BookingService(
       result = await this.ManualInterventionOnce(id, attemptId, attemptRequired, expectedStatus);
     }
     return result;
+  }
+
+  // The transaction reads before it takes the per-user lock, so a concurrent writer that commits in between makes
+  // PostgreSQL refuse the lock (40001). That is not a failure: run again on a fresh snapshot. Still refused after a few
+  // tries = busy: a retryable 503 (never the raw database error).
+  private async Task<Result<T>> RetrySerialization<T>(Func<Task<Result<T>>> run)
+  {
+    var result = await run();
+    for (var retry = 0; retry < 3 && result.IsFailure() && IsSerializationFailure(result.FailureOrDefault()); retry++)
+    {
+      repo.ForgetTracked();
+      result = await run();
+    }
+    return result.IsFailure() && IsSerializationFailure(result.FailureOrDefault())
+      ? new Domain.Card.CardOperationException(
+        Domain.Card.CardFailureKind.Unavailable,
+        Domain.Card.CardCodes.DependencyUnavailable,
+        "The system is busy: try again shortly"
+      )
+      : result;
   }
 
   private static bool IsSerializationFailure(Exception? e)
@@ -1863,6 +1886,15 @@ public class BookingService(
     Guid id,
     string? callerSub = null,
     bool allowWalletDebit = true
+  ) =>
+    // the user row + slot locks can be refused by a concurrent writer (40001): run again on a fresh snapshot
+    this.RetrySerialization(() => this.PrioritizeOnce(userId, id, callerSub, allowWalletDebit));
+
+  private Task<Result<BookingPrincipal?>> PrioritizeOnce(
+    string? userId,
+    Guid id,
+    string? callerSub,
+    bool allowWalletDebit
   )
   {
     return transaction
@@ -1889,7 +1921,7 @@ public class BookingService(
             )
             // the slot lock shared with the purchase and the separate-bookings submit: the cap is then counted
             // from what they committed, so a prioritize and a submit can never both take the last place
-            .DoAwait(DoType.MapErrors, b => repo.LockSlots([b.Principal.Record]).Then(_ => 0, Errors.MapNone))
+            .DoAwait(DoType.MapErrors, b => repo.LockSlots(b.Principal.UserId, [b.Principal.Record]).Then(_ => 0, Errors.MapNone))
             // guard: the booking's owner must be eligible right now — the
             // full booking-scoped evaluation: policy chain (with hours to
             // this timeslot's departure), free/access targeting on the
