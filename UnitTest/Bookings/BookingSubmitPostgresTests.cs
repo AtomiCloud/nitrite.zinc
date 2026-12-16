@@ -96,6 +96,25 @@ public class BookingSubmitPostgresTests
       : inner.CreateCore(userId, cost, record, breakdown, method);
   }
 
+  private sealed class TicketStorage : IBookingStorage
+  {
+    public Task<Result<string>> Save(Stream stream) => Task.FromResult("ticket-key".ToResult());
+    public Task<Result<string>> Get(string key) => throw new NotSupportedException();
+    public Task<Result<bool>> Exists(string key) => throw new NotSupportedException();
+    public Task<Result<Unit>> Remove(string key) => Task.FromResult(new Unit().ToResult());
+  }
+
+  private sealed class Notifier : IBookingNotificationService
+  {
+    private static Task<Result<Unit>> Ok() => Task.FromResult(new Unit().ToResult());
+    public Task<Result<Unit>> NotifyBookingCompleted(Booking booking) => Ok();
+    public Task<Result<Unit>> NotifyBookingCancelled(Booking booking) => Ok();
+    public Task<Result<Unit>> NotifyBookingTerminated(Booking booking) => Ok();
+    public Task<Result<Unit>> NotifyBookingRefunded(Booking booking) => Ok();
+    public Task<Result<Unit>> NotifyBookingDuplicate(Booking booking) => Ok();
+    public Task<Result<Unit>> NotifyBookingManualIntervention(Booking booking) => Ok();
+  }
+
   // the legacy purchase / prioritize writer, wired to the same real repositories as the batch submit
   private static (BookingService Service, BookingSubmitTests.Rig Rig, BookingRepository Repository, UserRepository Users, TransactionManager Transaction)
     Legacy(MainDbContext db, Events events, int cap = 3, decimal fee = 2)
@@ -111,10 +130,10 @@ public class BookingSubmitPostgresTests
     var repository = new BookingRepository(db, NullLogger<BookingRepository>.Instance, events);
     var users = new UserRepository(db, NullLogger<UserRepository>.Instance);
     var transaction = new TransactionManager(NullLogger<TransactionManager>.Instance);
-    var service = new BookingService(repository, null!,
+    var service = new BookingService(repository, new TicketStorage(),
       new WalletRepository(db, NullLogger<WalletRepository>.Instance),
       new TransactionRepository(db, NullLogger<TransactionRepository>.Instance), transaction,
-      new TransactionGenerator(), null!, null!, events, null!, rig.Settings, null!, users,
+      new TransactionGenerator(), null!, null!, events, new Notifier(), rig.Settings, null!, users,
       NullLogger<BookingService>.Instance, rig.Time);
     return (service, rig, repository, users, transaction);
   }
@@ -505,6 +524,44 @@ public class BookingSubmitPostgresTests
     results.Should().OnlyContain(r => r == "", "one lock order (user row, then slot): nobody waits on the other for ever");
     await using var check = NewDb();
     (await check.Bookings.CountAsync(b => b.UserId == user && b.Date == date)).Should().Be(2);
+  }
+
+  [Fact]
+  public async Task AWalletPurchaseAndTheCompletionOfAnotherWalletBookingOfTheSameAccountNeverDeadlock()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var events = new Events();
+    var existing = (await Legacy(db, events).Service.Create(user, 10m, Line(Slot(), "WALLET1").Booking, null, PaymentMethod.Wallet)).Get();
+    var slot = Line(Slot(), "WALLET2").Booking;
+    // another writer of this account holds the user row: a completion and a purchase queue behind it for the wallet
+    await using var holder = await SlotHolder.TakeUser(user);
+
+    var completion = Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      return (await Legacy(d, events).Service.Complete(existing.Id, "BN123", "TN123", new MemoryStream([1]))).IsSuccess() ? "" : "complete failed";
+    });
+    var purchase = Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      var r = await Legacy(d, events).Service.Create(user, 10m, slot, null, PaymentMethod.Wallet);
+      return r.IsSuccess() ? "" : r.FailureOrDefault()!.ToString();
+    });
+    await Task.Delay(400);
+    completion.IsCompleted.Should().BeFalse();
+    purchase.IsCompleted.Should().BeFalse();
+    await holder.Commit();
+
+    var results = await Task.WhenAll(completion, purchase).WaitAsync(TimeSpan.FromSeconds(30));
+
+    results.Should().OnlyContain(r => r == "", "user row before wallet row for the completion too: no 40P01");
+    await using var check = NewDb();
+    (await check.Bookings.SingleAsync(b => b.Id == existing.Id)).Status.Should().Be((byte)BookStatus.Completed);
+    (await check.Bookings.CountAsync(b => b.UserId == user)).Should().Be(2);
   }
 
   [Fact]

@@ -763,9 +763,15 @@ public class BookingService(
                 b =>
                   IsCard(b)
                     ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
-                    : walletRepo
-                      .BookEnd(b.Wallet.Id, 0, b.Transaction.Record.Amount)
-                      .NullToError(b.Wallet.Id.ToString())
+                    // the user row BEFORE the wallet row, like the purchase and prioritize: the ticket attach below
+                    // takes the user row too, and Wallets-then-Users here would deadlock with them (40P01)
+                    : repo
+                      .LockUser(b.Principal.UserId)
+                      .ThenAwait(_ =>
+                        walletRepo
+                          .BookEnd(b.Wallet.Id, 0, b.Transaction.Record.Amount)
+                          .NullToError(b.Wallet.Id.ToString())
+                      )
                       .Then(_ => 0, Errors.MapNone)
               )
               // Create transaction from original transaction and booking
@@ -951,7 +957,8 @@ public class BookingService(
   // unless a booking references it by then; without one it is deleted right away
   private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work)
   {
-    var r = await transaction.Start(work);
+    // a 40001 from the per-user lock is retried on a fresh snapshot (the blob is only dropped when the final answer is a failure)
+    var r = await this.RetrySerialization(() => transaction.Start(work));
     if (r.IsFailure() && ticketJobs is null)
       await fileRepo.Remove(fileId);
     return r;

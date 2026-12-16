@@ -63,6 +63,10 @@ public interface IBookingRepository
   // repositories without a database.
   Task<Result<Unit>> LockSlots(string userId, IReadOnlyList<BookingRecord> records) => Task.FromResult(new Unit().ToResult());
 
+  // the user's row alone, for a writer that is about to touch the wallet: the user row ALWAYS comes before the wallet
+  // row (purchase, prioritize and completion alike), so no two of them can wait on each other
+  Task<Result<Unit>> LockUser(string userId) => this.LockSlots(userId, []);
+
   // an active booking of this passport on this train owned by THIS account (never another account's)
   Task<Result<bool>> AlreadyBookedCommitted(string userId, BookingRecord record) => Task.FromResult(false.ToResult());
 
