@@ -12,7 +12,7 @@ Routes under `api/v1/Booking`. A `userId` that is not the caller needs the admin
 | `GET /{id}`                      | One booking with its user, transaction and wallet                                                      |
 | `GET /{id}/queue`                | Position of a booking in its Timeslot's queue                                                          |
 | `GET /counts/{Direction}/{Date}` | Pending demand per Timeslot for a day                                                                  |
-| `POST /{userId}/purchase`        | Create a booking, see [purchase](../features/purchase.mdx); optional `Idempotency-Key` header                  |
+| `POST /{userId}/purchase`        | Create a booking, see [purchase](../features/purchase.mdx); optional `Idempotency-Key` header          |
 | `POST /{userId}/quote-lines`     | Quote separate card bookings without creating records                                                  |
 | `POST /{userId}/submit-lines`    | Atomically create [separate bookings](../features/separate-bookings.mdx), requiring an Idempotency-Key |
 | `POST /cancel/{id}`              | Cancel a pending booking                                                                               |
@@ -25,14 +25,14 @@ Routes under `api/v1/Booking`. A `userId` that is not the caller needs the admin
 
 `GET /` and `GET /{id}` (the trips page) add these fields to each booking principal, for **card bookings only** (a wallet booking leaves all six null):
 
-| Field           | Values                                                                                          |
-| --------------- | ----------------------------------------------------------------------------------------------- |
+| Field           | Values                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------ |
 | `paymentState`  | `Authorized`, `Captured`, `CaptureFailed`, `Voided`, or null when no card money is held or taken |
-| `paymentAmount` | SGD held (or taken, when `Captured`), null with `paymentState`                                    |
-| `cardBrand`     | brand of the card that was actually charged or held (not the user's current card)               |
-| `cardLast4`     | last four digits of that same card                                                              |
-| `refundState`   | `None`, `Pending`, `Settled`, `Failed`                                                          |
-| `refundAmount`  | SGD refunded, null unless a refund exists                                                       |
+| `paymentAmount` | SGD held (or taken, when `Captured`), null with `paymentState`                                   |
+| `cardBrand`     | brand of the card that was actually charged or held (not the user's current card)                |
+| `cardLast4`     | last four digits of that same card                                                               |
+| `refundState`   | `None`, `Pending`, `Settled`, `Failed`                                                           |
+| `refundAmount`  | SGD refunded, null unless a refund exists                                                        |
 
 The state comes from the booking's card charge rows: money taken beats a failed capture, beats an open hold, beats a released hold; declined and unresolved attempts are never shown. No provider, intent or consent ids are returned, and a charge or card that does not belong to the booking's own user is ignored. `refundState` is derived from what is on main (a charge in the `Refunded` state is `Settled`); the card refund table from `feat/card-refund` is a TODO hook in `BookingPaymentSummaries`.
 
