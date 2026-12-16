@@ -1,217 +1,80 @@
-# DORMANT: GitHub Actions is disabled for this repository by owner decision.
-# Do not enable it. Run the same gates locally:
-#   nix develop .#ci -c ./scripts/ci/pre-commit.sh
-#   nix develop .#ci -c ./scripts/ci/test.sh unit          (writes reports/unit/cobertura.xml)
-#   nix develop .#ci -c ./scripts/ci/test.sh integration   (writes reports/integration/cobertura.xml)
-#   CI_DOCKER_DRY_RUN=true ./scripts/ci/ci-docker.sh   (prints the tag plan; no login, build or push)
-#
-# Flow: lint + test verify every push. Semantic release runs on main after they pass.
-# Docker images build after verification (latest only on main). The Helm chart is published only for a version tag (v*.*.*).
-name: CI-CD
+# CI: gates that must pass on every push. Everything runs on GitHub-hosted runners with the
+# built-in GITHUB_TOKEN only (no other secret exists or is read). Real KTMB is never contacted:
+# tests use mocks/fixtures and no credential is available to any job.
+# Reproduce locally: nix develop .#ci -c ./scripts/ci/<script>.sh
+name: CI
 
 on:
   push:
-    branches:
-      - '**'
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
 
-env:
-  # Docker
-  DOCKER_DOMAIN: ghcr.io
-  DOCKER_USER: ${{ github.actor }}
-  DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-  DOCKER_LATEST_BRANCH: main
-
-  DOCKER_CACHE_KEY_ID: ${{ secrets.R2_KEY_ID }}
-  DOCKER_CACHE_KEY_SECRET: ${{ secrets.R2_KEY_SECRET }}
-  DOCKER_CACHE_URL: 'https://9f21cac25548ad04899fc78c8101e7de.r2.cloudflarestorage.com'
-  DOCKER_CACHE_BUCKET: 'ci-cache'
-  DOCKER_CACHE_REGION: 'APAC'
-
-  # Helm
-  HELM_DOMAIN: ghcr.io
-  HELM_USER: ${{ github.actor }}
-  HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+permissions:
+  contents: read
 
 jobs:
-  # ---- Verify: runs on every push, never publishes ----
   precommit:
-    name: Pre-commit Check
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
-        with:
-          namespacelabs: 'false'
+    name: Pre-Commit
+    uses: ./.github/workflows/⚡reusable-precommit.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
 
-      # Action
-      - name: Run pre-commit
-        run: nix develop .#ci -c ./scripts/ci/pre-commit.sh
+  guard:
+    name: Workflow Guard
+    uses: ./.github/workflows/⚡reusable-guard.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
 
   test-unit:
     name: Unit Test
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
-        with:
-          namespacelabs: 'false'
-
-      # Action
-      - name: Run unit tests
-        run: nix develop .#ci -c ./scripts/ci/test.sh unit
-      - name: Upload unit report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-unit
-          path: reports/unit
-          if-no-files-found: error
+    uses: ./.github/workflows/⚡reusable-test.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
+      tier: unit
 
   # Own job so an environment-dependent integration tier never hides the unit result.
   test-integration:
     name: Integration Test
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-      - uses: AtomiCloud/actions.cache-nuget@v1.0.1
-        with:
-          namespacelabs: 'false'
+    uses: ./.github/workflows/⚡reusable-test.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
+      tier: integration
 
-      # Action
-      - name: Run integration tests
-        run: nix develop .#ci -c ./scripts/ci/test.sh integration
-      - name: Upload integration report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: report-integration
-          path: reports/integration
-          if-no-files-found: error
+  chart:
+    name: Helm Chart
+    uses: ./.github/workflows/⚡reusable-chart.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
 
-  # ---- Release: main only, after verification ----
-  release:
-    name: Semantic Release
-    needs:
-      - precommit
-      - test-unit
-      - test-integration
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-      - uses: AtomiCloud/actions.cache-npm@v1.0.1
-        with:
-          namespacelabs: 'false'
-
-      # Action
-      - uses: rlespinasse/github-slug-action@v3.x
-      - name: Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: nix develop .#releaser -c scripts/ci/release.sh
-
-  # ---- Docker images: every push after verification; `latest` only for main (DOCKER_LATEST_BRANCH) ----
-  build:
-    name: Build Docker
-    needs:
-      - precommit
-      - test-unit
-      - test-integration
+  # Images build (and push to ghcr.io/atomicloud/nitrite.zinc/*) after the gates pass.
+  # `latest` is only tagged for main.
+  docker-api:
+    name: Build API Docker
+    needs: [precommit, guard, test-unit, test-integration, chart]
     permissions:
       contents: read
-      id-token: write
       packages: write
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        configs:
-          - image-name: api
-            dockerfile: ./infra/Dockerfile
-            context: .
-            platform: linux/amd64,linux/arm64
+    uses: ./.github/workflows/⚡reusable-docker.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
+      image_name: api
+      dockerfile: ./infra/Dockerfile
+      context: .
 
-          - image-name: migrate
-            dockerfile: ./infra/migrate.Dockerfile
-            context: .
-            platform: linux/amd64,linux/arm64
-    env:
-      STRAT_DOCKER_IMAGE: ${{ matrix.configs.image-name }}
-      STRAT_DOCKERFILE: ${{ matrix.configs.dockerfile }}
-      STRAT_DOCKER_CONTEXT: ${{ matrix.configs.context }}
-      STRAT_DOCKER_PLATFORM: ${{ matrix.configs.platform }}
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-docker@v1.2.0
-        with:
-          namespacelabs: 'false'
-
-      # Action
-      - uses: rlespinasse/github-slug-action@v3.x
-      - name: Build and Push Docker
-        run: ./scripts/ci/ci-docker.sh
-        env:
-          CI_DOCKER_IMAGE: ${{ env.STRAT_DOCKER_IMAGE }}
-          CI_DOCKER_CONTEXT: ${{ env.STRAT_DOCKER_CONTEXT }}
-          CI_DOCKERFILE: ${{ env.STRAT_DOCKERFILE }}
-          CI_DOCKER_PLATFORM: ${{ env.STRAT_DOCKER_PLATFORM }}
-
-          DOMAIN: ${{ env.DOCKER_DOMAIN }}
-
-          GITHUB_REPO_REF: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_BRANCH: ${{ env.GITHUB_REF_SLUG }}
-
-          DOCKER_PASSWORD: ${{ env.DOCKER_PASSWORD }}
-          DOCKER_USER: ${{ env.DOCKER_USER }}
-
-          S3_KEY_ID: ${{ env.DOCKER_CACHE_KEY_ID }}
-          S3_KEY_SECRET: ${{ env.DOCKER_CACHE_KEY_SECRET }}
-          S3_URL: ${{ env.DOCKER_CACHE_URL }}
-          S3_BUCKET: ${{ env.DOCKER_CACHE_BUCKET }}
-          S3_REGION: ${{ env.DOCKER_CACHE_REGION }}
-
-          LATEST_BRANCH: ${{ env.DOCKER_LATEST_BRANCH}}
-
-  # ---- Helm chart: version tag only, after verification and images ----
-  publish:
-    name: Publish Helm
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
-    steps:
-      # Setup
-      - uses: AtomiCloud/actions.setup-nix@v2.6.0
-        with:
-          namespacelabs: 'false'
-
-      # Action
-      - uses: rlespinasse/github-slug-action@v3.x
-      - name: Publish
-        env:
-          GITHUB_REPO_REF: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_BRANCH: ${{ env.GITHUB_REF_SLUG_URL }}
-
-          DOMAIN: ${{ env.HELM_DOMAIN }}
-
-          DOCKER_PASSWORD: ${{ env.HELM_PASSWORD }}
-          DOCKER_USER: ${{ env.HELM_USER }}
-
-          # tag v1.2.3 -> chart version 1.2.3
-          RELEASE_TAG: ${{ github.ref_name }}
-
-        run: nix develop .#ci -c scripts/ci/publish.sh "${RELEASE_TAG#v}"
+  docker-migrate:
+    name: Build Migrate Docker
+    needs: [precommit, guard, test-unit, test-integration, chart]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/⚡reusable-docker.yaml
+    with:
+      atomi_platform: nitrite
+      atomi_service: zinc
+      image_name: migrate
+      dockerfile: ./infra/migrate.Dockerfile
+      context: .

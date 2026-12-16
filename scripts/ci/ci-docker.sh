@@ -10,11 +10,11 @@ required=(
   CI_DOCKER_IMAGE CI_DOCKER_CONTEXT CI_DOCKERFILE CI_DOCKER_PLATFORM
   LATEST_BRANCH
 )
-if [[ "${CI_DOCKER_DRY_RUN}" != 'true' ]]; then
+if [[ ${CI_DOCKER_DRY_RUN} != 'true' ]]; then
   required+=(DOCKER_PASSWORD DOCKER_USER)
 fi
 for name in "${required[@]}"; do
-  if [[ -z "${!name:-}" ]]; then
+  if [[ -z ${!name:-} ]]; then
     echo "❌ '${name}' env var not set"
     exit 1
   fi
@@ -22,7 +22,7 @@ done
 
 onExit() {
   rc="$?"
-  if [[ "$rc" == '0' ]]; then
+  if [[ $rc == '0' ]]; then
     echo "✅ Successfully built and run images"
   else
     echo "❌ Failed to run Docker image"
@@ -48,27 +48,36 @@ COMMIT_IMAGE_REF="${IMAGE_ID}:${IMAGE_VERSION}"
 BRANCH_IMAGE_REF="${IMAGE_ID}:${BRANCH}"
 LATEST_IMAGE_REF="${IMAGE_ID}:latest"
 
-# Generate cache references
-CACHE_COMMIT="${IMAGE_ID}/${SHA}-${BRANCH}"
-CACHE_BRANCH="${IMAGE_ID}/${BRANCH}"
-CACHE_LATEST="${IMAGE_ID}/latest"
+# Optional release version (v1.2.3 -> image tag 1.2.3)
+CI_DOCKER_VERSION="${CI_DOCKER_VERSION:-}"
+CI_DOCKER_GHA_CACHE="${CI_DOCKER_GHA_CACHE:-false}"
 
 echo "  ✅ Commit Image Ref: ${COMMIT_IMAGE_REF}"
 echo "  ✅ Branch Image Ref: ${BRANCH_IMAGE_REF}"
 echo "  ✅ Latest Image Ref: ${LATEST_IMAGE_REF}"
-echo ""
-echo "  ✅ Commit Cache: ${CACHE_COMMIT}"
-echo "  ✅ Branch Cache: ${CACHE_BRANCH}"
-echo "  ✅ Latest Cache: ${CACHE_LATEST}"
 
 # 'latest' is only tagged for the LATEST_BRANCH (main)
 tags=(-t "${COMMIT_IMAGE_REF}" -t "${BRANCH_IMAGE_REF}")
-if [[ "$BRANCH" == "$LATEST_BRANCH" ]]; then
+if [[ $BRANCH == "$LATEST_BRANCH" ]]; then
   echo "🔎 Detected branch is '${LATEST_BRANCH}', push 'latest' tag!"
   tags+=(-t "${LATEST_IMAGE_REF}")
 fi
 
-if [[ "${CI_DOCKER_DRY_RUN}" == 'true' ]]; then
+if [[ -n ${CI_DOCKER_VERSION} ]]; then
+  tags+=(-t "${IMAGE_ID}:${CI_DOCKER_VERSION#v}")
+  echo "  ✅ Version Image Ref: ${IMAGE_ID}:${CI_DOCKER_VERSION#v}"
+fi
+
+# Build cache: the GitHub Actions cache (type=gha), scoped per image. No external cache secret.
+cache=()
+if [[ ${CI_DOCKER_GHA_CACHE} == 'true' ]]; then
+  cache=(
+    --cache-from "type=gha,scope=${CI_DOCKER_IMAGE}"
+    --cache-to "type=gha,scope=${CI_DOCKER_IMAGE},mode=max"
+  )
+fi
+
+if [[ ${CI_DOCKER_DRY_RUN} == 'true' ]]; then
   echo "ℹ️ Dry run: planned tags: ${tags[*]}"
   echo "ℹ️ Dry run: skipping login, build and push"
   exit 0
@@ -85,5 +94,6 @@ docker buildx build \
   -f "${CI_DOCKERFILE}" \
   --platform="${CI_DOCKER_PLATFORM}" \
   --push \
+  "${cache[@]}" \
   "${tags[@]}"
 echo "✅ Pushed branch image!"

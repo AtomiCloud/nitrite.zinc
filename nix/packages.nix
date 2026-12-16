@@ -32,6 +32,7 @@ let
           treefmt
           gitlint
           shellcheck
+          actionlint
           ;
       }
     );

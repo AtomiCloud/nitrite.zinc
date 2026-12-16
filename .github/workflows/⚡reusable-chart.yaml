@@ -1,0 +1,28 @@
+name: ⚡ Reusable Chart
+
+on:
+  workflow_call:
+    inputs:
+      atomi_platform:
+        required: true
+        type: string
+      atomi_service:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    name: Helm Template
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: AtomiCloud/actions.setup-nix@v4
+        with:
+          namespacelabs: 'false'
+          fetch-depth: '1'
+      - name: Render every landscape and check the stream cache guard
+        run: nix develop .#ci -c ./scripts/ci/chart-stream-immutable.sh
