@@ -270,7 +270,14 @@ public class CardRefundService(
     // our own request id in the listing = a create that took effect; the normal flow adopts it
     if (listed.Any(x => x.RequestId == refund.RequestId))
       return refund;
-    var external = listed.Where(x => !x.Failed && x.Currency == "SGD").Sum(x => x.Amount);
+    // a refund in another (or no) currency cannot be subtracted from SGD: the listing is unreadable for our purpose
+    if (listed.Any(x => !x.Failed && x.Currency != "SGD"))
+    {
+      logger.LogWarning("Refund {RefundId}: the payment has a refund that is not in SGD; nothing is created now", refund.Id);
+      await this.Unclear(refund);
+      return null;
+    }
+    var external = listed.Where(x => !x.Failed).Sum(x => x.Amount);
     var remaining = refund.Amount - external;
     if (remaining <= 0)
     {
@@ -291,9 +298,21 @@ public class CardRefundService(
     }
     if (remaining >= refund.Amount)
       return refund;
-    await refunds.SetSendAmount(refund.Id, refund.Generation, remaining);
+    // the create must ALWAYS use the persisted amount: if it cannot be persisted, nothing is created (retried later)
+    var set = await refunds.SetSendAmount(refund.Id, refund.Generation, remaining);
+    if (set.IsFailure())
+    {
+      logger.LogError("Refund {RefundId}: the amount to send could not be stored; nothing is created now", refund.Id);
+      await this.Unclear(refund);
+      return null;
+    }
     var again = await refunds.Get(refund.Id);
-    return again.IsSuccess() && again.SuccessOrDefault() is { Status: CardRefundStatus.Requested } now && now.Generation == refund.Generation ? now : null;
+    // false from the write = another worker fixed it first: use what is stored, but only if it still fits
+    if (again.IsSuccess() && again.SuccessOrDefault() is { Status: CardRefundStatus.Requested, RequestedAmount: { } stored } now
+        && now.Generation == refund.Generation && stored <= remaining)
+      return now;
+    await this.Unclear(refund);
+    return null;
   }
 
   private async Task Unclear(CardRefund refund)

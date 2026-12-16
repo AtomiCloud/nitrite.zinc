@@ -16,6 +16,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
   public readonly List<CardRefund> Rows = [];
   public readonly Dictionary<Guid, int> Backoffs = [];
   public bool ChargeCaptured = true;
+  public bool FailSetSendAmount;
 
   private void Put(CardRefund r) => this.Rows[this.Rows.FindIndex(x => x.Id == r.Id)] = r;
 
@@ -57,6 +58,8 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public Task<Result<bool>> SetSendAmount(Guid id, int generation, decimal amount)
   {
+    if (this.FailSetSendAmount)
+      return Task.FromResult(((Result<bool>)new InvalidOperationException("db write failed")));
     var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Generation == generation && x.Status == CardRefundStatus.Requested && x.AirwallexRefundId == null && x.RequestedAmount == null && amount > 0 && amount < x.Amount);
     if (r == null)
       return Task.FromResult(false.ToResult());
@@ -682,6 +685,54 @@ public class CardRefundServiceTests
     row.Status.Should().Be(CardRefundStatus.Accepted);
     h.Gw.Refunds.Should().ContainSingle();
     h.Mail.RefundSent.Should().ContainSingle().Which.Amount.Should().Be(13m, "the customer is told what was actually sent");
+  }
+
+  [Fact]
+  public async Task When_the_send_amount_cannot_be_stored_nothing_is_created_not_even_the_full_amount()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Repo.FailSetSendAmount = true;
+    h.Gw.Listed = [Dashboard(5m)];
+
+    await h.Svc.Send(r);
+
+    h.Gw.Refunds.Should().BeEmpty("the create must use the persisted amount; a failed write sends nothing");
+    h.Repo.Rows.Single().RequestedAmount.Should().BeNull();
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+
+    // the database recovers: the next pass sends only the remaining 5
+    h.Repo.FailSetSendAmount = false;
+    await h.Svc.Send(h.Repo.Rows.Single());
+    h.Repo.Rows.Single().RequestedAmount.Should().Be(5m);
+    h.Mail.RefundSent.Should().ContainSingle().Which.Amount.Should().Be(5m);
+  }
+
+  [Fact]
+  public async Task A_stored_amount_that_exceeds_the_remaining_entitlement_is_never_created()
+  {
+    var h = new Harness();
+    _ = await h.Requested(10m);
+    h.Gw.Listed = [Dashboard(5m)];
+    // another worker stored 8 meanwhile (it no longer fits the 5 that remain)
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { RequestedAmount = 8m };
+
+    await h.Svc.Send(h.Repo.Rows.Single());
+
+    h.Gw.Refunds.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_provider_refund_in_another_or_no_currency_makes_the_listing_unusable_nothing_is_created()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Gw.Listed = [new ProviderRefund("rf_x", "dash", 5m, "", false)];
+
+    await h.Svc.Send(r);
+
+    h.Gw.Refunds.Should().BeEmpty();
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
   }
 
   [Fact]
