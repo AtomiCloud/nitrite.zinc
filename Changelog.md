@@ -1,3 +1,10 @@
+## [1.80.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.0...v1.80.1) (2026-12-16)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **card:** refund follow-ups 2 (review of [#28](https://github.com/AtomiCloud/nitrite.zinc/issues/28)/[#27](https://github.com/AtomiCloud/nitrite.zinc/issues/27)) ([#30](https://github.com/AtomiCloud/nitrite.zinc/issues/30)) ([108e2c7](https://github.com/AtomiCloud/nitrite.zinc/commit/108e2c7216d03a0aa2babdca433da80073ba5341))
+
 ## [1.80.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.79.1...v1.80.0) (2026-12-16)
 
 
