@@ -41,6 +41,11 @@ public class CardRefundData
 
   public DateTime? NextAttemptAt { get; set; }
 
+  // when the current wait on a provider refund began, and when it was last alerted (both cleared when the refund moves)
+  public DateTime? WaitingSince { get; set; }
+
+  public DateTime? StuckAlertedAt { get; set; }
+
   public int Attempts { get; set; }
 
   // the amount this request id sends when part of the entitlement was refunded elsewhere; null = Amount

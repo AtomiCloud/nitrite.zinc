@@ -2135,7 +2135,15 @@ public class BookingService(
               DoType.MapErrors,
               t =>
                 Task.FromResult(
-                  BookingPriceQuote
+                  // a PAID boost of a card booking must name the fee the customer approved: it is charged to the card
+                  // later, so an unchecked fee could be one the customer never saw
+                  IsCard(t.b) && !t.e.Free && t.e.Fee > 0 && expectedPriorityFee == null
+                    ? (Result<int>)new BookingPriceChangedException(
+                      "",
+                      BookingPriceQuote.Create(t.e.Fee.Value),
+                      "The fee of a paid boost must be confirmed (expectedPriorityFee). Quote it and confirm again."
+                    )
+                  : BookingPriceQuote
                     .Validate(t.e.Free ? 0m : (t.e.Fee ?? 0m), expectedPriorityFee)
                     .Then(_ => 0, Errors.MapNone)
                 )

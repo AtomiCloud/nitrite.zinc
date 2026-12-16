@@ -134,6 +134,12 @@ public interface ICardRefundRepository
 
   // one more unclear attempt (of this generation): pushes the next try out; returns the new attempt count
   Task<Result<int>> Backoff(Guid id, int generation);
+
+  // waiting on somebody else (a provider refund that is not final yet): pushes the next look out WITHOUT counting an
+  // attempt, so a long wait never uses up the attempts a later transient failure needs. The wait's start is recorded
+  // by the first call; the result is true when the wait has lasted longer than `stuckAfter` AND no alert was raised
+  // for it within `repeatEvery` (so an alert is raised once, then at most that often)
+  Task<Result<bool>> Defer(Guid id, int generation, TimeSpan stuckAfter, TimeSpan repeatEvery);
 }
 
 public record CardRefundNotice
@@ -190,6 +196,11 @@ public class CardRefundService(
 {
   // an unclear create is retried this many times, then parked as Failed for the admin
   public const int MaxAttempts = 8;
+
+  // waiting on a provider refund that is still not final (or has a status we do not know) for this long is not normal:
+  // one alert, then a reminder this often
+  public static readonly TimeSpan StuckAfter = TimeSpan.FromDays(3);
+  public static readonly TimeSpan StuckRepeat = TimeSpan.FromDays(1);
 
   public Task<Result<CardRefund?>> RecordDue(Guid bookingId, decimal amount) => refunds.RecordDue(bookingId, amount);
 
@@ -267,9 +278,25 @@ public class CardRefundService(
       await this.Unclear(refund);
       return null;
     }
-    // our own request id in the listing = a create that took effect; the normal flow adopts it
-    if (listed.Any(x => x.RequestId == refund.RequestId))
-      return refund;
+    // our own request id in the listing = a create that took effect; the normal flow adopts it. The gateway holds that key
+    // at ITS amount: that amount is what we follow (never the full Amount under a key held for less)
+    var mine = listed.FirstOrDefault(x => x.RequestId == refund.RequestId);
+    if (mine != null)
+    {
+      if (mine.Amount == refund.SendAmount)
+        return refund;
+      if (refund.RequestedAmount == null && mine.Amount > 0 && mine.Amount < refund.Amount)
+      {
+        var adopt = await refunds.SetSendAmount(refund.Id, refund.Generation, mine.Amount);
+        if (adopt.IsSuccess()
+            && (await refunds.Get(refund.Id)).SuccessOrDefault() is { Status: CardRefundStatus.Requested, RequestedAmount: { } held } adopted
+            && adopted.Generation == refund.Generation && held == mine.Amount)
+          return adopted;
+      }
+      logger.LogError("Refund {RefundId}: the gateway holds this request id at another amount than we would send; not created", refund.Id);
+      await this.Unclear(refund);
+      return null;
+    }
     // a refund in another (or no) currency cannot be subtracted from SGD: the listing is unreadable for our purpose
     if (listed.Any(x => !x.Failed && x.Currency != "SGD"))
     {
@@ -285,7 +312,7 @@ public class CardRefundService(
       if (listed.Any(x => !x.Failed && !x.Final))
       {
         logger.LogWarning("Refund {RefundId}: waiting for the provider's pending refund of this payment to finish before settling", refund.Id);
-        await refunds.Backoff(refund.Id, refund.Generation);
+        await this.WaitOnProvider(refund);
         return null;
       }
       logger.LogWarning("Refund {RefundId} (booking {BookingId}) is already refunded at the provider: nothing is created", refund.Id, refund.BookingId);
@@ -294,8 +321,9 @@ public class CardRefundService(
     }
     if (refund.RequestedAmount is { } fixedAmount)
     {
-      // the key's amount is fixed; if the provider refunded more since, it no longer fits: a person reconciles
-      if (fixedAmount > remaining)
+      // the key's amount is fixed and our key is not at the gateway: if what the provider holds changed since (more
+      // refunded: it no longer fits; a counted one failed: it would underpay), it is decided again by an admin retry
+      if (fixedAmount != remaining)
       {
         logger.LogError("Refund {RefundId}: the provider's refunds changed since the amount was fixed; parked for the admin", refund.Id);
         await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Failed, null, null, "entitlement_changed");
@@ -337,7 +365,10 @@ public class CardRefundService(
       {
         var others = listed.Where(x => !x.Failed && x.Id != gatewayRefundId && x.Id != r.AirwallexRefundId && x.RequestId != r.RequestId).ToList();
         if (others.Any(x => !x.Final))
+        {
           to = CardRefundStatus.Accepted; // a pending provider refund we counted may still fail
+          await this.WaitOnProvider(r);
+        }
         else if (others.Sum(x => x.Amount) + r.RequestedAmount.Value < r.Amount)
         {
           logger.LogError("ALERT refund {RefundId} (booking {BookingId}) is underpaid: the provider's other refund failed after the amount was cut; needs an admin", r.Id, r.BookingId);
@@ -346,6 +377,14 @@ public class CardRefundService(
       }
     }
     return await refunds.Apply(r.Id, r.Generation, to, gatewayRefundId, arn, null);
+  }
+
+  // wait without counting an attempt; the alert counts from when THIS wait began (not from the refund's creation)
+  private async Task WaitOnProvider(CardRefund refund)
+  {
+    var wait = await refunds.Defer(refund.Id, refund.Generation, StuckAfter, StuckRepeat);
+    if (wait.IsSuccess() && wait.SuccessOrDefault())
+      logger.LogError("ALERT refund {RefundId} (booking {BookingId}) has waited more than {Days} days on a provider refund that is not final: an admin must look at the payment", refund.Id, refund.BookingId, StuckAfter.TotalDays);
   }
 
   private async Task Unclear(CardRefund refund)
@@ -496,8 +535,11 @@ public class CardRefundService(
     // request id is consumed, so a retry needs a NEW one - but only once the outstanding amount is reconciled, so a
     // refund that actually went through by another route is never paid twice. An ambiguous failure keeps its key
     // (the gateway answers a replay with whatever it already did).
-    var authoritative = failed.AirwallexRefundId != null || failed.FailureReason == "gateway_rejected";
-    if (authoritative)
+    // 'underpaid' = our partial refund WAS paid and the provider's other refund then failed: the retry sends only the
+    // shortfall under a fresh key (Send reconciles what the payment holds first; a shortfall paid by hand settles it)
+    var underpaid = failed.FailureReason == "underpaid";
+    var authoritative = underpaid || failed.AirwallexRefundId != null || failed.FailureReason == "gateway_rejected";
+    if (authoritative && !underpaid)
     {
       if (failed.IntentId == null)
         return new CardOperationException(CardFailureKind.Conflict, CardCodes.RefundOutstanding, "The refund has no payment to refund against");
@@ -511,7 +553,7 @@ public class CardRefundService(
         return new CardOperationException(
           CardFailureKind.Conflict,
           CardCodes.RefundOutstanding,
-          "The payment's refunds already cover what is owed to the card: nothing more is to be sent"
+          "The payment already has refunds against it (some may have been made outside this system): reconcile them on the provider's dashboard first"
         );
     }
     var reopened = await refunds.Reopen(id, failed.Generation, newRequestId: authoritative);
