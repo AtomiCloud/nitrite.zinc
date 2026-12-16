@@ -433,9 +433,14 @@ public class BookingServicePrioritizeTests
 
     public Guid? SeenAttempt;
 
+    // a database that refuses the completion claim (40001) this many times
+    public int RefuseBegin;
+
     public Task<Result<Domain.Card.CompletionClaim>> BeginCompletion(Guid bookingId, Guid? attemptId)
     {
       this.Calls.Add("begin");
+      if (this.RefuseBegin-- > 0)
+        return Task.FromResult((Result<Domain.Card.CompletionClaim>)new SerializationRefused());
       this.SeenAttempt = attemptId;
       Domain.Card.CardCharge? c = this.HasCharge
         ? new Domain.Card.CardCharge
@@ -535,6 +540,32 @@ public class BookingServicePrioritizeTests
 
     st.Calls.Should().BeEmpty();
     wallet.BookEndCalls.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task A_wallet_completion_that_hits_a_40001_is_retried_on_a_fresh_snapshot()
+  {
+    var b = BookingWith(BookStatus.Buying);
+    var (service, _, wallet, _) = Make(b);
+    wallet.RefuseBookEnd = 2;
+
+    var r = await service.Complete(b.Principal.Id, "BN", "TN", new MemoryStream());
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    wallet.BookEndCalls.Should().Be(3, "two refusals, then the fresh snapshot completes it");
+  }
+
+  [Fact]
+  public async Task A_card_completion_that_hits_a_40001_is_never_rerun_because_a_revert_may_have_won_the_authorisation()
+  {
+    var b = AsCard(BookingWith(BookStatus.Buying));
+    var st = new FakeSettlement { RefuseBegin = 1 };
+    var (service, _, _, _) = Make(b, settlement: st);
+
+    var r = await service.Complete(b.Principal.Id, "BN", "TN", new MemoryStream());
+
+    r.IsFailure().Should().BeTrue();
+    st.Calls.Should().Equal("begin");
   }
 
   public static TheoryData<string, BookStatus> Exits =>
@@ -1708,6 +1739,9 @@ public class BookingServicePrioritizeTests
     public int CollectCalls { get; private set; }
     public int DepositCalls { get; private set; }
     public int BookEndCalls { get; private set; }
+
+    // a database that refuses the wallet write (40001) this many times
+    public int RefuseBookEnd;
     public decimal? LastCollectAmount { get; private set; }
     public decimal? LastDepositAmount { get; private set; }
     public decimal? LastBookEndRevert { get; private set; }
@@ -1747,6 +1781,8 @@ public class BookingServicePrioritizeTests
     {
       BookEndCalls++;
       LastBookEndRevert = revert;
+      if (this.RefuseBookEnd-- > 0)
+        return Task.FromResult((Result<WalletPrincipal?>)new SerializationRefused());
       return Task.FromResult((Result<WalletPrincipal?>)Wallet(id));
     }
 

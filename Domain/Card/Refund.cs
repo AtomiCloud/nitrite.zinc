@@ -230,7 +230,7 @@ public class CardRefundService(
           await this.Unclear(refund);
           break;
         case RefundKind.Created:
-          await this.Moved(await refunds.Apply(refund.Id, refund.Generation, o.Status, o.RefundId, o.Arn, null));
+          await this.Moved(await this.ApplyChecked(refund, o.Status, o.RefundId, o.Arn));
           break;
         case RefundKind.Refused when o.RefundId != null && !IsOurs(refund, o):
           logger.LogError("Refund {RefundId}: the gateway answered with a refund that is not ours; treated as unclear", refund.Id);
@@ -281,6 +281,13 @@ public class CardRefundService(
     var remaining = refund.Amount - external;
     if (remaining <= 0)
     {
+      // a provider refund that is still pending can fail later: never decide "already refunded" on it
+      if (listed.Any(x => !x.Failed && !x.Final))
+      {
+        logger.LogWarning("Refund {RefundId}: waiting for the provider's pending refund of this payment to finish before settling", refund.Id);
+        await refunds.Backoff(refund.Id, refund.Generation);
+        return null;
+      }
       logger.LogWarning("Refund {RefundId} (booking {BookingId}) is already refunded at the provider: nothing is created", refund.Id, refund.BookingId);
       await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Settled, null, null, "settled_externally");
       return null;
@@ -313,6 +320,32 @@ public class CardRefundService(
       return now;
     await this.Unclear(refund);
     return null;
+  }
+
+  // Settled is only recorded when the payment is NOT underpaid. A refund whose amount was cut because the provider had
+  // already refunded part of it (RequestedAmount) is verified first: while one of those provider refunds is still pending
+  // it stays Accepted (polled), and once everything is final a shortfall ends it as Failed 'underpaid' (alert + admin
+  // worklist) instead of Settled.
+  private async Task<Result<CardRefund?>> ApplyChecked(CardRefund r, CardRefundStatus to, string? gatewayRefundId, string? arn)
+  {
+    if (to == CardRefundStatus.Settled && r.RequestedAmount != null && r.IntentId != null)
+    {
+      var listed = await gateway.RefundsOf(r.IntentId);
+      if (listed == null)
+        to = CardRefundStatus.Accepted; // cannot verify now: stay open, polled again
+      else
+      {
+        var others = listed.Where(x => !x.Failed && x.Id != gatewayRefundId && x.Id != r.AirwallexRefundId && x.RequestId != r.RequestId).ToList();
+        if (others.Any(x => !x.Final))
+          to = CardRefundStatus.Accepted; // a pending provider refund we counted may still fail
+        else if (others.Sum(x => x.Amount) + r.RequestedAmount.Value < r.Amount)
+        {
+          logger.LogError("ALERT refund {RefundId} (booking {BookingId}) is underpaid: the provider's other refund failed after the amount was cut; needs an admin", r.Id, r.BookingId);
+          return await refunds.Apply(r.Id, r.Generation, CardRefundStatus.Failed, gatewayRefundId, arn, "underpaid");
+        }
+      }
+    }
+    return await refunds.Apply(r.Id, r.Generation, to, gatewayRefundId, arn, null);
   }
 
   private async Task Unclear(CardRefund refund)
@@ -392,7 +425,9 @@ public class CardRefundService(
     }
     var to = seen.Kind == RefundKind.Refused ? CardRefundStatus.Failed : seen.Status;
     // the generation is the one read BEFORE the (slow) gateway lookup: if an admin reopened meanwhile, this is stale
-    var moved = await refunds.Apply(id, ours.Generation, to, gatewayRefundId, seen.Arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
+    var moved = to == CardRefundStatus.Failed
+      ? await refunds.Apply(id, ours.Generation, to, gatewayRefundId, seen.Arn, "gateway_failed")
+      : await this.ApplyChecked(ours, to, gatewayRefundId, seen.Arn);
     if (moved.IsFailure())
       return RefundEventResult.Retry;
     if (to == CardRefundStatus.Failed && moved.SuccessOrDefault() != null)
@@ -432,7 +467,7 @@ public class CardRefundService(
         if (seen.Kind == RefundKind.Unknown || seen.RefundId != r.AirwallexRefundId || !IsOurs(r, seen))
           await refunds.Backoff(r.Id, r.Generation);
         else if (seen.Kind == RefundKind.Created)
-          await this.Moved(await refunds.Apply(r.Id, r.Generation, seen.Status, seen.RefundId, seen.Arn, null));
+          await this.Moved(await this.ApplyChecked(r, seen.Status, seen.RefundId, seen.Arn));
         else
           await refunds.Apply(r.Id, r.Generation, CardRefundStatus.Failed, seen.RefundId, null, seen.Reason);
       }
@@ -497,7 +532,7 @@ public class CardRefundService(
     try
     {
       var card = (await cards.GetById(refund.SavedCardId)).SuccessOrDefault();
-      var r = await mail.NotifyCardTerminated(new CardRefundNotice { Booking = booking, Card = card, Amount = refund.Amount });
+      var r = await mail.NotifyCardTerminated(new CardRefundNotice { Booking = booking, Card = card, Amount = refund.SendAmount });
       if (r.IsFailure())
         logger.LogError("Failed to notify booking terminated (card) ({Type})", r.FailureOrDefault()?.GetType().Name);
     }
