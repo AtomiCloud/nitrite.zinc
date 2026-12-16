@@ -74,18 +74,18 @@ public class PaymentFeatureFlagTests
 
   // ---- defaults ----
 
-  // Existing environments must keep working when this code ships: legacy wallet
-  // paths ON and the (not yet built) card flow OFF unless configured.
+  // SnatcherSeal is card-only: every wallet path is OFF unless an environment turns it on
+  // explicitly, and the card flow stays off until configured.
   [Fact]
-  public void Defaults_keep_legacy_wallet_paths_on_and_card_off()
+  public void Defaults_are_wallet_off_and_card_off()
   {
     var o = new PaymentOption();
     o.Card.Enabled.Should().BeFalse();
     o.Card.AuthTimeoutSeconds.Should().Be(10);
     o.Card.ReactivationsPerCard.Should().Be(1);
-    o.Wallet.TopUpEnabled.Should().BeTrue();
-    o.Wallet.WithdrawalEnabled.Should().BeTrue();
-    o.Wallet.PurchaseEnabled.Should().BeTrue();
+    o.Wallet.TopUpEnabled.Should().BeFalse();
+    o.Wallet.WithdrawalEnabled.Should().BeFalse();
+    o.Wallet.PurchaseEnabled.Should().BeFalse();
   }
 
   private static PaymentOption FromYaml(params string[] files)
@@ -100,15 +100,45 @@ public class PaymentFeatureFlagTests
   }
 
   [Fact]
-  public void Settings_yaml_ships_legacy_on_card_off()
+  public void Settings_yaml_ships_wallet_off_card_off()
   {
     var o = FromYaml("settings.yaml");
     o.Card.Enabled.Should().BeFalse();
     o.Card.AuthTimeoutSeconds.Should().Be(10);
     o.Card.ReactivationsPerCard.Should().Be(1);
-    o.Wallet.TopUpEnabled.Should().BeTrue();
-    o.Wallet.WithdrawalEnabled.Should().BeTrue();
-    o.Wallet.PurchaseEnabled.Should().BeTrue();
+    o.Wallet.TopUpEnabled.Should().BeFalse();
+    o.Wallet.WithdrawalEnabled.Should().BeFalse();
+    o.Wallet.PurchaseEnabled.Should().BeFalse();
+  }
+
+  // every landscape layered over the base keeps the wallet off (none may switch it back on)
+  [Theory]
+  [InlineData("lapras")]
+  [InlineData("pichu")]
+  [InlineData("pikachu")]
+  [InlineData("raichu")]
+  [InlineData("tauros")]
+  [InlineData("local")]
+  public void Every_landscape_keeps_the_wallet_off(string landscape)
+  {
+    var o = FromYaml("settings.yaml", $"settings.{landscape}.yaml");
+    o.Wallet.TopUpEnabled.Should().BeFalse();
+    o.Wallet.WithdrawalEnabled.Should().BeFalse();
+    o.Wallet.PurchaseEnabled.Should().BeFalse();
+  }
+
+  // the chart copies must carry the same defaults (drift would ship the old wallet-on settings)
+  [Theory]
+  [InlineData("api_chart")]
+  [InlineData("migration_chart")]
+  public void Chart_settings_copies_carry_the_wallet_off_defaults(string chart)
+  {
+    var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "infra", chart, "app", "settings.yaml");
+    var o = new ConfigurationBuilder().AddYamlFile(path, optional: false).Build()
+      .GetSection(PaymentOption.Key).Get<PaymentOption>()!;
+    o.Wallet.TopUpEnabled.Should().BeFalse();
+    o.Wallet.WithdrawalEnabled.Should().BeFalse();
+    o.Wallet.PurchaseEnabled.Should().BeFalse();
   }
 
   [Fact]
@@ -229,7 +259,7 @@ public class PaymentFeatureFlagTests
       .ToRes()
       .Should()
       .Be(new PaymentFeaturesRes(false, true, false, true));
-    new PaymentOption().ToRes().Should().Be(new PaymentFeaturesRes(false, true, true, true));
+    new PaymentOption().ToRes().Should().Be(new PaymentFeaturesRes(false, false, false, false));
   }
 
   [Fact]
