@@ -990,11 +990,17 @@ public class CardCaptureEndToEndTests
     // Act
     var stale = await w.Svc.ManualIntervention(id, a, true, BookStatus.Pending);
     var statusAfterStale = await BookingStatus(w, id);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Cancelled, id);
+    w.Db.ChangeTracker.Clear();
+    var ended = await w.Svc.ManualIntervention(id, a, true, BookStatus.Buying);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Buying, id);
+    w.Db.ChangeTracker.Clear();
     var ok = await w.Svc.ManualIntervention(id, a, true, BookStatus.Buying);
 
     // Assert
     stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_status");
     statusAfterStale.Should().Be((byte)BookStatus.Buying, "nothing moved");
+    ended.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_status", "a booking that already ended is a 409 too, not a 400");
     ok.IsSuccess().Should().BeTrue();
     (await BookingStatus(w, id)).Should().Be((byte)BookStatus.RequireManualIntervention);
   }

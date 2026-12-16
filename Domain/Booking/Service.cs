@@ -499,6 +499,9 @@ public class BookingService(
             b =>
             {
               var status = b.Principal.Status.Status;
+              // decided for another status: always the 409 (even when the booking has since reached an end state)
+              if (expectedStatus != null && status != expectedStatus)
+                return Task.FromResult((Result<int>)StaleStatus());
               if (
                 status
                 is not (
@@ -1442,12 +1445,15 @@ public class BookingService(
     var status = now.SuccessOrDefault()?.Principal.Status.Status;
     if (status == expected)
       return 0;
-    return new Domain.Card.CardOperationException(
+    return StaleStatus();
+  }
+
+  private static Domain.Card.CardOperationException StaleStatus() =>
+    new(
       Domain.Card.CardFailureKind.Conflict,
       Domain.Card.CardCodes.StaleStatus,
       "The booking is no longer in the status this transition was decided for"
     );
-  }
 
   public async Task<Result<BookingPrincipal?>> MachineGet(Guid id)
   {
