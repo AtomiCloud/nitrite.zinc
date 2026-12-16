@@ -1,3 +1,63 @@
+## [1.76.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.75.2...v1.76.0) (2026-12-16)
+
+
+### 📜 Documentation 📜
+
+* contributor MDX docs, Logto as auth feature, domain vocabulary, commit conventions ([43c2579](https://github.com/AtomiCloud/nitrite.zinc/commit/43c25799c2d21cb914ba4c14544b9ed07f948cb4))
+* module subtrees for booking, payment, schedule, withdrawal (ZINC-22) ([0357de3](https://github.com/AtomiCloud/nitrite.zinc/commit/0357de3e14ee081a3c8f6df35ad596eaca93617b))
+* tidy CLAUDE.md contributor docs section ([e5792fe](https://github.com/AtomiCloud/nitrite.zinc/commit/e5792fe39e7eba062e4cb9175dc404b642c20574))
+
+
+### ✨ Features ✨
+
+* **cards:** card bookings (CARD-V1 WP5) - guarded authorise-and-buy, charge reconciler, wipe-safe deletion jobs, privacy hardening ([c1cef17](https://github.com/AtomiCloud/nitrite.zinc/commit/c1cef17db48cec68debe3a9fcd3def33301698d0))
+* **cards:** card on file (CARD-V1 WP4) - customers, saved cards, setup/complete/remove/reactivate, signed email token, wipe-safe consent revocation ([d5773bf](https://github.com/AtomiCloud/nitrite.zinc/commit/d5773bfbc55b9471b68c28f43467ead797b59e72))
+* deploy readiness (BlockStorage AWS chain, settings drift check, Encryption:Secret) ([b18daa4](https://github.com/AtomiCloud/nitrite.zinc/commit/b18daa45e79af7d37b90626c300345b63723e6dc))
+* **payments:** fake Airwallex server + card client calls (CARD-V1 WP2) ([93d91bd](https://github.com/AtomiCloud/nitrite.zinc/commit/93d91bded8bee218f84efb4f212d68e4e434c35f))
+* **brand:** rebrand BunnyBooker -> SnatcherSeal, single configurable Brand settings block ([d9f8071](https://github.com/AtomiCloud/nitrite.zinc/commit/d9f807141f9af223240a34ac6454674125d14bf7))
+* **auth:** replace Descope with self-hosted Logto ([e8d2396](https://github.com/AtomiCloud/nitrite.zinc/commit/e8d2396c74229cf08de381996a1100e02a3c77a0))
+* **payments:** wallet/card feature flags + GET Payment/features (CARD-V1 WP3) ([156472c](https://github.com/AtomiCloud/nitrite.zinc/commit/156472cbd33e22a9e3ca39b1e6532363b0a5b389))
+
+
+### 🐛 Bug Fixes 🐛
+
+* **cards:** a disabled verdict for an already-declined card persists with reason consent_disabled ([aa54fda](https://github.com/AtomiCloud/nitrite.zinc/commit/aa54fda61f63b48e0c5a16a2723bcd31fcec9b24))
+* **cards:** all consent decisions under the user lock; append-only consent ledger; sticky disabled verdict, disabled card becomes Invalid; legacy Activate/Fail removed ([6b036e6](https://github.com/AtomiCloud/nitrite.zinc/commit/6b036e655d7132138b9f0e434978a2d0b9d53c68))
+* chart appSettings overrides win for every type (false/0/empty) ([#23](https://github.com/AtomiCloud/nitrite.zinc/issues/23)) ([c157ca2](https://github.com/AtomiCloud/nitrite.zinc/commit/c157ca22c74d4d68379d9bc41bb902700a0375bd))
+* **payments:** harden Airwallex webhook router (CARD-V1 WP1) ([5c0b2b7](https://github.com/AtomiCloud/nitrite.zinc/commit/5c0b2b70f631ef0c50ef837205ae503cf4e2ef40))
+* **payments:** legacy-on/card-off defaults, gate paid priority boost, WebhookKey MinLength(16) ([a1d9a9d](https://github.com/AtomiCloud/nitrite.zinc/commit/a1d9a9d2e0cfad6ee6c983a359b2a3adcc4f64ef))
+* **dev:** make Logto startup and teardown portable ([b4b7fbf](https://github.com/AtomiCloud/nitrite.zinc/commit/b4b7fbf94632eee4f82e8657f1fd329a30931cf5))
+* **cards:** MarkInvalid joins the caller's transaction scope when there is one ([165bced](https://github.com/AtomiCloud/nitrite.zinc/commit/165bced94588737b31f46ac2c11c4deeaf136303))
+* **infra:** migration job honours the shutdown contract (ZINC-N01) ([9f1e19b](https://github.com/AtomiCloud/nitrite.zinc/commit/9f1e19b9fe90c07229f48919af7be3c1b5da3fab))
+* migration Job readiness + SIGTERM fixture (ZINC-N01), booking instants as DateTimeOffset (ZINC-18) ([d66fc10](https://github.com/AtomiCloud/nitrite.zinc/commit/d66fc10caadd7903dc9e8936e872674597765a94))
+* **payments:** never echo the expected webhook signature ([76d0a5d](https://github.com/AtomiCloud/nitrite.zinc/commit/76d0a5dc7b0292f3418ca452d6ed669e4ca9b8ed))
+* **infra:** preStop, termination grace, durian.cloud pod labels, OTEL downward API, cluster zone ([2083073](https://github.com/AtomiCloud/nitrite.zinc/commit/20830734cd0c6d851ab5981931329d4c66124d9a))
+* **payments:** reconcile duplicate/invalid-status, deadline-bound auth, in-flight idempotency, both decline contracts ([ee7a422](https://github.com/AtomiCloud/nitrite.zinc/commit/ee7a4227ec7abd47b8d88011bdcfe20909ab71f3))
+* **di:** register extracted domain behaviours ([5eb58f3](https://github.com/AtomiCloud/nitrite.zinc/commit/5eb58f38041a2e4162015e28bb653126a4f4688d))
+* **cards:** replaced and refused ticket PDFs are queued durably; erased accounts leave the ticket repair worklist ([0e014ee](https://github.com/AtomiCloud/nitrite.zinc/commit/0e014ee81641eb817ed88fe380495bec9e42bf6b))
+* round-2 audit core (ZINC-03/04/06/11, N02, N03) ([e6a52ef](https://github.com/AtomiCloud/nitrite.zinc/commit/e6a52ef31e722bbf2829307a13fec7987ed66407))
+* round-3 audit core (ZINC-03/04/11, N02, N03, R3-01) ([1fedc0c](https://github.com/AtomiCloud/nitrite.zinc/commit/1fedc0c192ce40b192e00820e4a776a56fe9a55f))
+* round-4 audit (ZINC-03/04/11, N02, N03, R4-01) ([1959afb](https://github.com/AtomiCloud/nitrite.zinc/commit/1959afbfee82164572dea8487224fb00fc24cf6c))
+* round-5 audit (ZINC-03/04/11, N02, R5-01) + machine refund/worklist routes ([bf5ec37](https://github.com/AtomiCloud/nitrite.zinc/commit/bf5ec37e64060bb8a542ee5e43a1725c62aa05ba))
+* round-6 audit (ZINC-04/11, R5-01, R6-01) ([621b4cb](https://github.com/AtomiCloud/nitrite.zinc/commit/621b4cb4831bfa02ff4775cf6d155858ff19d8e9))
+* round-7 audit (ZINC-04/11, R7-01, R7-02) ([e9d346c](https://github.com/AtomiCloud/nitrite.zinc/commit/e9d346c2fb80b86f49318c10c0c4841ea1123e4a))
+* round-8 audit (ZINC-11, R8-01..04) ([6c43d2e](https://github.com/AtomiCloud/nitrite.zinc/commit/6c43d2e7ca95552c5e85803b246220ec85534bbc))
+* round-9 audit (R8-03, R8-04, R9-02 ticket deletion, R9-05) ([a0788cb](https://github.com/AtomiCloud/nitrite.zinc/commit/a0788cb8d376b7d976f8d04b94cffaf188e77ee3))
+* **domain:** rules-audit domain fixes (ZINC-16/18/19/20/21) ([891ea8f](https://github.com/AtomiCloud/nitrite.zinc/commit/891ea8ffa131e6266e560e64fb4e830c165d1865))
+* **domain:** rules-audit round 2 domain fixes (ZINC-16/18/20) ([33bf996](https://github.com/AtomiCloud/nitrite.zinc/commit/33bf9969435427c0a268efa9d23f23e69e54bc8b))
+* rules-audit safety fences, SIGTERM drain, error portal origin, telemetry identity, per-tier reports (ZINC-03/04/06/07/10/15) ([710943a](https://github.com/AtomiCloud/nitrite.zinc/commit/710943ac3654340bfcc5fbd15b78a7bb215c7c52))
+* **cards:** ticket deletion drain decisions are single statements guarded by the job generation; reopen bumps it ([848a533](https://github.com/AtomiCloud/nitrite.zinc/commit/848a5337cd78f61c37fe15a2a3339293c9f2f6b7))
+* **cards:** ticket deletion job upsert is one atomic INSERT .. ON CONFLICT statement ([de50506](https://github.com/AtomiCloud/nitrite.zinc/commit/de505067e44f12da0a8192262a8422afe3864dea))
+* **cards:** ticket deletion jobs are keyed per object; replacement and wipe reopen them; a used candidate's row is dropped ([e31dad0](https://github.com/AtomiCloud/nitrite.zinc/commit/e31dad0815b4ba6b619870c4df95a5cda360d996))
+* **cards:** ticket references are written under the user lock and refused for wiped users; refused PDFs are dropped ([bf4eaa9](https://github.com/AtomiCloud/nitrite.zinc/commit/bf4eaa9a7a60fc9af7e4b708af60dacba862489f))
+* **payments:** verify webhook HMAC on raw bytes, ack with 200, idempotent deposit replay ([328878d](https://github.com/AtomiCloud/nitrite.zinc/commit/328878d793cefd351a02093dd0c1e096d20f9231))
+
+
+### 🧪 Tests 🧪
+
+* deterministic accelerator stop/overlap tests (fixes flaky main CI) ([#24](https://github.com/AtomiCloud/nitrite.zinc/issues/24)) ([81030bd](https://github.com/AtomiCloud/nitrite.zinc/commit/81030bd8fd650a155176437cd6ce982a948d62e3))
+* **payments:** pass auth helper to PaymentController after rebase on flags ([444abea](https://github.com/AtomiCloud/nitrite.zinc/commit/444abea09ccaf1c5f30f243696546fb449391b2c))
+
 ## [1.75.2](https://github.com/AtomiCloud/nitroso.zinc/compare/v1.75.1...v1.75.2) (2026-12-13)
 
 
