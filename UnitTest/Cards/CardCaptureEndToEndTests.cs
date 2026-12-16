@@ -1516,6 +1516,26 @@ public class CardCaptureEndToEndTests
   }
 
   [Fact]
+  public async Task Reopening_a_refund_parked_as_entitlement_changed_clears_the_fixed_amount_and_keeps_the_key()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+    (await repo.SetSendAmount(r.Id, 0, 13m)).SuccessOrDefault().Should().BeTrue();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Failed, null, null, "entitlement_changed")).SuccessOrDefault().Should().NotBeNull();
+
+    (await repo.Reopen(r.Id, 0, newRequestId: false)).SuccessOrDefault().Should().BeTrue();
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.RequestedAmount.Should().BeNull("the next pass recomputes it");
+    row.Generation.Should().Be(0, "nothing was ever created under this request id");
+    row.Status.Should().Be((byte)CardRefundStatus.Requested);
+  }
+
+  [Fact]
   public async Task Every_write_of_a_refund_is_bound_to_the_request_id_generation_it_read()
   {
     if (Off)
@@ -1568,12 +1588,18 @@ public class CardCaptureEndToEndTests
     (await outbox.ListDue(later, 500)).SuccessOrDefault()!.Should().NotContain(id, "confirmed by tin: finished");
   }
 
-  private static async Task DashboardRefund(string intentId, decimal amount)
+  private static async Task DashboardRefund(string intentId, decimal amount, bool settled = false)
   {
     var client = new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance);
     // a refund made by hand on the provider's dashboard: another request id, never in our table
     var made = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "dashboard_" + Guid.NewGuid().ToString("N"), PaymentIntentId = intentId, Amount = amount, Reason = "by hand" });
     made.IsSuccess().Should().BeTrue();
+    if (settled)
+    {
+      // the provider finishes it (the fake advances its stored refund, then posts its own webhook)
+      using var http = new HttpClient();
+      await http.PostAsJsonAsync(Fake + "/_fake/webhook", new { name = "refund.settled", objectId = made.SuccessOrDefault()!.Id });
+    }
   }
 
   [Fact]
@@ -1603,7 +1629,7 @@ public class CardCaptureEndToEndTests
     var w = await NewWorld("4242");
     var svc = Refunds(w);
     var (id, r) = await Requested(w, svc);
-    await DashboardRefund(r.IntentId!, 18m);
+    await DashboardRefund(r.IntentId!, 18m, settled: true);
 
     await svc.Send(r);
 

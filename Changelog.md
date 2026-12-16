@@ -1,3 +1,10 @@
+## [1.79.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.78.0...v1.79.0) (2026-12-16)
+
+
+### ✨ Features ✨
+
+* **card:** refund to the card after KTMB confirms a cancel (WP7) ([#26](https://github.com/AtomiCloud/nitrite.zinc/issues/26)) ([c96cc5c](https://github.com/AtomiCloud/nitrite.zinc/commit/c96cc5ca9684a765e4e41e9b78b9e2874d25f8dd))
+
 ## [1.78.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.77.0...v1.78.0) (2026-12-16)
 
 
