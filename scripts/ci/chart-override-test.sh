@@ -38,7 +38,7 @@ appSettings:
   Nested:
     Flip: false
 YAML
-  (cd "$tmp/$chart" && helm dependency build >/dev/null 2>&1 || true)
+  if ! (cd "$tmp/$chart" && helm dependency build >/dev/null 2>&1); then echo "ℹ️ helm dependency build skipped for $chart"; fi
   out="$(helm template t "$tmp/$chart" -f "$tmp/$chart.values.yaml" --set serviceTree.landscape=lapras)"
   for f in settings.yaml settings.lapras.yaml; do
     doc="$(yq "select(.kind == \"ConfigMap\" and (.metadata.name | test(\"config\"))) | .data[\"$f\"]" <<<"$out")"
