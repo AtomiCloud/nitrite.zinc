@@ -1304,13 +1304,14 @@ public class CardCaptureEndToEndTests
     var svc = Refunds(w);
     var (id, r) = await Requested(w, svc);
     var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
-    (await repo.Apply(r.Id, CardRefundStatus.Accepted, "rf_first", null, null)).SuccessOrDefault().Should().NotBeNull();
+    var mine = "rf_" + Guid.NewGuid().ToString("N");
+    (await repo.Apply(r.Id, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
 
-    var other = await repo.Apply(r.Id, CardRefundStatus.Settled, "rf_other", "ARN-X", null);
+    var other = await repo.Apply(r.Id, CardRefundStatus.Settled, "rf_" + Guid.NewGuid().ToString("N"), "ARN-X", null);
 
     other.SuccessOrDefault().Should().BeNull("another refund's id is not merged into this row");
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
-    row.AirwallexRefundId.Should().Be("rf_first");
+    row.AirwallexRefundId.Should().Be(mine);
     row.Status.Should().Be((byte)CardRefundStatus.Accepted);
   }
 

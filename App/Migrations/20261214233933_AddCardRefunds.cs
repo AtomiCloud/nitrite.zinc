@@ -67,7 +67,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_CardRefunds_Status_UpdatedAt",
                 table: "CardRefunds",
-                columns: new[] { "Status", "UpdatedAt" });
+                columns: ["Status", "UpdatedAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_CardRefunds_UserId",

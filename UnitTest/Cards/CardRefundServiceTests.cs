@@ -343,7 +343,7 @@ public class CardRefundServiceTests
   public async Task The_worker_asks_the_gateway_about_a_refund_it_already_has()
   {
     var h = new Harness();
-    var r = await h.Requested();
+    await h.Requested();
     h.Repo.Rows[0] = h.Repo.Rows[0] with { AirwallexRefundId = "rf_1" };
     h.Gw.Known = h.Repo.Rows[0];
 
