@@ -6,6 +6,7 @@ using Domain.Booking;
 using Domain.Card;
 using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -126,6 +127,14 @@ public sealed class FakeRefundRepo : ICardRefundRepository
     return Task.FromResult(l.ToResult());
   }
 
+  public readonly Dictionary<Guid, int> Deferred = [];
+
+  public Task<Result<bool>> Defer(Guid id, int generation)
+  {
+    this.Deferred[id] = this.Deferred.GetValueOrDefault(id) + 1;
+    return Task.FromResult(true.ToResult());
+  }
+
   public Task<Result<int>> Backoff(Guid id, int generation)
   {
     var n = this.Backoffs.GetValueOrDefault(id) + 1;
@@ -138,11 +147,27 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
 public class CardRefundServiceTests
 {
+  public sealed class ListLogger : ILogger<CardRefundService>
+  {
+    public readonly List<string> Errors = [];
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+      if (logLevel >= LogLevel.Error)
+        this.Errors.Add(formatter(state, exception));
+    }
+  }
+
   private sealed class Harness
   {
     public readonly FakeRefundRepo Repo = new();
     public readonly FakePayGateway Gw = new();
     public readonly FakeNotifications Mail = new();
+    public readonly ListLogger Logs = new();
     public readonly CardRefundService Svc;
     public readonly Guid BookingId = Guid.NewGuid();
 
@@ -155,7 +180,7 @@ public class CardRefundServiceTests
         new FakeCardRepo(TimeProvider.System),
         Bookings(),
         this.Mail,
-        NullLogger<CardRefundService>.Instance
+        this.Logs
       );
     }
 
@@ -654,7 +679,7 @@ public class CardRefundServiceTests
 
   // ---- round 3: a refund the provider already holds (a dashboard refund) is subtracted before ANY create ----
 
-  private static ProviderRefund Dashboard(decimal amount, string id = "rf_dash") => new(id, "dashboard-" + id, amount, "SGD", false);
+  private static ProviderRefund Dashboard(decimal amount, string id = "rf_dash") => new(id, "dashboard-" + id, amount, "SGD", false, true);
 
   [Fact]
   public async Task A_dashboard_refund_that_already_covers_the_entitlement_is_never_paid_again()
@@ -677,7 +702,7 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     var r = await h.Requested(18m);
-    h.Gw.Listed = [Dashboard(5m), new ProviderRefund("rf_failed", "x", 9m, "SGD", true)];
+    h.Gw.Listed = [Dashboard(5m), new ProviderRefund("rf_failed", "x", 9m, "SGD", true, true)];
 
     await h.Svc.Send(r);
 
@@ -728,7 +753,7 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     var r = await h.Requested(10m);
-    h.Gw.Listed = [new ProviderRefund("rf_x", "dash", 5m, "", false)];
+    h.Gw.Listed = [new ProviderRefund("rf_x", "dash", 5m, "", false, true)];
 
     await h.Svc.Send(r);
 
@@ -751,7 +776,8 @@ public class CardRefundServiceTests
 
     h.Gw.Refunds.Should().BeEmpty();
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested, "never Settled on a refund that can still fail");
-    h.Repo.Backoffs.Should().ContainKey(r.Id);
+    h.Repo.Deferred.Should().ContainKey(r.Id);
+    h.Repo.Backoffs.Should().NotContainKey(r.Id, "waiting on somebody else is not an attempt");
 
     // it finishes: now it is final and the entitlement is settled externally
     h.Gw.Listed = [Dashboard(10m)];
@@ -817,6 +843,97 @@ public class CardRefundServiceTests
   }
 
   [Fact]
+  public async Task A_counted_provider_refund_that_failed_before_our_create_parks_the_refund_instead_of_sending_the_smaller_amount()
+  {
+    var h = new Harness();
+    _ = await h.Requested(10m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { RequestedAmount = 7m }; // fixed when a dashboard 3 was pending
+    h.Gw.Listed = [new ProviderRefund("rf_dash", "d", 3m, "SGD", true, true)]; // it failed: 10 is owed again
+
+    await h.Svc.Send(h.Repo.Rows[0]);
+
+    h.Gw.Refunds.Should().BeEmpty("sending 7 would leave the customer 3 short");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    h.Repo.Rows.Single().FailureReason.Should().Be("entitlement_changed");
+  }
+
+  [Fact]
+  public async Task An_underpaid_refund_is_retried_by_an_admin_for_the_shortfall_under_a_fresh_key()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = [Pending(5m)];
+    await h.Svc.Send(r);
+    var row = h.Repo.Rows.Single(); // sent 13, Accepted
+    h.Gw.Listed = [new ProviderRefund("rf_pending", "d", 5m, "SGD", true, true), new ProviderRefund("rf_ours", row.RequestId, 13m, "SGD", false, true)];
+    h.Repo.Backoffs.Clear();
+    await h.Svc.RetryOpen(DateTime.UtcNow.AddDays(2));
+    h.Repo.Rows.Single().FailureReason.Should().Be("underpaid");
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.IsSuccess().Should().BeTrue(outcome.FailureOrDefault()?.ToString());
+    h.Repo.LastReopenNewKey.Should().BeTrue();
+    h.Repo.Rows.Single().Generation.Should().Be(1);
+    h.Repo.Rows.Single().RequestedAmount.Should().Be(5m, "only the shortfall: the 13 that was paid is on the payment");
+    h.Gw.Refunds.Should().Equal(row.RequestId, row.RequestId + "_1");
+  }
+
+  [Fact]
+  public async Task An_underpaid_refund_whose_shortfall_was_paid_by_hand_settles_on_admin_retry_without_a_create()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Failed, FailureReason = "underpaid", AirwallexRefundId = "rf_ours", RequestedAmount = 13m };
+    h.Gw.Listed = [new ProviderRefund("rf_ours", r.RequestId, 13m, "SGD", false, true), Dashboard(5m)];
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.SuccessOrDefault().Should().Be(CardRefundStatus.Settled);
+    h.Gw.Refunds.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task After_a_reopen_the_adopt_never_sends_the_full_amount_under_a_key_the_gateway_holds_for_less()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m); // RequestedAmount was cleared by the reopen
+    h.Gw.Listed = [new ProviderRefund("rf_held", r.RequestId, 13m, "SGD", false, true)]; // another worker's create took effect at 13
+
+    await h.Svc.Send(r);
+
+    h.Repo.Rows.Single().RequestedAmount.Should().Be(13m, "the key's amount is the gateway's");
+    h.Gw.Refunds.Should().ContainSingle();
+    h.Gw.Known!.SendAmount.Should().Be(13m);
+  }
+
+  [Fact]
+  public async Task A_refund_stuck_behind_a_non_final_provider_refund_for_days_raises_an_alert()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { CreatedAt = DateTime.UtcNow.AddDays(-10) };
+    h.Gw.Listed = [Pending(10m)];
+
+    await h.Svc.Send(h.Repo.Rows[0]);
+
+    h.Logs.Errors.Should().Contain(e => e.StartsWith("ALERT refund"));
+  }
+
+  [Fact]
+  public async Task A_fresh_wait_behind_a_provider_refund_raises_no_alert()
+  {
+    var h = new Harness();
+    _ = await h.Requested(10m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { CreatedAt = DateTime.UtcNow };
+    h.Gw.Listed = [Pending(10m)];
+
+    await h.Svc.Send(h.Repo.Rows[0]);
+
+    h.Logs.Errors.Should().BeEmpty();
+  }
+
+  [Fact]
   public async Task The_termination_email_states_the_amount_that_will_actually_be_sent()
   {
     var h = new Harness();
@@ -862,7 +979,7 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     var r = await h.Requested(18m);
-    h.Gw.Listed = [new ProviderRefund("rf_ours", r.RequestId, 18m, "SGD", false)];
+    h.Gw.Listed = [new ProviderRefund("rf_ours", r.RequestId, 18m, "SGD", false, true)];
 
     await h.Svc.Send(r);
 

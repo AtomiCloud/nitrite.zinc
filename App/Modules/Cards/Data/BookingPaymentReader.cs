@@ -33,11 +33,11 @@ public class BookingPaymentReader(MainDbContext db, ILogger<BookingPaymentReader
       var refunds = (
         await db.CardRefunds.AsNoTracking()
           .Where(r => ids.Contains(r.BookingId))
-          .Select(r => new { r.BookingId, r.UserId, r.Status, r.Amount, r.RequestedAmount })
+          .Select(r => new { r.BookingId, r.UserId, r.Status, r.Amount, r.RequestedAmount, r.FailureReason })
           .ToListAsync()
       )
         .Where(r => owners[r.BookingId] == r.UserId)
-        .ToDictionary(r => r.BookingId, r => new BookingRefundView((CardRefundStatus)r.Status, r.RequestedAmount ?? r.Amount));
+        .ToDictionary(r => r.BookingId, r => new BookingRefundView((CardRefundStatus)r.Status, r.RequestedAmount ?? r.Amount, r.FailureReason));
       var result = rows
         .Where(r => owners[r.Charge.BookingId] == r.Charge.UserId)
         .GroupBy(r => r.Charge.BookingId)
