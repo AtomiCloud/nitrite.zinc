@@ -328,6 +328,24 @@ public class CardRefundRepository(
     }
   }
 
+  public async Task<Result<bool>> Defer(Guid id, int generation)
+  {
+    try
+    {
+      var now = this.Now;
+      // a fixed pause, no attempt counted
+      var n = await db
+        .CardRefunds.Where(x => x.Id == id && x.Generation == generation && (x.Status == Requested || x.Status == Accepted))
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.NextAttemptAt, now.AddMinutes(30)).SetProperty(x => x.UpdatedAt, now));
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to defer refund {RefundId}", id);
+      return e;
+    }
+  }
+
   public async Task<Result<int>> Backoff(Guid id, int generation)
   {
     try

@@ -594,7 +594,7 @@ public class BookingSubmitPostgresTests
     {
       using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
       await using var d = NewDb();
-      return await Legacy(d, events, cap: 1).Service.Prioritize(first, mine.BookingIds[0]);
+      return await Legacy(d, events, cap: 1).Service.Prioritize(first, mine.BookingIds[0], expectedPriorityFee: "2");
     });
     await Task.Delay(300);
     prioritize.IsCompleted.Should().BeFalse("the prioritize waits for the slot lock like the submit does");
@@ -619,7 +619,7 @@ public class BookingSubmitPostgresTests
     var events = new Events();
     var booking = (await Submit(Service(db, events, cap: 1), user, new BookingSubmitRequest([Line(date, "AAA123")], "10"))).Get();
 
-    var result = await Legacy(db, events, cap: 1).Service.Prioritize(user, booking.BookingIds[0]);
+    var result = await Legacy(db, events, cap: 1).Service.Prioritize(user, booking.BookingIds[0], expectedPriorityFee: "2");
 
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
   }

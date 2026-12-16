@@ -213,7 +213,7 @@ public record CardAuthOutcome
 // the gateway as card buying sees it
 // one refund as the gateway lists it. Failed ones are kept in the list (they pay nothing)
 // Final = the provider says it is settled (a pending one can still fail later)
-public record ProviderRefund(string Id, string? RequestId, decimal Amount, string Currency, bool Failed, bool Final = true);
+public record ProviderRefund(string Id, string? RequestId, decimal Amount, string Currency, bool Failed, bool Final);
 
 public interface ICardPaymentGateway
 {

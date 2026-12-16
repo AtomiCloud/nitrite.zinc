@@ -114,6 +114,22 @@ public class BookingPaymentSummaryTests
     s.RefundAmount.Should().Be(10m, "the entitlement after the termination fee, not the whole capture");
   }
 
+  [Theory]
+  [InlineData("underpaid", BookingRefundState.Pending)]
+  [InlineData("entitlement_changed", BookingRefundState.Pending)]
+  [InlineData("gateway_failed", BookingRefundState.Failed)]
+  [InlineData("gateway_unreachable", BookingRefundState.Failed)]
+  public void AFailedRefundParkedAfterAPartialPaymentIsStillPendingForTheCustomer(string reason, BookingRefundState expected)
+  {
+    var s = BookingPaymentSummaries.Summarize(
+      [Charge(CardChargeState.Captured, amount: 20m, captured: 20m)],
+      new BookingRefundView(CardRefundStatus.Failed, 13m, reason)
+    );
+
+    s.RefundState.Should().Be(expected);
+    s.RefundAmount.Should().Be(13m);
+  }
+
   [Fact]
   public void TheRefundRowWinsOverTheLegacyRefundedChargeState()
   {

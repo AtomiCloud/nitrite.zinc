@@ -712,13 +712,36 @@ public class BookingServicePrioritizeTests
     var b = AsCard(BookingWith(BookStatus.Pending));
     var (service, repo, wallet, txn) = Make(b, Rules(Allow()));
 
-    var result = await service.Prioritize("user-1", b.Principal.Id);
+    var result = await service.Prioritize("user-1", b.Principal.Id, expectedPriorityFee: "10");
 
     result.IsSuccess().Should().BeTrue();
     wallet.CollectCalls.Should().Be(0, "the priority fee is charged to the card with the seat");
     txn.Records.Should().BeEmpty();
     repo.PrioritizeCalls.Should().Be(1);
     repo.LastPrioritizeFee.Should().Be(Fee, "the fee is snapshotted so the seat charge includes it");
+  }
+
+  [Fact]
+  public async Task A_paid_boost_of_a_card_booking_without_the_approved_fee_is_refused_before_anything_is_written()
+  {
+    var b = AsCard(BookingWith(BookStatus.Pending));
+    var (service, repo, wallet, _) = Make(b, Rules(Allow()));
+
+    var result = await service.Prioritize("user-1", b.Principal.Id);
+
+    result.FailureOrDefault().Should().BeOfType<BookingPriceChangedException>().Which.Actual.Should().Be("10");
+    repo.PrioritizeCalls.Should().Be(0);
+    wallet.CollectCalls.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task A_free_boost_of_a_card_booking_still_needs_no_approved_fee()
+  {
+    var b = AsCard(BookingWith(BookStatus.Pending));
+    var (service, repo, _, _) = Make(b, Rules(Allow(fee: 0m)));
+
+    (await service.Prioritize("user-1", b.Principal.Id)).IsSuccess().Should().BeTrue();
+    repo.PrioritizeCalls.Should().Be(1);
   }
 
   [Fact]

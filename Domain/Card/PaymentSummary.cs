@@ -44,7 +44,7 @@ public record BookingPaymentSummary
 public record ChargedCard(CardCharge Charge, string? Brand, string? Last4);
 
 // the booking's refund to the card as the customer may see it: the state and the amount that is (to be) sent
-public record BookingRefundView(CardRefundStatus Status, decimal Amount);
+public record BookingRefundView(CardRefundStatus Status, decimal Amount, string? FailureReason = null);
 
 public static class BookingPaymentSummaries
 {
@@ -77,6 +77,9 @@ public static class BookingPaymentSummaries
     var (refundState, refundAmount) = refund switch
     {
       { Status: CardRefundStatus.Settled } => (BookingRefundState.Settled, (decimal?)refund.Amount),
+      // parked for an admin after a PARTIAL payment (underpaid / the entitlement changed): still being worked on, and
+      // part of the money was sent, so the customer sees it as pending, not as a failed refund
+      { Status: CardRefundStatus.Failed, FailureReason: "underpaid" or "entitlement_changed" } => (BookingRefundState.Pending, refund.Amount),
       { Status: CardRefundStatus.Failed } => (BookingRefundState.Failed, refund.Amount),
       not null => (BookingRefundState.Pending, refund.Amount),
       _ when charge.State == CardChargeState.Refunded => (BookingRefundState.Settled, charge.CapturedAmount),
