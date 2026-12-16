@@ -1,3 +1,10 @@
+## [1.77.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.76.0...v1.77.0) (2026-12-16)
+
+
+### ✨ Features ✨
+
+* **card:** capture on complete, void on every exit, capture worker (WP6) ([#18](https://github.com/AtomiCloud/nitrite.zinc/issues/18)) ([dc944a1](https://github.com/AtomiCloud/nitrite.zinc/commit/dc944a1e59ae31b29e4fc3bd28c4a64cfa15ee10))
+
 ## [1.76.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.75.2...v1.76.0) (2026-12-16)
 
 
