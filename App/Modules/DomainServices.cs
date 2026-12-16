@@ -275,6 +275,7 @@ public static class DomainServices
         EmailTokenKey = c.EmailTokenKey,
         TokenValidDays = c.EmailTokenValidDays,
         StrictConsentChecks = c.StrictConsentChecks,
+        Require3ds = c.Require3ds,
         ThreeDsSuccessValues = c.ThreeDsSuccessValues.Select(x => x.Trim().ToUpperInvariant()).ToArray(),
         AuthTimeoutSeconds = c.AuthTimeoutSeconds,
         DeclineEmailWindowHours = c.DeclineEmailWindowHours,

@@ -1360,6 +1360,9 @@
             "StrictConsentChecks": {
               "type": "boolean"
             },
+            "Require3ds": {
+              "type": "boolean"
+            },
             "ThreeDsSuccessValues": {
               "type": "array",
               "items": {

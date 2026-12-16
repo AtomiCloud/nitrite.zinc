@@ -50,13 +50,13 @@ public class AirwallexCardGatewayTests
     var (g, _) = Make(_ =>
       Json(
         """
-        {"id":"cst_1","customer_id":"cus_1","status":"VERIFIED","three_ds_result":"AUTHENTICATED",
+        {"id":"cst_1","customer_id":"cus_1","status":"VERIFIED",
          "payment_method":{"id":"mtd_1","type":"card","card":{"brand":"visa","last4":"4242","expiry_month":"12","expiry_year":"2030"}}}
         """
       )
     );
 
-    // Act
+    // Act: no initial payment intent on the consent, so there is nothing to read the 3DS outcome from
     var v = (await g.GetConsent("cst_1")).SuccessOrDefault()!;
 
     // Assert
@@ -67,7 +67,100 @@ public class AirwallexCardGatewayTests
     v.Last4.Should().Be("4242");
     v.ExpMonth.Should().Be(12);
     v.ExpYear.Should().Be(2030);
-    v.ThreeDsResult.Should().Be("AUTHENTICATED");
+    v.ThreeDsResult.Should().BeNull("the consent itself carries no 3DS outcome");
+  }
+
+  // ---- the 3DS outcome lives on the consent's initial payment attempt ----
+
+  // a VERIFIED consent exactly as the sandbox returned it (redacted): NO three_ds_result, an initial payment intent
+  private const string RealConsent = """
+    {"id":"cst_sgpvffs4jhp5bacnxx2","request_id":"70b92e32-7841-4f2d-84ac-655b035dcd39","customer_id":"cus_sgpv8r6svhp5b84rcvh",
+     "payment_method":{"type":"card","id":"mtd_sgpv8r6svhp5bacqeql","card":{"expiry_month":"12","expiry_year":"2030","name":"Card Test","bin":"40355010","last4":"0008","brand":"visa","issuer_country_code":"US","card_type":"DEBIT","issuer_name":"SOCIETE GENERALE S.A.","is_commercial":false}},
+     "initial_payment_intent_id":"int_sgpv8r6svhp5bactdzs_acnxx2","next_triggered_by":"merchant","merchant_trigger_reason":"unscheduled",
+     "metadata":{"setup_ref":"e143e1c104072b70f39a7440f64355bc"},"status":"VERIFIED","created_at":"2026-12-16T23:23:22+0000",
+     "updated_at":"2026-12-16T23:23:23+0000","mandate":{"payment_amount_type":"VARIABLE"},"purpose":"recurring","has_airi_context":false}
+    """;
+
+  // the initial intent as the sandbox returned it when 3DS did NOT run (redacted): ds_data holds only a retry counter
+  private const string RealIntentWithout3ds = """
+    {"id":"int_sgpv8r6svhp5bactdzs_acnxx2","amount":1,"currency":"SGD","status":"CANCELLED","customer_id":"cus_sgpv8r6svhp5b84rcvh",
+     "latest_payment_attempt":{"id":"att_sgpv8r6svhp5bactuyz_acnxx2","amount":1,"currency":"SGD","status":"CANCELLED",
+      "provider_original_response_code":"00","provider_original_response_description":"Authorized successfully","captured_amount":0,
+      "authentication_data":{"ds_data":{"retry_count_for_auth_decline":0},"fraud_data":{"action":"ACCEPT","score":"0","risk_factors":[]},
+       "avs_result":"not_attempted","account_name_verification_result":{"status":"NOT_PERFORMED"}}}}
+    """;
+
+  // a fully authenticated attempt, with the ds_data names and values of Airwallex's payment attempt reference
+  private static string IntentWith(string dsData) =>
+    """
+    {"id":"int_sgpv8r6svhp5bactdzs_acnxx2","amount":1,"currency":"SGD","status":"CANCELLED",
+     "latest_payment_attempt":{"id":"att_1","status":"CANCELLED","authentication_data":{"authentication_type":"3ds","ds_data":DS_DATA}}}
+    """.Replace("DS_DATA", dsData);
+
+  private static (AirwallexCardGateway g, Handler h) Sandbox(string intent) =>
+    Make(r => r.RequestUri!.AbsolutePath.Contains("payment_consents") ? Json(RealConsent) : Json(intent));
+
+  [Fact]
+  public async Task TheRealSandboxConsentWithoutAThreeDsRunHasNoThreeDsOutcome()
+  {
+    var (g, h) = Sandbox(RealIntentWithout3ds);
+
+    var v = (await g.GetConsent("cst_sgpvffs4jhp5bacnxx2")).SuccessOrDefault()!;
+
+    v.IsVerified.Should().BeTrue();
+    v.ThreeDsResult.Should().BeNull("ds_data carries only a retry counter: 3DS never ran");
+    v.NextTriggeredBy.Should().Be("merchant");
+    v.SetupRef.Should().Be("e143e1c104072b70f39a7440f64355bc");
+    h.Calls.Should().Equal(
+      "GET /api/v1/pa/payment_consents/cst_sgpvffs4jhp5bacnxx2",
+      "GET /api/v1/pa/payment_intents/int_sgpv8r6svhp5bactdzs_acnxx2"
+    );
+  }
+
+  [Theory]
+  [InlineData("""{"version":"2.2.0","eci":"05","enrolled":"Y","frictionless":"N","pa_res_status":"Y","liability_shift_indicator":"Y","cavv":"AAABCZIhcQAAAABZlyFxAAAAAAA="}""", "Y")]
+  [InlineData("""{"version":"2.1.0","eci":"05","enrolled":"Y","frictionless":"Y","pa_res_status":"Y"}""", "Y")]
+  [InlineData("""{"eci":"06","enrolled":"Y","pa_res_status":"A"}""", "A")]
+  [InlineData("""{"eci":"05"}""", "Y")]
+  [InlineData("""{"eci":"02"}""", "Y")]
+  [InlineData("""{"eci":"06"}""", "A")]
+  [InlineData("""{"eci":"01"}""", "A")]
+  [InlineData("""{"eci":"05","pa_res_status":"N"}""", "N")]
+  [InlineData("""{"pa_res_status":"R"}""", "R")]
+  [InlineData("""{"pa_res_status":"U"}""", "U")]
+  [InlineData("""{"eci":"00"}""", "N")]
+  [InlineData("""{"eci":"07"}""", null)]
+  [InlineData("""{}""", null)]
+  [InlineData("""{"eci":5}""", null)]
+  [InlineData("""{"retry_count_for_auth_decline":0}""", null)]
+  public async Task TheOutcomeIsTheEmvStatusOfTheInitialAttempt(string dsData, string? expected)
+  {
+    var (g, _) = Sandbox(IntentWith(dsData));
+
+    var v = (await g.GetConsent("cst_1")).SuccessOrDefault()!;
+
+    v.ThreeDsResult.Should().Be(expected);
+  }
+
+  [Fact]
+  public async Task AnUnreadableInitialIntentIsADependencyFailureNotARejection()
+  {
+    var (g, _) = Make(r => r.RequestUri!.AbsolutePath.Contains("payment_consents") ? Json(RealConsent) : Json("{}", HttpStatusCode.InternalServerError));
+
+    var r = await g.GetConsent("cst_1");
+
+    r.IsFailure().Should().BeTrue("the browser retries; the card is not rejected for a gateway hiccup");
+  }
+
+  [Fact]
+  public async Task WhenThreeDsIsNotRequiredTheInitialIntentIsNeverRead()
+  {
+    var (g, h) = Sandbox(RealIntentWithout3ds);
+
+    var v = (await g.GetConsent("cst_1", read3ds: false)).SuccessOrDefault()!;
+
+    v.IsVerified.Should().BeTrue();
+    h.Calls.Should().ContainSingle();
   }
 
   [Fact]

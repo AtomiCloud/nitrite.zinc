@@ -222,8 +222,9 @@ Payment:
     ReactivationsPerCard: 1 # times "I have updated my card" may revive one card after a decline
     MaxSetupsPerDay: 5 # card setups per user per rolling 24 h
     EmailTokenValidDays: 14 # life of the "I have updated my card" email link
-    StrictConsentChecks: true # require 3DS + merchant/unscheduled on a saved-card consent (field names unconfirmed until the sandbox run)
-    ThreeDsSuccessValues: [AUTHENTICATED, SUCCESS, SUCCEEDED, PASSED, Y] # strict mode: anything else = not verified (names unconfirmed until WP11)
+    StrictConsentChecks: true # require merchant/unscheduled + the setup_ref on a saved-card consent (and 3DS, see Require3ds)
+    Require3ds: true # strict mode also needs a successful 3DS outcome (read from the consent's initial payment attempt); false relaxes only that
+    ThreeDsSuccessValues: [Y, A] # EMV pa_res_status that count as success: Y authenticated, A attempted; anything else = not verified
     BookingsEnabled: false # card BOOKINGS rollout gate (separate from Enabled = saving cards); keep off until WP6/WP7/WP8
     DeclineEmailWindowHours: 6 # at most one card-declined email per user per this many hours
     # EmailTokenKey: secret HMAC key of that link (16+ chars), required when Card.Enabled. Never commit a real one.

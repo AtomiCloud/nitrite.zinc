@@ -87,9 +87,9 @@ public record AirwallexPaymentConsentRes
   [JsonPropertyName("payment_method")]
   public AirwallexConsentPaymentMethod? PaymentMethod { get; init; }
 
-  // best-effort: the exact 3DS field is confirmed in the sandbox run (WP11)
-  [JsonPropertyName("three_ds_result")]
-  public string? ThreeDsResult { get; init; }
+  // the consent's initial verification payment: the 3DS outcome lives on ITS latest attempt, not on the consent
+  [JsonPropertyName("initial_payment_intent_id")]
+  public string? InitialPaymentIntentId { get; init; }
 
   // ISO-8601 with an offset, e.g. 2026-12-14T17:35:17+0000 (see CreatedAtUtc)
   [JsonPropertyName("created_at")]
@@ -218,6 +218,41 @@ public record AirwallexCardAttemptRes
 
   // the decline reason however the gateway chose to report it
   public string? DeclineCode => this.FailureDetails?.Code ?? this.FailureCode;
+
+  [JsonPropertyName("authentication_data")]
+  public AirwallexAuthenticationData? AuthenticationData { get; init; }
+}
+
+public record AirwallexAuthenticationData
+{
+  [JsonPropertyName("authentication_type")]
+  public string? AuthenticationType { get; init; }
+
+  [JsonPropertyName("ds_data")]
+  public AirwallexDsData? DsData { get; init; }
+}
+
+// 3DS data of an attempt. Every field is a string in the docs; read leniently (a number is read as text) because a
+// wrong type must never make the whole response unreadable. Only the EMV status and the ECI are used.
+public record AirwallexDsData
+{
+  [JsonPropertyName("pa_res_status")]
+  public global::System.Text.Json.JsonElement? PaResStatus { get; init; }
+
+  [JsonPropertyName("eci")]
+  public global::System.Text.Json.JsonElement? Eci { get; init; }
+
+  [JsonPropertyName("version")]
+  public global::System.Text.Json.JsonElement? Version { get; init; }
+
+  [JsonPropertyName("frictionless")]
+  public global::System.Text.Json.JsonElement? Frictionless { get; init; }
+
+  public static string? Text(global::System.Text.Json.JsonElement? e) =>
+    e is { } v && v.ValueKind is global::System.Text.Json.JsonValueKind.String or global::System.Text.Json.JsonValueKind.Number ? v.ToString() : null;
+
+  // the EMV status letter of the outcome, null when 3DS did not run
+  public string? Outcome() => Domain.Card.ThreeDs.Summarize(Text(this.PaResStatus), Text(this.Eci));
 }
 
 public record AirwallexCardIntentRes

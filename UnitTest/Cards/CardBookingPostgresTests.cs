@@ -141,7 +141,7 @@ public class CardBookingPostgresTests
     var c = (await r.CreatePending(f.UserId)).SuccessOrDefault()!;
     await r.Activate(
       c.Id,
-      new VerifiedCard { ConsentId = "cst_" + Guid.NewGuid().ToString("N"), Last4 = "4242", ThreeDsResult = "AUTHENTICATED" }
+      new VerifiedCard { ConsentId = "cst_" + Guid.NewGuid().ToString("N"), Last4 = "4242", ThreeDsResult = "Y" }
     );
     return (await r.GetById(c.Id)).SuccessOrDefault()!;
   }

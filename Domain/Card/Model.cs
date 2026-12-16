@@ -199,6 +199,7 @@ public class CardOperationException(CardFailureKind kind, string code, string me
 public static class CardCodes
 {
   public const string NoCard = "no_card";
+  public const string UserNotRegistered = "user_not_registered";
   public const string SetupNotFound = "setup_not_found";
   public const string SetupNotPending = "setup_not_pending";
   public const string SetupLimit = "setup_limit";
@@ -275,13 +276,22 @@ public enum ConsentVerdict
 // VERIFIED" alone, for a sandbox that does not return those fields.
 public static class ConsentVerification
 {
-  // names unconfirmed until the WP11 sandbox run: configurable via Payment:Card:ThreeDsSuccessValues
-  public static readonly string[] DefaultThreeDsSuccess = ["AUTHENTICATED", "SUCCESS", "SUCCEEDED", "PASSED", "Y"];
+  // The 3DS outcome is NOT on the consent: it is on the consent's initial payment attempt
+  // (authentication_data.ds_data), summarised by ThreeDs.Summarize to the EMV status letter. Configurable via
+  // Payment:Card:ThreeDsSuccessValues: Y = authenticated, A = attempted (the issuer took liability).
+  public static readonly string[] DefaultThreeDsSuccess = ["Y", "A"];
 
   // Strict mode FAILS CLOSED: only a 3DS outcome we KNOW is a success, plus an explicit
   // merchant-initiated + unscheduled consent, is verified. A missing or unrecognised value is
   // Rejected, never waved through. Only the non-strict sandbox fallback relaxes this.
-  public static ConsentVerdict Evaluate(ConsentView v, bool strict, IReadOnlyCollection<string>? threeDsSuccess = null)
+  // require3ds is its own switch (Payment:Card:Require3ds): ops may relax the 3DS outcome alone, keeping the
+  // merchant/unscheduled/setup_ref checks.
+  public static ConsentVerdict Evaluate(
+    ConsentView v,
+    bool strict,
+    IReadOnlyCollection<string>? threeDsSuccess = null,
+    bool require3ds = true
+  )
   {
     var status = v.Status.Trim().ToUpperInvariant();
     if (status.Contains("PENDING") || status == "REQUIRES_CUSTOMER_ACTION")
@@ -291,16 +301,42 @@ public static class ConsentVerification
     if (!strict)
       return ConsentVerdict.Verified;
 
-    var ok = threeDsSuccess ?? DefaultThreeDsSuccess;
-    if (string.IsNullOrWhiteSpace(v.ThreeDsResult))
-      return ConsentVerdict.Rejected;
-    if (!ok.Contains(v.ThreeDsResult.Trim().ToUpperInvariant()))
-      return ConsentVerdict.Rejected;
+    if (require3ds)
+    {
+      var ok = (threeDsSuccess ?? DefaultThreeDsSuccess).Select(x => x.Trim().ToUpperInvariant()).ToArray();
+      if (string.IsNullOrWhiteSpace(v.ThreeDsResult))
+        return ConsentVerdict.Rejected;
+      if (!ok.Contains(v.ThreeDsResult.Trim().ToUpperInvariant()))
+        return ConsentVerdict.Rejected;
+    }
     if (!string.Equals(v.NextTriggeredBy?.Trim(), "merchant", StringComparison.OrdinalIgnoreCase))
       return ConsentVerdict.Rejected;
     if (!string.Equals(v.MerchantTriggerReason?.Trim(), "unscheduled", StringComparison.OrdinalIgnoreCase))
       return ConsentVerdict.Rejected;
     return ConsentVerdict.Verified;
+  }
+}
+
+// The 3DS outcome of a payment attempt, as Airwallex reports it in authentication_data.ds_data
+// (https://www.airwallex.com/docs/api/payments/payment_attempts/retrieve). pa_res_status is the EMV
+// status: Y authenticated, A attempted, N failed, U could not be performed, C challenge required, R rejected.
+// eci is the fallback when it is absent: 05 / 02 (Mastercard) = authenticated, 06 / 01 (Mastercard) = attempted,
+// 00 = failed. 07 is "failed or exempted" and means nothing here. null = 3DS did not run (a ds_data with only
+// retry_count_for_auth_decline, as the sandbox API path returns).
+public static class ThreeDs
+{
+  public static string? Summarize(string? paResStatus, string? eci)
+  {
+    var s = paResStatus?.Trim().ToUpperInvariant();
+    if (s is "Y" or "A" or "N" or "U" or "C" or "R")
+      return s;
+    return eci?.Trim() switch
+    {
+      "05" or "02" => "Y",
+      "06" or "01" => "A",
+      "00" => "N",
+      _ => null,
+    };
   }
 }
 

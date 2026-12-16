@@ -340,11 +340,44 @@ export function startFake(opts: FakeOptions) {
             expiry_year: String(new Date().getUTCFullYear() + 3),
           },
         },
-        three_ds_result: 'AUTHENTICATED',
+        // like the real gateway: the consent carries no 3DS field, its initial payment attempt does
+        initial_payment_intent_id: '',
         metadata: body.metadata ?? {},
         created_at: now(),
         updated_at: now(),
       };
+      // body.threeDs = 'none': the sandbox API path where 3DS never ran (ds_data holds only a retry counter)
+      const dsData =
+        body.threeDs === 'none'
+          ? { retry_count_for_auth_decline: 0 }
+          : {
+              version: '2.2.0',
+              eci: '05',
+              enrolled: 'Y',
+              frictionless: 'N',
+              pa_res_status: 'Y',
+              liability_shift_indicator: 'Y',
+            };
+      const initial = {
+        id: uid('int'),
+        request_id: uid('req'),
+        merchant_order_id: '',
+        customer_id: cust.id,
+        amount: 1,
+        currency: 'SGD',
+        captured_amount: 0,
+        status: 'CANCELLED',
+        metadata: {},
+        latest_payment_attempt: {
+          id: uid('att'),
+          status: 'CANCELLED',
+          authentication_data: { ds_data: dsData, fraud_data: { action: 'ACCEPT', score: '0', risk_factors: [] } },
+        },
+        created_at: now(),
+        updated_at: now(),
+      };
+      intents.set(initial.id, initial);
+      c.initial_payment_intent_id = initial.id;
       consents.set(c.id, c);
       return reply(201, c);
     }

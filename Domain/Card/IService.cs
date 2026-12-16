@@ -40,6 +40,9 @@ public interface ICardService
 
 public interface ICardRepository
 {
+  // is there a (not erased) user row? A card setup needs it (the customer row points at it)
+  Task<Result<bool>> UserExists(string userId);
+
   Task<Result<SavedCard?>> GetCurrent(string userId);
 
   Task<Result<SavedCard?>> GetById(Guid id);
@@ -101,8 +104,9 @@ public interface ICardGateway
 
   Task<Result<string>> CreateClientSecret(string customerId);
 
-  // null when the gateway has no such consent
-  Task<Result<ConsentView?>> GetConsent(string consentId);
+  // null when the gateway has no such consent. read3ds: also read the 3DS outcome of the consent's initial payment
+  // attempt (the consent itself carries none), so ConsentView.ThreeDsResult is filled for a VERIFIED consent
+  Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true);
 
   Task<Result<Unit>> DisableConsent(string consentId, string requestId);
 }

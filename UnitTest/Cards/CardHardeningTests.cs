@@ -7,7 +7,7 @@ namespace UnitTest.Cards;
 // atomic setup quota, durable consent revocation.
 public class ConsentVerificationTests
 {
-  private static ConsentView View(string status, string? threeDs = "AUTHENTICATED", string? by = "merchant", string? reason = "unscheduled") =>
+  private static ConsentView View(string status, string? threeDs = "Y", string? by = "merchant", string? reason = "unscheduled") =>
     new()
     {
       ConsentId = "c",
@@ -27,7 +27,14 @@ public class ConsentVerificationTests
       { View("VERIFIED", by: null), true, ConsentVerdict.Rejected },
       { View("VERIFIED", reason: null), true, ConsentVerdict.Rejected },
       { View("VERIFIED", threeDs: "SOMETHING_NEW"), true, ConsentVerdict.Rejected },
-      { View("VERIFIED", threeDs: "authenticated"), true, ConsentVerdict.Verified },
+      { View("VERIFIED", threeDs: "y"), true, ConsentVerdict.Verified },
+      // attempted (the issuer took liability) counts, per the default success list
+      { View("VERIFIED", threeDs: "A"), true, ConsentVerdict.Verified },
+      // the EMV failures never do
+      { View("VERIFIED", threeDs: "N"), true, ConsentVerdict.Rejected },
+      { View("VERIFIED", threeDs: "U"), true, ConsentVerdict.Rejected },
+      { View("VERIFIED", threeDs: "R"), true, ConsentVerdict.Rejected },
+      { View("VERIFIED", threeDs: "C"), true, ConsentVerdict.Rejected },
       { View("REQUIRES_CUSTOMER_ACTION"), true, ConsentVerdict.Pending },
       { View("PENDING_VERIFICATION"), true, ConsentVerdict.Pending },
       { View("DISABLED"), true, ConsentVerdict.Rejected },
@@ -48,10 +55,85 @@ public class ConsentVerificationTests
   public void DecidesTheVerdict(ConsentView view, bool strict, ConsentVerdict expected) =>
     // Act & Assert
     ConsentVerification.Evaluate(view, strict).Should().Be(expected);
+
+  [Theory]
+  // require3ds=false relaxes ONLY the 3DS outcome: the consent kind checks stay
+  [InlineData("VERIFIED", null, "merchant", "unscheduled", ConsentVerdict.Verified)]
+  [InlineData("VERIFIED", "N", "merchant", "unscheduled", ConsentVerdict.Verified)]
+  [InlineData("VERIFIED", null, "customer", "unscheduled", ConsentVerdict.Rejected)]
+  [InlineData("VERIFIED", null, "merchant", "scheduled", ConsentVerdict.Rejected)]
+  [InlineData("VERIFIED", null, null, null, ConsentVerdict.Rejected)]
+  [InlineData("PENDING_VERIFICATION", null, "merchant", "unscheduled", ConsentVerdict.Pending)]
+  [InlineData("DISABLED", null, "merchant", "unscheduled", ConsentVerdict.Rejected)]
+  public void RequireThreeDsOffRelaxesOnlyTheThreeDsOutcome(string status, string? threeDs, string? by, string? reason, ConsentVerdict expected) =>
+    ConsentVerification.Evaluate(View(status, threeDs, by, reason), strict: true, require3ds: false).Should().Be(expected);
+
+  [Fact]
+  public void TheSuccessValuesAreConfigurable()
+  {
+    ConsentVerification.Evaluate(View("VERIFIED", threeDs: "A"), true, ["Y"]).Should().Be(ConsentVerdict.Rejected, "attempted removed from the list");
+    ConsentVerification.Evaluate(View("VERIFIED", threeDs: "Y"), true, ["y"]).Should().Be(ConsentVerdict.Verified);
+  }
+
+  [Theory]
+  [InlineData("Y", null, "Y")]
+  [InlineData("a", null, "A")]
+  [InlineData(null, "05", "Y")]
+  [InlineData(null, "02", "Y")]
+  [InlineData(null, "06", "A")]
+  [InlineData(null, "01", "A")]
+  [InlineData(null, "00", "N")]
+  [InlineData(null, "07", null)]
+  [InlineData("", "", null)]
+  [InlineData(null, null, null)]
+  [InlineData("Z", "05", "Y")]
+  [InlineData("N", "05", "N")]
+  public void TheOutcomeIsTheEmvStatusThenTheEci(string? paResStatus, string? eci, string? expected) =>
+    ThreeDs.Summarize(paResStatus, eci).Should().Be(expected);
 }
 
 public class CardSetupHardeningTests
 {
+  [Fact]
+  public async Task ASetupForAUserWithNoRowIsRefusedBeforeAnyGatewayCall()
+  {
+    var h = new CardHarness();
+    h.Repo.UnregisteredUsers.Add("ghost");
+
+    var e = CardHarness.Err(await h.Service.Setup("ghost"));
+
+    e.Kind.Should().Be(CardFailureKind.Conflict);
+    e.Code.Should().Be(CardCodes.UserNotRegistered);
+    h.Gateway.CustomersCreated.Should().Be(0, "no Airwallex customer is created for somebody who cannot have one");
+    h.Repo.Cards.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task StrictWithoutRequire3dsActivatesACardWhoseConsentHasNoThreeDsOutcome()
+  {
+    var h = new CardHarness(s => s with { Require3ds = false });
+    var (setup, consent) = h.ReadyToComplete("u1");
+    h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = null };
+
+    var card = (await h.Service.Complete("u1", setup.Id, "cst_1")).SuccessOrDefault();
+
+    card.Should().NotBeNull();
+    h.Gateway.LastRead3ds.Should().BeFalse("nothing needs the 3DS outcome, so the initial payment is not read");
+  }
+
+  [Fact]
+  public async Task StrictWithRequire3dsReadsTheOutcomeAndRejectsAConsentWithoutOne()
+  {
+    var h = new CardHarness();
+    var (setup, consent) = h.ReadyToComplete("u1");
+    h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = null };
+
+    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+
+    e.Code.Should().Be(CardCodes.NotVerified);
+    h.Gateway.LastRead3ds.Should().BeTrue();
+  }
+
   [Fact]
   public async Task AConsentCreatedForAnotherSetupNeverActivatesThisOne()
   {
