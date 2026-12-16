@@ -75,8 +75,8 @@ export const BookingTerminatedEmail = ({
         {'{{#if isCard}}'}
         <Text style={emailStyles.message}>
           Your booking has been terminated as requested. Refund of S${refundAmount} will go to your card ••{cardLast4}
-          once KTMB confirms the cancellation. We will email you again when the refund is sent. Usually it shows on
-          your statement within 5-10 business days.
+          once KTMB confirms the cancellation. We will email you again when the refund is sent. Usually it shows on your
+          statement within 5-10 business days.
         </Text>
         {'{{else}}'}
         <Text style={emailStyles.message}>
@@ -97,13 +97,13 @@ export const BookingTerminatedEmail = ({
 
       <div>
         {'{{#unless isCard}}'}
-      <RefundInfo
-        refundType="Partial Refund (Per Policy)"
-        refundStatus="Instant"
-        refundMethod={`${brandName} Credits`}
-        withdrawalAvailable={true}
-        variant="yellow"
-      />
+        <RefundInfo
+          refundType="Partial Refund (Per Policy)"
+          refundStatus="Instant"
+          refundMethod={`${brandName} Credits`}
+          withdrawalAvailable={true}
+          variant="yellow"
+        />
         {'{{/unless}}'}
       </div>
 
