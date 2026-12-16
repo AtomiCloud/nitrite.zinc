@@ -1,3 +1,10 @@
+## [1.80.2](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.1...v1.80.2) (2026-12-16)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **ci:** vendor the Bitnami charts; images from mirror.gcr.io, not Docker Hub ([#31](https://github.com/AtomiCloud/nitrite.zinc/issues/31)) ([c645601](https://github.com/AtomiCloud/nitrite.zinc/commit/c645601b541d19cb5b54b014f5594538ba07498b)), closes [nitrite.argon#35](https://github.com/AtomiCloud/nitrite.argon/issues/35)
+
 ## [1.80.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.0...v1.80.1) (2026-12-16)
 
 
