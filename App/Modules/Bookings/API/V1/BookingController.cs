@@ -909,12 +909,20 @@ public class BookingController(
             )
         )
       )
-      .ThenAwait(_ =>
-        createBookingReqValidator.ValidateAsyncResult(
+      .ThenAwait(async Task<Result<CreateBookingReq>> (_) =>
+      {
+        var valid = await createBookingReqValidator.ValidateAsyncResult(
           req.Normalize(),
           "Failed to validate CreateBookingReq"
-        )
-      )
+        );
+        if (valid.IsSuccess() || !keyed || req == null)
+          return valid;
+        // a reused key with a changed body is the documented 409, even when the new body is also malformed
+        var reused = await submit.KeyReusedWithDifferentRequest(userId, key, BookingIdempotency.PurchaseHash(req));
+        return reused.IsSuccess() && reused.SuccessOrDefault()
+          ? new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
+          : valid;
+      })
       // a replay is answered here, before the cutoff, card or price checks that a retry could no longer pass
       .ThenAwait(normalized => ReplayOrCreate(normalized))
       .Then(b => b.ToRes(), Errors.MapNone);

@@ -182,6 +182,19 @@ public class BookingPurchaseIdempotencyTests
   }
 
   [Fact]
+  public async Task AReusedKeyWithAChangedAndAlsoMalformedBodyIs409Not400()
+  {
+    var rig = new BookingSubmitTests.Rig();
+    await rig.Service.Purchase("user", "key", BookingIdempotency.PurchaseHash(Req()), 10m, Record(), null, PaymentMethod.Card);
+    var ctl = Controller("key");
+    var bad = Req() with { Date = "not-a-date" };
+    Status(await ctl.Purchase("user", bad, null!, rig.Service, "key")).Should().Be(409);
+    ((BookingSubmissionProblem)ctl.HttpContext.Items["DomainProblemContext"]!).Code.Should().Be("idempotency_conflict");
+    // a malformed body under a fresh key is still the 400
+    Status(await Controller("fresh").Purchase("user", bad, null!, new BookingSubmitTests.Rig().Service, "fresh")).Should().Be(400);
+  }
+
+  [Fact]
   public async Task TheSameKeyWithADifferentBodyIs409ThroughTheController()
   {
     var rig = new BookingSubmitTests.Rig();

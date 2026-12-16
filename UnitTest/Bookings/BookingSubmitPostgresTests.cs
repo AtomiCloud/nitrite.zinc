@@ -686,7 +686,7 @@ public class BookingSubmitPostgresTests
     var events = new Events();
     var date = Slot();
     var one = (await Purchase(Service(db, events), a, date)).Get();
-    var two = (await Purchase(Service(db, events), b, date)).Get();
+    var two = (await Purchase(Service(db, events), b, date, passport: "OTHER999")).Get();
     one.Id.Should().NotBe(two.Id);
     var submitUser = await NewUser(db);
     (await Submit(Service(db, events), submitUser, new BookingSubmitRequest([Line(Slot())], "10"), "same")).IsSuccess().Should().BeTrue();
