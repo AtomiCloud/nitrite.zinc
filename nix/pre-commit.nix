@@ -13,6 +13,8 @@ pre-commit-lib.run {
         "infra/.*chart.*/.*(MD|md)"
         ".*(Changelog|README|CommitConventions).+(MD|md)"
         ".*schema.json"
+        # vendored Bitnami charts: kept byte-identical to upstream (infra/vendor/bitnami/README.md)
+        "infra/vendor/.*"
       ];
     };
     # linters From https://github.com/cachix/pre-commit-hooks.nix

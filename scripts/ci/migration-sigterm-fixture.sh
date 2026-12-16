@@ -21,7 +21,7 @@ set -euo pipefail
 #        BUDGET_MS=15000 PG_IMAGE=postgres:17-alpine scripts/ci/migration-sigterm-fixture.sh
 
 BUDGET_MS="${BUDGET_MS:-15000}"
-PG_IMAGE="${PG_IMAGE:-postgres:17-alpine}"
+PG_IMAGE="${PG_IMAGE:-mirror.gcr.io/library/postgres:17-alpine}" # Docker Hub via mirror.gcr.io (no anonymous rate limit)
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$(mktemp -d)"
 name="zinc-migfix-$$"

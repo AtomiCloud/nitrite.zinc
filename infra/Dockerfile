@@ -3,7 +3,7 @@ WORKDIR /app
 # hadolint ignore=DL3018
 RUN apk add --no-cache tzdata icu-libs ca-certificates && update-ca-certificates
 
-FROM oven/bun:1.2.13 as emails
+FROM mirror.gcr.io/oven/bun:1.2.13 as emails
 WORKDIR /src
 COPY ["App/Templates/Email/package.json", "App/Templates/Email/package.json"]
 COPY ["App/Templates/Email/bun.lock", "App/Templates/Email/bun.lock"]

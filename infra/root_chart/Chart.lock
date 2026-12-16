@@ -9,19 +9,19 @@ dependencies:
   repository: oci://ghcr.io/atomicloud/sulfoxide.bromine
   version: 1.8.0
 - name: postgresql
-  repository: oci://registry-1.docker.io/bitnamicharts
+  repository: file://../vendor/bitnami/postgresql-15.5.16
   version: 15.5.16
 - name: minio
-  repository: oci://registry-1.docker.io/bitnamicharts
+  repository: file://../vendor/bitnami/minio-14.6.20
   version: 14.6.20
 - name: dragonfly
   repository: oci://ghcr.io/dragonflydb/dragonfly/helm
   version: v1.20.1
 - name: redis
-  repository: oci://registry-1.docker.io/bitnamicharts
+  repository: file://../vendor/bitnami/redis-19.6.1
   version: 19.6.1
 - name: redis
-  repository: oci://registry-1.docker.io/bitnamicharts
+  repository: file://../vendor/bitnami/redis-19.6.1
   version: 19.6.1
-digest: sha256:f32822effd0acb4e3fc545fe6b751f0ec9e3620140a1bf5ea96963055ae364ad
-generated: "2026-12-14T22:11:27.238600837Z"
+digest: sha256:56a55ad147b4b959b56a4ff364b1da615c4743ac097e42bd692b90636632fe3c
+generated: "2026-12-16T21:12:52.412551543Z"
