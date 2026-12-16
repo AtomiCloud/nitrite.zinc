@@ -193,6 +193,9 @@ public class BookingServicePrioritizeTests
     public bool Captured = true;
     public Domain.Card.CardRefund? Row;
 
+    // a database that refuses the per-user lock (40001) this many times before it lets the write through
+    public int RefuseDueTimes;
+
     private Domain.Card.CardRefund Make(Guid bookingId, decimal amount, Domain.Card.CardRefundStatus st) =>
       new()
       {
@@ -203,15 +206,22 @@ public class BookingServicePrioritizeTests
     public Task<Result<Domain.Card.CardRefund?>> RecordDue(Guid bookingId, decimal amount)
     {
       this.Calls.Add("due");
+      if (this.RefuseDueTimes-- > 0)
+        return Task.FromResult((Result<Domain.Card.CardRefund?>)new SerializationRefused());
       this.DueAmount = amount;
       this.Row = this.Captured ? this.Make(bookingId, amount, Domain.Card.CardRefundStatus.Due) : null;
       return Task.FromResult(this.Row.ToResult());
     }
 
-    public Task<Result<Domain.Card.CardRefund?>> StartRequest(Guid bookingId)
+    public string? AttemptSeen;
+
+    public Task<Result<Domain.Card.CardRefund?>> StartRequest(Guid bookingId, string attemptId)
     {
       this.Calls.Add("start");
-      this.Row = this.Row == null ? null : this.Row with { Status = Domain.Card.CardRefundStatus.Requested };
+      this.AttemptSeen = attemptId;
+      if (this.Row is not { Status: Domain.Card.CardRefundStatus.Due })
+        return Task.FromResult(((Domain.Card.CardRefund?)null).ToResult());
+      this.Row = this.Row with { Status = Domain.Card.CardRefundStatus.Requested };
       return Task.FromResult(this.Row.ToResult());
     }
 
@@ -221,11 +231,15 @@ public class BookingServicePrioritizeTests
       return Task.CompletedTask;
     }
 
-    public Task<bool> OnEvent(string requestId, string? gatewayRefundId, string status, string? arn) => Task.FromResult(false);
+    public Task<Domain.Card.RefundEventResult> OnEvent(string requestId, string? gatewayRefundId, string status) =>
+      Task.FromResult(Domain.Card.RefundEventResult.Ignored);
+
+    public Task<Result<Domain.Card.CardRefund?>> ForBooking(Guid bookingId) => Task.FromResult(this.Row.ToResult());
 
     public Task<int> RetryOpen(DateTime olderThan, int limit = 50) => Task.FromResult(0);
 
-    public Task<Result<bool>> AdminRetry(Guid id) => Task.FromResult(true.ToResult());
+    public Task<Result<Domain.Card.CardRefundStatus?>> AdminRetry(Guid id) =>
+      Task.FromResult(((Domain.Card.CardRefundStatus?)Domain.Card.CardRefundStatus.Requested).ToResult());
 
     public Task<Result<IReadOnlyList<Domain.Card.CardRefund>>> List(Domain.Card.CardRefundStatus status, int limit) =>
       throw new NotImplementedException();
@@ -252,6 +266,39 @@ public class BookingServicePrioritizeTests
     wallet.DepositCalls.Should().Be(0);
     txn.Records.Should().BeEmpty();
     repo.StatusWrites.Should().NotBeEmpty();
+  }
+
+  private sealed class SerializationRefused : System.Data.Common.DbException
+  {
+    public override string? SqlState => "40001";
+  }
+
+  [Fact]
+  public async Task A_serialization_failure_while_terminating_a_card_booking_is_retried_not_surfaced()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var fr = new FakeRefunds { RefuseDueTimes = 2 };
+    var (service, repo, _, _) = Make(b, refunds: fr);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    fr.Calls.Count(c => c == "due").Should().Be(3, "two refusals, then the fresh snapshot decides");
+    repo.StatusWrites.Should().NotBeEmpty();
+  }
+
+  [Fact]
+  public async Task A_termination_that_stays_refused_is_a_retryable_503_never_the_raw_database_error()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var fr = new FakeRefunds { RefuseDueTimes = 100 };
+    var (service, repo, _, _) = Make(b, refunds: fr);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    var e = r.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Subject;
+    e.Kind.Should().Be(Domain.Card.CardFailureKind.Unavailable);
+    repo.StatusWrites.Should().BeEmpty();
   }
 
   [Fact]
@@ -283,7 +330,7 @@ public class BookingServicePrioritizeTests
   }
 
   [Fact]
-  public async Task KTMB_confirming_a_card_booking_requests_the_refund_in_the_transaction_and_sends_it_after()
+  public async Task A_refund_policy_quote_never_makes_a_card_refund_payable()
   {
     var b = AsCard(BookingWith(BookStatus.Terminated));
     var fr = new FakeRefunds();
@@ -294,7 +341,55 @@ public class BookingServicePrioritizeTests
     var r = await service.RecordKtmbRefund(b.Principal.Id, new BookingKtmbRefund { Amount = 20m, Currency = "SGD" });
 
     r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    fr.Calls.Should().BeEmpty("a quote / backfill is not proof that KTMB cancelled the ticket");
+    fr.Row!.Status.Should().Be(Domain.Card.CardRefundStatus.Due);
+  }
+
+  [Fact]
+  public async Task KTMB_confirming_the_cancellation_requests_the_card_refund_in_the_transaction_and_sends_it_after()
+  {
+    var b = AsCard(BookingWith(BookStatus.Terminated));
+    var fr = new FakeRefunds();
+    await fr.RecordDue(b.Principal.Id, 18m);
+    fr.Calls.Clear();
+    var (service, _, _, _) = Make(b, refunds: fr);
+
+    var r = await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1");
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    r.SuccessOrDefault()!.RefundStatus.Should().Be("Requested");
     fr.Calls.Should().Equal("start", "send");
+    fr.AttemptSeen.Should().Be("run-1");
+  }
+
+  [Fact]
+  public async Task Confirming_twice_changes_and_sends_nothing_the_second_time()
+  {
+    var b = AsCard(BookingWith(BookStatus.Terminated));
+    var fr = new FakeRefunds();
+    await fr.RecordDue(b.Principal.Id, 18m);
+    var (service, _, _, _) = Make(b, refunds: fr);
+    (await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1")).IsSuccess().Should().BeTrue();
+    fr.Calls.Clear();
+
+    var again = await service.ConfirmKtmbCancellation(b.Principal.Id, "run-2");
+
+    again.IsSuccess().Should().BeTrue();
+    again.SuccessOrDefault()!.RefundStatus.Should().Be("Requested");
+    fr.Calls.Should().Equal("start");
+  }
+
+  [Fact]
+  public async Task Confirming_a_booking_that_is_not_terminated_is_refused_and_moves_nothing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Completed));
+    var fr = new FakeRefunds();
+    var (service, _, _, _) = Make(b, refunds: fr);
+
+    var r = await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1");
+
+    r.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
+    fr.Calls.Should().BeEmpty();
   }
 
   [Fact]
@@ -304,8 +399,10 @@ public class BookingServicePrioritizeTests
     var fr = new FakeRefunds();
     var (service, _, _, _) = Make(b, refunds: fr);
 
-    (await service.RecordKtmbRefund(b.Principal.Id, new BookingKtmbRefund { Amount = 20m, Currency = "SGD" })).IsSuccess().Should().BeTrue();
+    var r = await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1");
 
+    r.IsSuccess().Should().BeTrue();
+    r.SuccessOrDefault()!.RefundStatus.Should().BeNull();
     fr.Calls.Should().BeEmpty();
   }
 

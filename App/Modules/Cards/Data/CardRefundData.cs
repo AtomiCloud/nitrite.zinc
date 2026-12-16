@@ -43,6 +43,15 @@ public class CardRefundData
 
   public int Attempts { get; set; }
 
+  // the KTMB-cancellation confirmation (tin's terminator run id + when) that made this refund payable
+  [MaxLength(64)]
+  public string? KtmbAttemptId { get; set; }
+
+  public DateTime? KtmbConfirmedAt { get; set; }
+
+  // request-id generation: 0 = "ssr_{Id}", n = "ssr_{Id}_{n}" (a new key only after an authoritative failure)
+  public int Generation { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

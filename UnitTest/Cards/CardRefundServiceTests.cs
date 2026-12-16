@@ -32,6 +32,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
       BookingId = bookingId,
       UserId = "user-1",
       Amount = amount,
+      CapturedAmount = 100m,
       Status = CardRefundStatus.Due,
       IntentId = "int_1",
       SavedCardId = Guid.NewGuid(),
@@ -42,7 +43,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
     return Task.FromResult(((CardRefund?)r).ToResult());
   }
 
-  public Task<Result<CardRefund?>> StartRequest(Guid bookingId)
+  public Task<Result<CardRefund?>> StartRequest(Guid bookingId, string attemptId)
   {
     var r = this.Rows.FirstOrDefault(x => x.BookingId == bookingId && x.Status == CardRefundStatus.Due);
     if (r == null)
@@ -70,12 +71,23 @@ public sealed class FakeRefundRepo : ICardRefundRepository
     return Task.FromResult(((CardRefund?)moved).ToResult());
   }
 
-  public Task<Result<bool>> Reopen(Guid id)
+  public bool? LastReopenNewKey;
+
+  public Task<Result<bool>> Reopen(Guid id, bool newRequestId = false)
   {
     var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Status == CardRefundStatus.Failed);
     if (r == null)
       return Task.FromResult(false.ToResult());
-    this.Put(r with { Status = CardRefundStatus.Requested, Attempts = 0 });
+    this.LastReopenNewKey = newRequestId;
+    this.Put(
+      r with
+      {
+        Status = CardRefundStatus.Requested,
+        Attempts = 0,
+        Generation = newRequestId ? r.Generation + 1 : r.Generation,
+        AirwallexRefundId = newRequestId ? null : r.AirwallexRefundId,
+      }
+    );
     return Task.FromResult(true.ToResult());
   }
 
@@ -90,7 +102,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public Task<Result<IReadOnlyList<CardRefund>>> ListOpen(DateTime olderThan, int limit)
   {
-    IReadOnlyList<CardRefund> l = this.Rows.Where(r => r.Status == CardRefundStatus.Requested && r.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(r.Id)).Take(limit).ToList();
+    IReadOnlyList<CardRefund> l = this.Rows.Where(r => r.Status is CardRefundStatus.Requested or CardRefundStatus.Accepted && r.UpdatedAt < olderThan && !this.Backoffs.ContainsKey(r.Id)).Take(limit).ToList();
     return Task.FromResult(l.ToResult());
   }
 
@@ -143,7 +155,7 @@ public class CardRefundServiceTests
     public async Task<CardRefund> Requested(decimal amount = 18m)
     {
       await this.Repo.RecordDue(this.BookingId, amount);
-      return (await this.Repo.StartRequest(this.BookingId)).SuccessOrDefault()!;
+      return (await this.Repo.StartRequest(this.BookingId, "run-1")).SuccessOrDefault()!;
     }
   }
 
@@ -234,14 +246,14 @@ public class CardRefundServiceTests
     var gid = h.Repo.Rows.Single().AirwallexRefundId!;
     h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled) with { Arn = "ARN123" };
 
-    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED", "ARN123")).Should().BeTrue();
+    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED")).Should().Be(RefundEventResult.Applied);
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
     h.Repo.Rows.Single().Arn.Should().Be("ARN123");
 
     h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Accepted);
-    (await h.Svc.OnEvent(r.RequestId, gid, "ACCEPTED", null)).Should().BeFalse("backwards");
+    (await h.Svc.OnEvent(r.RequestId, gid, "ACCEPTED")).Should().Be(RefundEventResult.Ignored, "backwards");
     h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
-    (await h.Svc.OnEvent(r.RequestId, gid, "FAILED", null)).Should().BeFalse("a settled refund never fails");
+    (await h.Svc.OnEvent(r.RequestId, gid, "FAILED")).Should().Be(RefundEventResult.Ignored, "a settled refund never fails");
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
   }
 
@@ -254,7 +266,7 @@ public class CardRefundServiceTests
     var h = new Harness();
     await h.Requested();
 
-    (await h.Svc.OnEvent(requestId, "rf_1", "SETTLED", null)).Should().BeFalse();
+    (await h.Svc.OnEvent(requestId, "rf_1", "SETTLED")).Should().Be(RefundEventResult.Ignored);
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
   }
 
@@ -273,7 +285,7 @@ public class CardRefundServiceTests
     var gid = row.AirwallexRefundId!;
     h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled) with { PaymentIntentId = intent, Amount = amount, Currency = currency, RequestId = request ?? r.RequestId };
 
-    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED", null)).Should().BeFalse();
+    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED")).Should().Be(RefundEventResult.Ignored);
 
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
   }
@@ -286,7 +298,7 @@ public class CardRefundServiceTests
     await h.Svc.Send(r);
     h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Requested };
 
-    (await h.Svc.OnEvent(r.RequestId, "rf_someone_else", "SETTLED", null)).Should().BeFalse();
+    (await h.Svc.OnEvent(r.RequestId, "rf_someone_else", "SETTLED")).Should().Be(RefundEventResult.Ignored);
 
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
   }
@@ -313,7 +325,7 @@ public class CardRefundServiceTests
     await h.Svc.Send(r);
 
     h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
-    await h.Svc.OnEvent(r.RequestId, h.Repo.Rows.Single().AirwallexRefundId, "FAILED", null);
+    await h.Svc.OnEvent(r.RequestId, h.Repo.Rows.Single().AirwallexRefundId, "FAILED");
 
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
     (await h.Svc.List(CardRefundStatus.Failed, 10)).SuccessOrDefault()!.Should().ContainSingle();
@@ -358,12 +370,169 @@ public class CardRefundServiceTests
   {
     var h = new Harness();
     var r = await h.Requested();
-    (await h.Svc.AdminRetry(r.Id)).SuccessOrDefault().Should().BeFalse("it is not Failed");
+    (await h.Svc.AdminRetry(r.Id)).SuccessOrDefault().Should().BeNull("it is not Failed: nothing was sent");
 
-    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Failed };
-    (await h.Svc.AdminRetry(r.Id)).SuccessOrDefault().Should().BeTrue();
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Failed, FailureReason = "gateway_unreachable" };
+    (await h.Svc.AdminRetry(r.Id)).SuccessOrDefault().Should().Be(CardRefundStatus.Accepted, "the real outcome is returned");
 
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
     h.Gw.Refunds.Should().Contain(r.RequestId);
+  }
+
+  // ---- review round: webhooks, polling, admin retry ----
+
+  [Fact]
+  public async Task A_webhook_the_gateway_cannot_confirm_now_is_not_acknowledged()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    var gid = h.Repo.Rows.Single().AirwallexRefundId!;
+    h.Gw.GetRefundAnswer = _ => new RefundOutcome { Kind = RefundKind.Unknown };
+
+    (await h.Svc.OnEvent(r.RequestId, gid, "FAILED")).Should().Be(RefundEventResult.Retry, "the gateway redelivers it; nothing is forgotten");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
+  }
+
+  [Theory]
+  [InlineData("ssr_0123456789abcdef0123456789abcdef", true, 0)]
+  [InlineData("ssr_0123456789abcdef0123456789abcdef_3", true, 3)]
+  [InlineData("ssr_0123456789abcdef0123456789abcdef_0", false, 0)]
+  [InlineData("ssr_0123456789abcdef0123456789abcdef_x", false, 0)]
+  [InlineData("ssr_0123456789abcdef0123456789abcdefZ", false, 0)]
+  [InlineData("ssr_short", false, 0)]
+  public void Request_ids_carry_the_generation(string requestId, bool ok, int generation)
+  {
+    CardRefundService.TryParseRequestId(requestId, out _, out var g).Should().Be(ok);
+    if (ok)
+      g.Should().Be(generation);
+  }
+
+  [Fact]
+  public async Task A_later_generation_has_its_own_request_id_and_an_event_of_the_old_one_is_ignored()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    var gid = h.Repo.Rows.Single().AirwallexRefundId!;
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Generation = 1, AirwallexRefundId = null, Status = CardRefundStatus.Requested };
+
+    h.Repo.Rows[0].RequestId.Should().Be(r.RequestId + "_1");
+    (await h.Svc.OnEvent(r.RequestId, gid, "SETTLED")).Should().Be(RefundEventResult.Ignored, "the old generation's refund proves nothing about the new one");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+  }
+
+  [Fact]
+  public async Task A_create_answer_without_our_request_id_is_not_taken_as_our_refund()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Gw.RefundAnswer = x => h.Gw.Seen("rf_x", RefundKind.Created, CardRefundStatus.Accepted) with { PaymentIntentId = x.IntentId, Amount = x.Amount, RequestId = null };
+
+    await h.Svc.Send(r);
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+    h.Repo.Rows.Single().AirwallexRefundId.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task The_worker_polls_an_accepted_refund_until_the_gateway_settles_it()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Accepted);
+
+    (await h.Svc.RetryOpen(DateTime.UtcNow.AddMinutes(1))).Should().Be(0, "still RECEIVED: not final");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
+    h.Repo.Backoffs.Should().ContainKey(r.Id, "it is looked at again later, not hammered");
+
+    h.Repo.Backoffs.Clear();
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled) with { Arn = "ARN9" };
+    (await h.Svc.RetryOpen(DateTime.UtcNow.AddMinutes(1))).Should().Be(1);
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
+    h.Repo.Rows.Single().Arn.Should().Be("ARN9");
+  }
+
+  [Fact]
+  public async Task A_refund_the_gateway_later_fails_reaches_the_failed_worklist_even_if_the_webhook_never_came()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
+
+    (await h.Svc.RetryOpen(DateTime.UtcNow.AddMinutes(1))).Should().Be(1);
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    (await h.Svc.List(CardRefundStatus.Failed, 10)).SuccessOrDefault()!.Should().ContainSingle();
+  }
+
+  private static async Task<(Harness H, CardRefund R)> ProviderFailed(Harness h)
+  {
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Refused);
+    await h.Svc.OnEvent(r.RequestId, h.Repo.Rows.Single().AirwallexRefundId, "FAILED");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    return (h, r);
+  }
+
+  [Fact]
+  public async Task Admin_retry_after_the_gateway_failed_the_refund_uses_a_NEW_request_id_once_the_amount_is_reconciled()
+  {
+    var (h, r) = await ProviderFailed(new Harness());
+    h.Gw.RefundedTotal = 0m; // the failed refund does not count: nothing was paid out
+    h.Gw.GetRefundAnswer = id => h.Gw.Seen(id, RefundKind.Created, CardRefundStatus.Settled);
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.SuccessOrDefault().Should().Be(CardRefundStatus.Accepted, "the real outcome is returned");
+    h.Repo.LastReopenNewKey.Should().BeTrue();
+    h.Gw.Refunds.Should().Equal(r.RequestId, r.RequestId + "_1");
+    h.Repo.Rows.Single().Generation.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task Admin_retry_is_refused_when_the_payments_refunds_already_cover_the_amount()
+  {
+    var (h, r) = await ProviderFailed(new Harness());
+    h.Gw.RefundedTotal = 90m; // captured 100: only 10 is still outstanding, 18 is owed
+    h.Gw.Refunds.Clear();
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Code.Should().Be(CardCodes.RefundOutstanding);
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed, "nothing was reopened or sent");
+    h.Gw.Refunds.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Admin_retry_waits_when_the_gateways_refunds_cannot_be_read()
+  {
+    var (h, r) = await ProviderFailed(new Harness());
+    h.Gw.RefundedTotal = null;
+    h.Gw.Refunds.Clear();
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Kind.Should().Be(CardFailureKind.Unavailable);
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    h.Gw.Refunds.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Admin_retry_of_an_ambiguous_failure_keeps_the_same_request_id()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Failed, FailureReason = "gateway_unreachable" };
+
+    (await h.Svc.AdminRetry(r.Id)).IsSuccess().Should().BeTrue();
+
+    h.Repo.LastReopenNewKey.Should().BeFalse();
+    h.Gw.Refunds.Should().Equal(r.RequestId);
+    h.Repo.Rows.Single().Generation.Should().Be(0);
   }
 }

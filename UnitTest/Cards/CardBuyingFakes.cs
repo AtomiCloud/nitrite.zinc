@@ -365,6 +365,11 @@ public sealed class FakePayGateway : ICardPaymentGateway
 
   public Task<RefundOutcome> GetRefund(string gatewayRefundId) => Task.FromResult(this.GetRefundAnswer(gatewayRefundId));
 
+  // what every non-failed refund of the intent already adds up to (null = cannot be read now)
+  public decimal? RefundedTotal = 0m;
+
+  public Task<decimal?> RefundedSoFar(string intentId) => Task.FromResult(this.RefundedTotal);
+
   public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
 
   public Task<CaptureOutcome> Capture(CardCharge charge)

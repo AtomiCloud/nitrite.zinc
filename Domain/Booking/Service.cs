@@ -503,6 +503,26 @@ public class BookingService(
     return result;
   }
 
+  // The transaction reads before it takes the per-user lock, so a concurrent writer that commits in between makes
+  // PostgreSQL refuse the lock (40001). That is not a failure: run again on a fresh snapshot. Still refused after a few
+  // tries = busy: a retryable 503 (never the raw database error).
+  private async Task<Result<T>> RetrySerialization<T>(Func<Task<Result<T>>> run)
+  {
+    var result = await run();
+    for (var retry = 0; retry < 3 && result.IsFailure() && IsSerializationFailure(result.FailureOrDefault()); retry++)
+    {
+      repo.ForgetTracked();
+      result = await run();
+    }
+    return result.IsFailure() && IsSerializationFailure(result.FailureOrDefault())
+      ? new Domain.Card.CardOperationException(
+        Domain.Card.CardFailureKind.Unavailable,
+        Domain.Card.CardCodes.DependencyUnavailable,
+        "The system is busy: try again shortly"
+      )
+      : result;
+  }
+
   private static bool IsSerializationFailure(Exception? e)
   {
     for (var x = e; x != null; x = x.InnerException)
@@ -853,8 +873,8 @@ public class BookingService(
   // read and the write run in ONE transaction, mirroring the cost capture.
   public Task<Result<BookingKtmbRefund?>> RecordKtmbRefund(Guid id, BookingKtmbRefund refund)
   {
-    // card booking: KTMB confirmed, so the refund to the card is now owed (Due -> Requested)
-    Domain.Card.CardRefund? request = null;
+    // NEVER moves a card refund: a refund-policy QUOTE (or a backfill of an old termination) is not proof that KTMB
+    // cancelled the ticket. Only ConfirmKtmbCancellation does that.
     return transaction.Start(
       () =>
         repo.Get(null, id)
@@ -875,26 +895,50 @@ public class BookingService(
                 }
               )
               .NullToError(id.ToString())
-              .ThenAwait(async _ =>
-              {
-                if (IsCard(b) && cardRefunds != null)
-                {
-                  var started = await cardRefunds.StartRequest(id);
-                  if (started.IsFailure())
-                    return (Result<BookingKtmbRefund?>)started.FailureOrDefault()!;
-                  request = started.SuccessOrDefault();
-                }
-                return (Result<BookingKtmbRefund?>)(BookingKtmbRefund?)refund;
-              });
+              .Then(_ => (BookingKtmbRefund?)refund, Errors.MapNone);
           })
-      )
-      // after the commit: the gateway refund (idempotent request id; the worker finishes it after a crash)
-      .DoAwait(DoType.Ignore, async _ =>
-      {
-        if (request != null && cardRefunds != null)
-          await cardRefunds.Send(request);
-        return new Unit().ToResult();
-      });
+      );
+  }
+
+  // tin's terminator reports that KTMB CONFIRMED the cancellation of this Terminated booking's ticket. For a card
+  // booking this is the durable proof that makes the refund to the card payable (Due -> Requested, in one
+  // transaction under the per-user lock); the gateway refund is sent after the commit and the worker finishes it
+  // after a crash. Idempotent: a repeat (any attempt id) changes nothing and answers where the refund is.
+  // null = no such booking. The amount KTMB refunded is a separate, optional upsert (RecordKtmbRefund).
+  public async Task<Result<KtmbCancellationConfirmation?>> ConfirmKtmbCancellation(Guid id, string attemptId)
+  {
+    Domain.Card.CardRefund? request = null;
+    var result = await this.RetrySerialization(() =>
+    {
+      request = null;
+      return transaction.Start(
+        () =>
+          repo.Get(null, id)
+            .ThenAwait<Booking?, KtmbCancellationConfirmation?>(async b =>
+            {
+              if (b == null)
+                return (KtmbCancellationConfirmation?)null;
+              if (b.Principal.Status.Status != BookStatus.Terminated)
+                return new InvalidBookingOperationException(
+                  "A KTMB cancellation can only be confirmed for a Terminated booking",
+                  b.Principal.Status.Status,
+                  BookingOperations.Terminate
+                );
+              if (!IsCard(b) || cardRefunds == null)
+                return new KtmbCancellationConfirmation { RefundStatus = null };
+              var started = await cardRefunds.StartRequest(id, attemptId);
+              if (started.IsFailure())
+                return started.FailureOrDefault()!;
+              request = started.SuccessOrDefault();
+              var now = request ?? (await cardRefunds.ForBooking(id)).SuccessOrDefault();
+              return new KtmbCancellationConfirmation { RefundStatus = now?.Status.ToString() };
+            })
+      );
+    });
+    // after the commit: the gateway refund (idempotent request id; the worker finishes it after a crash)
+    if (result.IsSuccess() && request != null && cardRefunds != null)
+      await cardRefunds.Send(request);
+    return result;
   }
 
   public Task<Result<IEnumerable<BookingKtmbCostMissing>>> ListMissingKtmbRefund(
@@ -1248,8 +1292,10 @@ public class BookingService(
   {
     // card booking: the refund due (total - termination fee) is recorded in THIS transaction
     Domain.Card.CardRefund? due = null;
-    return transaction
-      .Start(
+    return this.RetrySerialization(() =>
+      {
+        due = null;
+        return transaction.Start(
         () =>
           repo
           // get booking
@@ -1335,7 +1381,8 @@ public class BookingService(
             .NullToError(id.ToString())
             // Re-retrieve full booking
             .ThenAwait(x => repo.Get(null, x.Id))
-      )
+        );
+      })
       .NullToError(id.ToString())
       // terminate the booking in KTMB through tin
       .DoAwait(

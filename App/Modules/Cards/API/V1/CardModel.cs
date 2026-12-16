@@ -33,6 +33,9 @@ public record CardChargeRes(Guid Id, Guid BookingId, string State, decimal Amoun
 // admin worklist row: ids and amounts only, never card or personal data
 public record CardRefundRes(Guid Id, Guid BookingId, string Status, decimal Amount, string? FailureReason, int Attempts, DateTime UpdatedAt);
 
+// the real outcome of an admin refund retry: Reopened=false when the refund was not Failed (nothing was sent)
+public record CardRefundRetryRes(bool Reopened, string? Status);
+
 public static class CardMapper
 {
   public static CardRefundRes ToRes(this CardRefund r) =>

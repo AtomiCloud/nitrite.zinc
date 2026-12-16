@@ -37,8 +37,28 @@ public record CardRefund
   public DateTime CreatedAt { get; init; }
   public DateTime UpdatedAt { get; init; }
 
-  // idempotency key at the gateway ("ssr_{refundId}")
-  public string RequestId => $"ssr_{this.Id:N}";
+  // how much the charge captured (the ceiling for any refund of it)
+  public decimal CapturedAmount { get; init; }
+
+  // 0 until an admin re-issues the refund after the gateway AUTHORITATIVELY failed it (and the outstanding amount was
+  // reconciled): every generation has its own request id, so the gateway cannot answer with the consumed one
+  public int Generation { get; init; }
+
+  // idempotency key at the gateway: "ssr_{refundId}" for the first generation, "ssr_{refundId}_{n}" after
+  public string RequestId => this.Generation == 0 ? $"ssr_{this.Id:N}" : $"ssr_{this.Id:N}_{this.Generation}";
+}
+
+// what happened to a refund event
+public enum RefundEventResult
+{
+  // moved the refund (or it already was where the gateway says)
+  Applied,
+
+  // not ours / stale / backwards: acknowledge it
+  Ignored,
+
+  // could not decide now (gateway or database trouble): do NOT acknowledge, the gateway redelivers
+  Retry,
 }
 
 public enum RefundKind
@@ -76,9 +96,10 @@ public interface ICardRefundRepository
   // charge is Captured. Idempotent (an existing row is returned). null = no Captured charge.
   Task<Result<CardRefund?>> RecordDue(Guid bookingId, decimal amount);
 
-  // INSIDE the caller's transaction, under the per-user lock: Due -> Requested. null = nothing due
-  // (not a card booking, already requested, or nothing was recorded).
-  Task<Result<CardRefund?>> StartRequest(Guid bookingId);
+  // INSIDE the caller's transaction, under the per-user lock: Due -> Requested, recording which KTMB-cancellation
+  // confirmation (attemptId) made it payable. null = nothing due (not a card booking, already requested, or nothing
+  // was recorded).
+  Task<Result<CardRefund?>> StartRequest(Guid bookingId, string attemptId);
 
   Task<Result<CardRefund?>> Get(Guid id);
 
@@ -88,13 +109,15 @@ public interface ICardRefundRepository
   // Returns the row after the move, null when nothing moved (already there, or a stale / backwards event).
   Task<Result<CardRefund?>> Apply(Guid id, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason);
 
-  // admin: Failed -> Requested (attempts reset). false = it was not Failed.
-  Task<Result<bool>> Reopen(Guid id);
+  // admin: Failed -> Requested (attempts reset). newRequestId: also moves to the next request-id generation.
+  // false = it was not Failed.
+  Task<Result<bool>> Reopen(Guid id, bool newRequestId = false);
 
   // true for exactly one caller (the one that may send the "refund sent" email)
   Task<Result<bool>> ClaimEmail(Guid id);
 
-  // Requested refunds not touched since `olderThan` whose back-off is due
+  // Requested refunds (the gateway has not got them yet) and Accepted ones (it has, but they are not final) not
+  // touched since `olderThan` whose back-off is due
   Task<Result<IReadOnlyList<CardRefund>>> ListOpen(DateTime olderThan, int limit);
 
   Task<Result<IReadOnlyList<CardRefund>>> ListByStatus(CardRefundStatus status, int limit);
@@ -121,19 +144,23 @@ public interface ICardRefunds
 {
   Task<Result<CardRefund?>> RecordDue(Guid bookingId, decimal amount);
 
-  Task<Result<CardRefund?>> StartRequest(Guid bookingId);
+  Task<Result<CardRefund?>> StartRequest(Guid bookingId, string attemptId);
 
   // AFTER the commit; never throws
   Task Send(CardRefund refund);
 
-  // a refund.* webhook for an "ssr_" request id; false = unknown / stale (acknowledge anyway)
-  Task<bool> OnEvent(string requestId, string? gatewayRefundId, string status, string? arn);
+  // a refund.* webhook for an "ssr_" request id
+  Task<RefundEventResult> OnEvent(string requestId, string? gatewayRefundId, string status);
+
+  // the refund of a booking (null = none)
+  Task<Result<CardRefund?>> ForBooking(Guid bookingId);
 
   // the worker: finish Requested refunds a crash or an outage left open
   Task<int> RetryOpen(DateTime olderThan, int limit = 50);
 
-  // admin: Failed -> Requested and send again
-  Task<Result<bool>> AdminRetry(Guid id);
+  // admin: send a Failed refund again. The same request id while the failure is ambiguous; a NEW one only after the
+  // gateway authoritatively failed it and the outstanding amount was reconciled. Returns the status it ended in.
+  Task<Result<CardRefundStatus?>> AdminRetry(Guid id);
 
   Task<Result<IReadOnlyList<CardRefund>>> List(CardRefundStatus status, int limit);
 
@@ -156,7 +183,9 @@ public class CardRefundService(
 
   public Task<Result<CardRefund?>> RecordDue(Guid bookingId, decimal amount) => refunds.RecordDue(bookingId, amount);
 
-  public Task<Result<CardRefund?>> StartRequest(Guid bookingId) => refunds.StartRequest(bookingId);
+  public Task<Result<CardRefund?>> StartRequest(Guid bookingId, string attemptId) => refunds.StartRequest(bookingId, attemptId);
+
+  public Task<Result<CardRefund?>> ForBooking(Guid bookingId) => refunds.GetForBooking(bookingId);
 
   public Task<Result<IReadOnlyList<CardRefund>>> List(CardRefundStatus status, int limit) =>
     refunds.ListByStatus(status, limit);
@@ -169,7 +198,7 @@ public class CardRefundService(
     && o.PaymentIntentId == r.IntentId
     && o.Amount == r.Amount
     && o.Currency == "SGD"
-    && (o.RequestId == null || o.RequestId == r.RequestId);
+    && o.RequestId == r.RequestId;
 
   public async Task Send(CardRefund refund)
   {
@@ -235,38 +264,60 @@ public class CardRefundService(
       logger.LogError("Could not send the refund-sent email for refund {RefundId} ({Type})", r.Id, sent.FailureOrDefault()?.GetType().Name);
   }
 
+  // "ssr_{refundId:N}" or "ssr_{refundId:N}_{generation}"
+  public static bool TryParseRequestId(string requestId, out Guid id, out int generation)
+  {
+    id = Guid.Empty;
+    generation = 0;
+    if (!requestId.StartsWith("ssr_", StringComparison.Ordinal) || requestId.Length < 36)
+      return false;
+    if (!Guid.TryParseExact(requestId[4..36], "N", out id))
+      return false;
+    if (requestId.Length == 36)
+      return true;
+    return requestId[36] == '_' && int.TryParse(requestId[37..], out generation) && generation > 0;
+  }
+
   // The event only says WHICH refund to look at: the status that is applied is what the gateway answers when asked
   // about that refund id, and only when the answer is ours (intent, amount, currency, request id).
-  public async Task<bool> OnEvent(string requestId, string? gatewayRefundId, string status, string? arn)
+  public async Task<RefundEventResult> OnEvent(string requestId, string? gatewayRefundId, string status)
   {
-    if (!requestId.StartsWith("ssr_", StringComparison.Ordinal) || !Guid.TryParseExact(requestId[4..], "N", out var id))
-      return false;
+    if (!TryParseRequestId(requestId, out var id, out var generation))
+      return RefundEventResult.Ignored;
     if (string.IsNullOrWhiteSpace(gatewayRefundId) || Map(status) == null)
-      return false;
+      return RefundEventResult.Ignored;
     var row = await refunds.Get(id);
-    if (row.IsFailure() || row.SuccessOrDefault() is not { } ours)
-      return false;
+    if (row.IsFailure())
+      return RefundEventResult.Retry;
+    if (row.SuccessOrDefault() is not { } ours)
+      return RefundEventResult.Ignored;
+    if (ours.Generation != generation)
+    {
+      logger.LogWarning("Refund {RefundId}: an event of an earlier request generation was ignored", id);
+      return RefundEventResult.Ignored;
+    }
     if (ours.AirwallexRefundId != null && ours.AirwallexRefundId != gatewayRefundId)
     {
       logger.LogError("Refund {RefundId}: an event for another gateway refund id was ignored", id);
-      return false;
+      return RefundEventResult.Ignored;
     }
+    // the event only says WHICH refund to look at; what is applied is what the gateway answers
     var seen = await gateway.GetRefund(gatewayRefundId);
     if (seen.Kind == RefundKind.Unknown)
-      return false;
+      return RefundEventResult.Retry;
     if (seen.RefundId != gatewayRefundId || !IsOurs(ours, seen))
     {
-      logger.LogError("Refund {RefundId}: an event whose refund is not ours (intent, amount or currency) was ignored", id);
-      return false;
+      logger.LogError("Refund {RefundId}: an event whose refund is not ours (id, intent, amount, currency or request) was ignored", id);
+      return RefundEventResult.Ignored;
     }
     var to = seen.Kind == RefundKind.Refused ? CardRefundStatus.Failed : seen.Status;
-    var moved = await refunds.Apply(id, to, gatewayRefundId, seen.Arn ?? arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
+    var moved = await refunds.Apply(id, to, gatewayRefundId, seen.Arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
     if (moved.IsFailure())
-      return false;
+      return RefundEventResult.Retry;
     if (to == CardRefundStatus.Failed && moved.SuccessOrDefault() != null)
       logger.LogError("Refund {RefundId} ended as failed at the gateway", id);
     await this.Moved(moved);
-    return moved.SuccessOrDefault() != null;
+    return moved.SuccessOrDefault() != null ? RefundEventResult.Applied : RefundEventResult.Ignored;
   }
 
   // gateway status -> ours; null = a status we do not act on
@@ -293,6 +344,7 @@ public class CardRefundService(
     var n = 0;
     foreach (var r in list.SuccessOrDefault()!)
     {
+      // a refund the gateway holds is POLLED until it is final (settled / failed): a webhook may never arrive
       if (r.AirwallexRefundId != null)
       {
         var seen = await gateway.GetRefund(r.AirwallexRefundId);
@@ -303,25 +355,57 @@ public class CardRefundService(
         else
           await refunds.Apply(r.Id, CardRefundStatus.Failed, null, null, seen.Reason);
       }
-      else
+      else if (r.Status == CardRefundStatus.Requested)
         await this.Send(r);
       var again = await refunds.Get(r.Id);
-      if (again.IsSuccess() && again.SuccessOrDefault() is { Status: not CardRefundStatus.Requested })
-        n++;
+      if (again.IsSuccess() && again.SuccessOrDefault() is { } now)
+      {
+        if (now.Status != r.Status)
+          n++;
+        else if (now.Status == CardRefundStatus.Accepted)
+          await refunds.Backoff(r.Id);
+      }
     }
     return n;
   }
 
-  public async Task<Result<bool>> AdminRetry(Guid id)
+  public async Task<Result<CardRefundStatus?>> AdminRetry(Guid id)
   {
-    var reopened = await refunds.Reopen(id);
-    if (reopened.IsFailure() || !reopened.SuccessOrDefault())
-      return reopened;
+    var got = await refunds.Get(id);
+    if (got.IsFailure())
+      return got.FailureOrDefault()!;
+    if (got.SuccessOrDefault() is not { Status: CardRefundStatus.Failed } failed)
+      return (CardRefundStatus?)null;
+    // The gateway AUTHORITATIVELY failed it (it created the refund and says FAILED, or rejected it outright): its
+    // request id is consumed, so a retry needs a NEW one - but only once the outstanding amount is reconciled, so a
+    // refund that actually went through by another route is never paid twice. An ambiguous failure keeps its key
+    // (the gateway answers a replay with whatever it already did).
+    var authoritative = failed.AirwallexRefundId != null || failed.FailureReason == "gateway_rejected";
+    if (authoritative)
+    {
+      if (failed.IntentId == null)
+        return new CardOperationException(CardFailureKind.Conflict, CardCodes.RefundOutstanding, "The refund has no payment to refund against");
+      var so = await gateway.RefundedSoFar(failed.IntentId);
+      if (so == null)
+        return new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "The refunds of this payment cannot be read now: try again shortly");
+      if (failed.CapturedAmount - so.Value < failed.Amount)
+        return new CardOperationException(
+          CardFailureKind.Conflict,
+          CardCodes.RefundOutstanding,
+          "The payment's refunds already cover this amount: nothing more is owed to the card"
+        );
+    }
+    var reopened = await refunds.Reopen(id, newRequestId: authoritative);
+    if (reopened.IsFailure())
+      return reopened.FailureOrDefault()!;
+    if (!reopened.SuccessOrDefault())
+      return (CardRefundStatus?)null;
     var r = await refunds.Get(id);
     if (r.IsSuccess() && r.SuccessOrDefault() is { } row)
       await this.Send(row);
-    logger.LogWarning("Admin retried refund {RefundId}", id);
-    return true;
+    logger.LogWarning("Admin retried refund {RefundId} ({Key})", id, authoritative ? "new request id" : "same request id");
+    var final = await refunds.Get(id);
+    return final.IsFailure() ? final.FailureOrDefault()! : final.SuccessOrDefault()?.Status;
   }
 
   public async Task NotifyTerminated(Booking.Booking booking, CardRefund refund)

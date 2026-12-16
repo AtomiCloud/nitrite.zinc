@@ -110,6 +110,10 @@ public interface IBookingService
   // the stored values; null when the booking does not exist
   Task<Result<BookingKtmbRefund?>> RecordKtmbRefund(Guid id, BookingKtmbRefund refund);
 
+  // tin's terminator: KTMB CONFIRMED the cancellation of this Terminated booking. Makes a card booking's refund
+  // payable (Due -> Requested) and sends it. Idempotent; null = no such booking; 409 unless the booking is Terminated
+  Task<Result<KtmbCancellationConfirmation?>> ConfirmKtmbCancellation(Guid id, string attemptId);
+
   // the tin refund-backfill worklist: Terminated bookings with a recorded
   // actual KTMB cost but no captured KTMB refund yet, oldest CompletedAt first
   Task<Result<IEnumerable<BookingKtmbCostMissing>>> ListMissingKtmbRefund(int limit, int skip);

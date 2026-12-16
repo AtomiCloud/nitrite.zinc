@@ -226,6 +226,9 @@ public interface ICardPaymentGateway
   // what the gateway says about a refund it already accepted
   Task<RefundOutcome> GetRefund(string gatewayRefundId);
 
+  // the total of every refund of this payment that did NOT fail (whoever issued it); null = cannot be read now
+  Task<decimal?> RefundedSoFar(string intentId);
+
   // cancel an authorisation ("ssv_{chargeId}"); true when the gateway confirms it is cancelled
   Task<bool> Void(Guid chargeId, string intentId);
 

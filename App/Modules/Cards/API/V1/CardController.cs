@@ -58,24 +58,24 @@ public class CardController(
     return this.ReturnResult(r);
   }
 
-  // admin worklist: refunds in a status (Failed, Requested, ...)
+  // admin worklist: refunds in a status (Failed, Requested, ...). Support access: stays available when new card
+  // activity (Card.Enabled) is switched off, because refunds owed to cards keep being worked either way.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("refunds")]
   public async Task<ActionResult<IEnumerable<CardRefundRes>>> Refunds([FromQuery] string status = "Failed", [FromQuery] int limit = 100)
   {
     if (!Enum.TryParse<CardRefundStatus>(status, true, out var st))
       return this.BadRequest("Unknown refund status");
-    var r = await this
-      .Enabled()
-      .ThenAwait(_ => refunds.List(st, Math.Clamp(limit, 1, 500)))
-      .Then(l => l.Select(x => x.ToRes()), Errors.MapNone);
+    var r = (await refunds.List(st, Math.Clamp(limit, 1, 500))).Then(l => l.Select(x => x.ToRes()), Errors.MapNone);
     return this.ReturnResult(r);
   }
 
-  // admin: send a Failed refund again (same request id, so the gateway never doubles it)
+  // admin: send a Failed refund again. The same request id while the failure is ambiguous; a new one only after the
+  // gateway authoritatively failed it and the outstanding amount was reconciled. Answers what really happened
+  // (Reopened=false: it was not Failed; Status: where it ended). Stays available when Card.Enabled is off.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refunds/{id:guid}/retry")]
-  public async Task<ActionResult<bool>> RetryRefund(Guid id)
+  public async Task<ActionResult<CardRefundRetryRes>> RetryRefund(Guid id)
   {
-    var r = await this.Enabled().ThenAwait(_ => refunds.AdminRetry(id));
+    var r = (await refunds.AdminRetry(id)).Then(s => new CardRefundRetryRes(s != null, s?.ToString()), Errors.MapNone);
     return this.ReturnResult(r);
   }
 

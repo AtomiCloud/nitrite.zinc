@@ -323,6 +323,23 @@ public class AirwallexCardPaymentGateway(
     }
   }
 
+  public async Task<decimal?> RefundedSoFar(string intentId)
+  {
+    try
+    {
+      var l = await client.ListRefundsByPaymentIntent(intentId);
+      if (l.IsFailure())
+        return null;
+      // a status we do not know counts as refunded: the safe side of "do not pay twice"
+      return l.SuccessOrDefault()!.Where(x => x.Currency == Currency && CardRefundService.Map(x.Status ?? "") != CardRefundStatus.Failed).Sum(x => x.Amount);
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Reading the refunds of an intent failed ({Type})", e.GetType().Name);
+      return null;
+    }
+  }
+
   // the gateway listing is the proof of whether a create took effect
   private async Task<RefundOutcome> FindByRequest(CardRefund refund)
   {

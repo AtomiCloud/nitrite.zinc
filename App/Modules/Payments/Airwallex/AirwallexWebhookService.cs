@@ -133,13 +133,22 @@ public class AirwallexWebhookService(
   private async Task<Result<Unit>> ProcessCardRefund(AirwallexEvent evt)
   {
     var o = evt.Data.Object;
-    var moved = cardRefunds != null && await cardRefunds.OnEvent(o.RequestId ?? string.Empty, o.Id, RefundEventStatus(evt), o.AcquirerReferenceNumber);
+    var result = cardRefunds == null
+      ? Domain.Card.RefundEventResult.Ignored
+      : await cardRefunds.OnEvent(o.RequestId ?? string.Empty, o.Id, RefundEventStatus(evt));
     logger.LogInformation(
       "Airwallex card refund event '{Name}' for request '{RequestId}': {Outcome}",
       evt.Name,
       o.RequestId,
-      moved ? "applied" : "ignored (stale or unknown)"
+      result
     );
+    // could not decide now: not acknowledged, so the gateway delivers it again (the poller also finishes it)
+    if (result == Domain.Card.RefundEventResult.Retry)
+      return new Domain.Card.CardOperationException(
+        Domain.Card.CardFailureKind.Unavailable,
+        Domain.Card.CardCodes.DependencyUnavailable,
+        "The refund event could not be settled now: try again shortly"
+      );
     return new Unit();
   }
 

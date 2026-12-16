@@ -1252,7 +1252,7 @@ public class CardCaptureEndToEndTests
     var dueRes = await svc.RecordDue(id, amount);
     dueRes.IsSuccess().Should().BeTrue(dueRes.FailureOrDefault()?.ToString());
     dueRes.SuccessOrDefault().Should().NotBeNull("the charge is Captured");
-    return (id, (await svc.StartRequest(id)).SuccessOrDefault()!);
+    return (id, (await svc.StartRequest(id, "run-1")).SuccessOrDefault()!);
   }
 
   [Fact]
@@ -1287,8 +1287,8 @@ public class CardCaptureEndToEndTests
     using (var http = new HttpClient())
       await http.PostAsJsonAsync(Fake + "/_fake/webhook", new { name = "refund.settled", objectId = gid });
 
-    (await svc.OnEvent(r.RequestId, gid, "SETTLED", null)).Should().BeTrue();
-    (await svc.OnEvent(r.RequestId, gid, "FAILED", null)).Should().BeFalse("the gateway says it is settled");
+    (await svc.OnEvent(r.RequestId, gid, "SETTLED")).Should().Be(RefundEventResult.Applied);
+    (await svc.OnEvent(r.RequestId, gid, "FAILED")).Should().Be(RefundEventResult.Ignored, "the gateway says it is settled");
 
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
     row.Status.Should().Be((byte)CardRefundStatus.Settled);
@@ -1391,5 +1391,94 @@ public class CardCaptureEndToEndTests
     (await guard.EnsureSettled(w.User)).IsFailure().Should().BeTrue();
     await svc.Send(r);
     (await guard.EnsureSettled(w.User)).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task Confirming_the_cancellation_is_the_only_move_from_Due_and_is_recorded_once()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var id = await Buying(w);
+    await w.Settle.Capture((await w.Settle.BeginCompletion(id, null)).SuccessOrDefault()!.Capture!);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Terminated, id);
+    (await svc.RecordDue(id, 18m)).SuccessOrDefault().Should().NotBeNull();
+    (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).Status.Should().Be((byte)CardRefundStatus.Due);
+
+    var first = await svc.StartRequest(id, "run-77");
+    var second = await svc.StartRequest(id, "run-78");
+
+    first.SuccessOrDefault()!.Status.Should().Be(CardRefundStatus.Requested);
+    second.SuccessOrDefault().Should().BeNull("the repeat changes nothing");
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.KtmbAttemptId.Should().Be("run-77", "the first confirmation is the proof that is kept");
+    row.KtmbConfirmedAt.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task A_refund_the_gateway_failed_is_re_issued_under_a_new_request_id_and_the_old_one_never_applies()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    await svc.Send(r);
+    var first = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    using (var http = new HttpClient())
+      await http.PostAsJsonAsync(Fake + "/_fake/webhook", new { name = "refund.failed", objectId = first.AirwallexRefundId });
+    (await svc.OnEvent(r.RequestId, first.AirwallexRefundId, "FAILED")).Should().Be(RefundEventResult.Applied);
+    (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).Status.Should().Be((byte)CardRefundStatus.Failed);
+
+    var outcome = await svc.AdminRetry(r.Id);
+
+    outcome.IsSuccess().Should().BeTrue(outcome.FailureOrDefault()?.ToString());
+    outcome.SuccessOrDefault().Should().Be(CardRefundStatus.Accepted);
+    var again = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    again.Generation.Should().Be(1);
+    again.AirwallexRefundId.Should().NotBe(first.AirwallexRefundId).And.NotBeNullOrEmpty();
+    (await FakeLog()).Should().Contain(r.RequestId + "_1");
+    // the first generation's late event is stale
+    (await svc.OnEvent(r.RequestId, first.AirwallexRefundId, "FAILED")).Should().Be(RefundEventResult.Ignored);
+  }
+
+  [Fact]
+  public async Task Admin_retry_is_refused_while_the_payment_is_already_refunded_for_that_amount()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    await svc.Send(r);
+    var accepted = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    // the refund is alive at the gateway but our row says Failed (e.g. an operator marked it): a second one would double it
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardRefunds\" SET \"Status\" = {0}, \"FailureReason\" = 'gateway_failed' WHERE \"Id\" = {1}", (byte)CardRefundStatus.Failed, r.Id);
+    w.Db.ChangeTracker.Clear();
+
+    var outcome = await svc.AdminRetry(r.Id);
+
+    outcome.FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Code.Should().Be(CardCodes.RefundOutstanding);
+    (await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id)).AirwallexRefundId.Should().Be(accepted.AirwallexRefundId);
+  }
+
+  [Fact]
+  public async Task The_arn_of_an_event_for_another_refund_is_never_written_to_the_row()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+    var mine = "rf_" + Guid.NewGuid().ToString("N");
+    (await repo.Apply(r.Id, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
+
+    (await repo.Apply(r.Id, CardRefundStatus.Accepted, "rf_" + Guid.NewGuid().ToString("N"), "ARN-OTHER", null)).SuccessOrDefault().Should().BeNull();
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.Arn.Should().BeNull("the metadata write is guarded by the same refund id");
+    row.AirwallexRefundId.Should().Be(mine);
   }
 }

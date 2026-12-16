@@ -196,6 +196,13 @@ public record BookingKtmbRefund
   public required string Currency { get; init; }
 }
 
+// where the card refund of a Terminated booking stands after KTMB confirmed the cancellation
+// (null = nothing is owed to a card: a wallet booking, or nothing to refund)
+public record KtmbCancellationConfirmation
+{
+  public string? RefundStatus { get; init; }
+}
+
 // one row of the tin backfill worklist: a Completed booking that captured a
 // KTMB reservation (both identifiers present) but has no actual paid amount
 // recorded yet
