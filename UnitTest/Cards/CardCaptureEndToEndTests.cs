@@ -1061,23 +1061,25 @@ public class CardCaptureEndToEndTests
   }
 
   [Fact]
-  public async Task An_admin_completion_of_a_parked_booking_binds_to_the_parked_attempts_hold()
+  public async Task An_unnamed_completion_of_a_parked_booking_never_captures_a_hold_it_cannot_prove_is_the_tickets()
   {
-    // Arrange
+    // Arrange: A voided, B authorised and parked, then A's late ticket arrives with no attempt id
     if (Off)
       return;
     var w = await NewWorld("4242");
-    var id = await Buying(w);
-    var a = await Charge(w, id);
-    (await w.Svc.ManualIntervention(id, a.Id, true)).IsSuccess().Should().BeTrue();
+    var (id, a, b) = await TwoAttempts(w);
+    (await w.Svc.ManualIntervention(id, b, true)).IsSuccess().Should().BeTrue();
     w.Db.ChangeTracker.Clear();
 
     // Act
-    var r = await CompleteUnnamed(w.Svc, id);
+    var unnamed = await CompleteUnnamed(w.Svc, id);
+    var named = await w.Svc.Complete(id, "BN" + id.ToString("N")[..6], "TN", new MemoryStream(), null, b, false);
 
     // Assert
-    r.IsSuccess().Should().BeTrue();
-    (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Captured);
+    unnamed.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("attempt_required");
+    named.IsSuccess().Should().BeTrue("naming the parked attempt is the operator's explicit decision");
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == b)).State.Should().Be((byte)CardChargeState.Captured);
+    (await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == a)).State.Should().Be((byte)CardChargeState.Voided);
   }
 
   [Fact]

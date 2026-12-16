@@ -164,9 +164,11 @@ public class CardBuyer(
     // VERIFIED cancellation lets the charge end as Declined; otherwise it stays live
     // (Unknown) so a second hold can never be placed on top of it.
     var terminal = CardChargeState.Declined;
-    if (outcome.MustVoid && !string.IsNullOrWhiteSpace(outcome.IntentId) && !await gateway.Void(o.Charge.Id, outcome.IntentId))
+    // A hold that must be cancelled but whose intent reference is blank cannot be cancelled here either: it stays
+    // Unknown so the reconciler finds it by order id and cancels it (never a Declined that frees the guard).
+    if (outcome.MustVoid && (string.IsNullOrWhiteSpace(outcome.IntentId) || !await gateway.Void(o.Charge.Id, outcome.IntentId)))
     {
-      logger.LogError("Charge {ChargeId} declined but the void failed: kept live (Unknown)", o.Charge.Id);
+      logger.LogError("Charge {ChargeId} declined but its hold could not be cancelled: kept live (Unknown)", o.Charge.Id);
       terminal = CardChargeState.Unknown;
     }
     // the charge and the card flip together: one commit

@@ -1529,25 +1529,20 @@ public class BookingService(
         Domain.Card.CardCodes.AttemptRequired,
         "Completing a card booking requires the buy attempt id (attemptId) returned by buying"
       );
-    // an admin completion that names no attempt must never capture whichever hold happens to be live (a late
-    // ticket from attempt A would capture attempt B's authorisation). It binds to the CURRENT attempt only for a
-    // booking parked for manual intervention (the operator is resolving exactly that hold); with no live charge
-    // there is nothing to bind; any other booking must name the attempt.
+    // a completion that names no attempt must never capture whichever hold happens to be live: the ticket's attempt
+    // cannot be proven, and a late ticket from attempt A would capture attempt B's authorisation (parked or not).
+    // With no live charge there is nothing to capture; with one, the attempt (see the admin charge list) is required.
     if (attemptId == null)
     {
       var current = await settlement.CurrentAttempt(b.Principal.Id);
       if (current.IsFailure())
         return current.FailureOrDefault()!;
-      if (current.SuccessOrDefault() is { } live)
-      {
-        if (b.Principal.Status.Status != BookStatus.RequireManualIntervention)
-          return new Domain.Card.CardOperationException(
-            Domain.Card.CardFailureKind.Conflict,
-            Domain.Card.CardCodes.AttemptRequired,
-            "Completing a card booking that has a live payment attempt requires the attempt id (attemptId)"
-          );
-        attemptId = live.Id;
-      }
+      if (current.SuccessOrDefault() != null)
+        return new Domain.Card.CardOperationException(
+          Domain.Card.CardFailureKind.Conflict,
+          Domain.Card.CardCodes.AttemptRequired,
+          "Completing a card booking that has a live payment attempt requires the attempt id (attemptId)"
+        );
     }
     var started = await settlement.BeginCompletion(b.Principal.Id, attemptId);
     if (started.IsFailure())

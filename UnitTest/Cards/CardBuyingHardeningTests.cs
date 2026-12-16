@@ -93,6 +93,28 @@ public class CardBuyingHardeningTests
       .Should().BeNull("the open hold blocks a second charge after the card is reactivated");
   }
 
+  [Theory]
+  [InlineData(null)]
+  [InlineData("")]
+  [InlineData("  ")]
+  public async Task ADeclineThatMustBeCancelledButHasNoIntentReferenceStaysUnknownForTheReconciler(string? blank)
+  {
+    // Arrange
+    var h = new BuyingHarness();
+    h.Gateway.Answer = _ =>
+      new CardAuthOutcome { Kind = CardAuthKind.Declined, IntentId = blank, Code = "partial_authorization", MustVoid = true };
+
+    // Act
+    var e = Err(await h.Buyer.Buy(h.Booking.Principal.Id));
+
+    // Assert
+    e.Code.Should().Be(CardCodes.CardDeclined);
+    var c = h.Charges.Charges.Single();
+    c.State.Should().Be(CardChargeState.Unknown, "not a Declined that frees the guard: the order lookup must find and cancel the hold");
+    c.IntentId.Should().BeNull();
+    h.Gateway.Voids.Should().BeEmpty();
+  }
+
   [Fact]
   public async Task ADeclineWhoseVoidWorkedEndsAsDeclined()
   {
