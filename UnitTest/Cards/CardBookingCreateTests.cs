@@ -110,6 +110,8 @@ public class CardBookingCreateTests
         )
       );
     };
+    bs.Handlers["LockSlots"] = _ => Task.FromResult(new Result<Unit>(new Unit()));
+    bs.Handlers["AlreadyBookedCommitted"] = _ => Task.FromResult(new Result<bool>(false));
     bs.Handlers["Create"] = a =>
     {
       methods.Add((PaymentMethod)a[4]!);

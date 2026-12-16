@@ -1,0 +1,36 @@
+---
+title: 'Submit separate bookings'
+description: 'Quote and atomically submit up to ten independent card bookings'
+---
+
+The form submits one passenger on one train per line. The response says **N separate bookings**: each booking has its own buying, payment, cancellation and refund lifecycle. There is no cart or group operation.
+
+Both routes require the booking owner or an admin, and return 404 unless all three flags are on: `Booking:MultiTripSubmitEnabled`, `Payment:Card:Enabled` and `Payment:Card:BookingsEnabled`. Multi-trip submit defaults off. `Booking:MaxLinesPerSubmit` defaults to 10 and can lower the limit.
+
+## Quote
+
+`POST /api/v1/Booking/{userId}/quote-lines` accepts `{lines: [{date, time, direction, passenger, priority}]}`. Dates, times and passenger fields use the existing purchase formats (`dd-MM-yyyy`, `HH:mm:ss`). It returns `lines` containing zero-based `index`, `price` breakdown, `priorityFee`, canonical string `cost` and `problems`, plus canonical string `total` and a message. This creates no records.
+
+Pricing uses the target user's roles and extra roles. For self-purchase the caller's JWT supplies the roles; an admin booking for another user uses the target's persisted roles.
+
+## Submit
+
+`POST /api/v1/Booking/{userId}/submit-lines` accepts the same lines with a required canonical string `expectedCost` on each, a canonical string `expectedTotal`, and an `Idempotency-Key` header (1–128 characters). Costs include any priority fee. The returned `bookingIds` identify the independent bookings.
+
+The same key and body replay the stored response, even after prices or the saved card change. Reusing the key for a different body returns 409 `idempotency_conflict`. An erased account cannot submit or replay.
+
+All decisions and creates run inside one transaction. A user-row lock serializes retries with card changes and erasure; sorted train-slot advisory locks serialize submits with competing submits. Read committed isolation ensures lock waiters see the newly committed rows before validating. Each booking retains the existing erasure guard at insert. No wallet balance changes, card authorizations or charges happen at submit time.
+
+An active saved card is required (422 `card_required`). Empty or oversized lists return 400 `too_many_lines`. Failed lines return 422 `line_problems`, with zero-based indices and stable reasons: `past_cutoff`, `not_running`, `duplicate_line`, `already_booked`, `card_expires_before_trip`, `priority_full`, `priority_unavailable` or `price_changed`. A total mismatch returns 422 `price_changed`. Any failure rolls back the entire submission, its booking rows and its ledger rows.
+
+`already_booked` means THIS account already holds an active booking of that passport on that train. Another account's bookings are never looked at: whether somebody else booked a passenger is not something a quote or a submit can reveal (KTMB rejects a duplicate passport at buy time and the terminator handles that conflict). The legacy purchase (`POST /{userId}/purchase`, 409 `already_booked`) and `prioritize` take the same train-slot lock, so they cannot queue a passenger a submit of the same account just accepted, or take the last priority place a submit just took. ONE lock order everywhere (the user's row first, then the sorted slots) means a purchase and a submit of one account can never wait on each other; wallet completion takes the user row before the wallet row as well, so it cannot deadlock with a wallet purchase or prioritize of the same account; the cutoff is checked again once the locks are held. The duplicate and priority-cap reads run on their own connection after the locks, so they see what the previous holder committed even from a RepeatableRead transaction.
+
+A flat priority fee is rounded to eight decimals (the stored precision, away from zero like PostgreSQL) before it is quoted, checked, stored and charged, so all four are the same number. When a reused key carries a different body that binds to the request model, 409 `idempotency_conflict` wins over a 400 from that body's own field validation. A body that does not bind at all (malformed JSON, missing required top-level fields) is rejected 400 by ASP.NET model binding before the action runs.
+
+The `AddBookingSubmissions` migration is forward-only (`Down` throws): dropping the table would orphan live card bookings and lose the replay evidence retrying clients rely on. Roll forward with a new migration.
+
+The idempotency/audit row stores the request hash and response, not passenger data. One CDC event fires after a successful commit; replays fire none. Receipt email delivery is outside this release.
+
+## Local verification
+
+Run `dotnet test UnitTest`. PostgreSQL tests opt in through `ZINC_TEST_PG` and share `PgMigrate.Once` with the card tests. They cover rollback, concurrent identical/different-body retries, erasure races, duplicate statuses and competing priority submissions using separate connections.

@@ -251,6 +251,49 @@ namespace App.Migrations
                     b.ToView("booking_stats", (string)null);
                 });
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingSubmissionData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<int>("LineCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("QuotedTotal")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
+                    b.Property<string>("Response")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("SavedCardId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SavedCardId");
+
+                    b.HasIndex("UserId", "IdempotencyKey")
+                        .IsUnique();
+
+                    b.ToTable("BookingSubmissions");
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.KtmbCostData", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1510,6 +1553,11 @@ namespace App.Migrations
 
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingData", b =>
                 {
+                    b.HasOne("App.Modules.Bookings.Data.BookingSubmissionData", null)
+                        .WithMany()
+                        .HasForeignKey("SubmissionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("App.Modules.Transactions.Data.TransactionData", "Transaction")
                         .WithMany()
                         .HasForeignKey("TransactionId")
@@ -1589,6 +1637,21 @@ namespace App.Migrations
                         .IsRequired();
 
                     b.Navigation("Booking");
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingSubmissionData", b =>
+                {
+                    b.HasOne("App.Modules.Cards.Data.SavedCardData", null)
+                        .WithMany()
+                        .HasForeignKey("SavedCardId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("App.Modules.Users.Data.UserData", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("App.Modules.Bookings.Data.PrioritySettingsData", b =>
