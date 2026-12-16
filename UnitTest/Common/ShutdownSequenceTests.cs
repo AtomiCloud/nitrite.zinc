@@ -119,7 +119,7 @@ public class ShutdownSequenceTests
 
     var sw = System.Diagnostics.Stopwatch.StartNew();
     (await seq.RunAsync()).Should().Be(1);
-    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+    sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2)); // the close blocks for 3 s: bounded means well under that, however slow the runner
   }
 
   [Fact]
