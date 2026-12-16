@@ -4,12 +4,12 @@ Follows the AtomiCloud standard (`AtomiCloud/shared` `docs/developer/standard/ci
 orchestrator workflows that call `⚡reusable-*.yaml` workflows, each running a script from
 `scripts/ci/` inside `nix develop` (so every step is reproducible locally).
 
-| Workflow | Trigger | Does |
-| --- | --- | --- |
-| `ci.yaml` | every push | pre-commit, workflow guard (actionlint + policy), unit tests, integration tests, helm render, then multi-arch image builds pushed to `ghcr.io/atomicloud/nitrite.zinc/{api,migrate}` |
-| `release.yaml` | `workflow_run` of CI success on `main` | semantic-release (version, changelog, tag), then dispatches CD for the new tag |
-| `cd.yaml` | tag `vX.Y.Z` (or dispatch by Release) | version-tagged images (`X.Y.Z`) and the deploy Helm chart to `oci://ghcr.io/atomicloud/nitrite.zinc` |
-| `🛡️merge-gatekeeper.yml` | PR to `main` | waits for the required checks |
+| Workflow                 | Trigger                                | Does                                                                                                                                                                                 |
+| ------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ci.yaml`                | every push                             | pre-commit, workflow guard (actionlint + policy), unit tests, integration tests, helm render, then multi-arch image builds pushed to `ghcr.io/atomicloud/nitrite.zinc/{api,migrate}` |
+| `release.yaml`           | `workflow_run` of CI success on `main` | semantic-release (version, changelog, tag), then dispatches CD for the new tag                                                                                                       |
+| `cd.yaml`                | tag `vX.Y.Z` (or dispatch by Release)  | version-tagged images (`X.Y.Z`) and the deploy Helm chart to `oci://ghcr.io/atomicloud/nitrite.zinc`                                                                                 |
+| `🛡️merge-gatekeeper.yml` | PR to `main`                           | waits for the required checks                                                                                                                                                        |
 
 ## Rules this setup keeps
 

@@ -26,6 +26,7 @@ with packages;
     gitlint
     shellcheck
     actionlint
+    pre-commit
     sg
     infralint
     helmlint

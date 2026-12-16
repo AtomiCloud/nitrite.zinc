@@ -235,7 +235,9 @@ export const BrandFooter = ({
                       margin: '0',
                     }}
                   >
-                    <span style={{ fontWeight: '600', color: '#6b7280', textTransform: 'uppercase' as const }}>{brandName}</span>
+                    <span style={{ fontWeight: '600', color: '#6b7280', textTransform: 'uppercase' as const }}>
+                      {brandName}
+                    </span>
                     <br />
                     60 Paya Lebar Road, #07-54
                     <br />

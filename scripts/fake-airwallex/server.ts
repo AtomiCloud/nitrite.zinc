@@ -11,7 +11,7 @@
 // decline / capture / cancel shapes are UNVERIFIED against the real sandbox
 // (CARD-V1 section 10, q2 and q4); WP11 checks them.
 
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from 'node:crypto';
 
 export type FakeOptions = {
   port: number;
@@ -24,16 +24,16 @@ type Json = Record<string, any>;
 
 // outcome by card last4 (CARD-V1 section 3)
 export const OUTCOMES: Record<string, string> = {
-  "4242": "approve; capture and refund succeed",
-  "0002": "confirm declined (do_not_honor)",
-  "9995": "confirm declined (insufficient_funds)",
-  "3220": "confirm REQUIRES_CUSTOMER_ACTION (soft decline)",
-  "0119": "confirm sleeps slowMs (forces a client timeout)",
-  "0341": "capture refused",
+  '4242': 'approve; capture and refund succeed',
+  '0002': 'confirm declined (do_not_honor)',
+  '9995': 'confirm declined (insufficient_funds)',
+  '3220': 'confirm REQUIRES_CUSTOMER_ACTION (soft decline)',
+  '0119': 'confirm sleeps slowMs (forces a client timeout)',
+  '0341': 'capture refused',
 };
 
-const now = () => new Date().toISOString().replace(/\.\d+Z$/, "+0000");
-const uid = (p: string) => `${p}_${randomBytes(8).toString("hex")}`;
+const now = () => new Date().toISOString().replace(/\.\d+Z$/, '+0000');
+const uid = (p: string) => `${p}_${randomBytes(8).toString('hex')}`;
 
 export function startFake(opts: FakeOptions) {
   const customers = new Map<string, Json>();
@@ -45,10 +45,9 @@ export function startFake(opts: FakeOptions) {
   const reply = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), {
       status,
-      headers: { "content-type": "application/json" },
+      headers: { 'content-type': 'application/json' },
     });
-  const err = (status: number, code: string, message: string) =>
-    reply(status, { code, message, source: "" });
+  const err = (status: number, code: string, message: string) => reply(status, { code, message, source: '' });
 
   const last4Of = (intent: Json): string | undefined => {
     const c = consents.get(intent.payment_consent_id);
@@ -57,9 +56,9 @@ export function startFake(opts: FakeOptions) {
 
   function eventBody(name: string, object: Json) {
     return {
-      id: uid("evt"),
+      id: uid('evt'),
       name,
-      account_id: "acct_fake",
+      account_id: 'acct_fake',
       created_at: now(),
       data: { object },
     };
@@ -69,21 +68,23 @@ export function startFake(opts: FakeOptions) {
     const object = intents.get(objectId) ?? refunds.get(objectId) ?? consents.get(objectId);
     if (!object) return { ok: false, status: 404, error: `no object ${objectId}` };
     // refund.settled advances the stored refund like the real gateway would
-    if (name === "refund.settled" && refunds.has(objectId)) {
+    if (name === 'refund.settled' && refunds.has(objectId)) {
       Object.assign(object, {
-        status: "SETTLED",
-        acquirer_reference_number: "74" + String(Date.now()).padEnd(21, "0").slice(0, 21),
+        status: 'SETTLED',
+        acquirer_reference_number: '74' + String(Date.now()).padEnd(21, '0').slice(0, 21),
         updated_at: now(),
       });
     }
     const payload = JSON.stringify(eventBody(name, object));
     const ts = String(Date.now());
-    const sig = createHmac("sha256", opts.webhookKey).update(ts + payload).digest("hex");
-    log.push({ call: "webhook->zinc", name, objectId });
+    const sig = createHmac('sha256', opts.webhookKey)
+      .update(ts + payload)
+      .digest('hex');
+    log.push({ call: 'webhook->zinc', name, objectId });
     try {
       const res = await fetch(opts.zincWebhookUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-timestamp": ts, "x-signature": sig },
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-timestamp': ts, 'x-signature': sig },
         body: payload,
       });
       return { ok: res.ok, status: res.status, body: await res.text() };
@@ -111,29 +112,26 @@ export function startFake(opts: FakeOptions) {
     return reply(r.status, r.body);
   }
 
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   async function route(req: Request, url: URL, body: Json): Promise<Response> {
-    const p = url.pathname.replace(/\/+$/, "");
+    const p = url.pathname.replace(/\/+$/, '');
     const m = req.method;
     let g: RegExpMatchArray | null;
 
-    if (m === "POST" && p === "/api/v1/authentication/login")
+    if (m === 'POST' && p === '/api/v1/authentication/login')
       return reply(201, {
-        token: "fake-token-" + uid("t"),
-        expires_at: new Date(Date.now() + 25 * 60_000).toISOString().replace(/\.\d+Z$/, "+0000"),
+        token: 'fake-token-' + uid('t'),
+        expires_at: new Date(Date.now() + 25 * 60_000).toISOString().replace(/\.\d+Z$/, '+0000'),
       });
 
     // ---- customers ----
-    if (m === "POST" && p === "/api/v1/pa/customers/create")
-      return once("customer", body, () => {
-        const existing = [...customers.values()].find(
-          (c) => c.merchant_customer_id === body.merchant_customer_id,
-        );
-        if (existing)
-          return err(400, "duplicate_request", "merchant_customer_id already exists");
+    if (m === 'POST' && p === '/api/v1/pa/customers/create')
+      return once('customer', body, () => {
+        const existing = [...customers.values()].find(c => c.merchant_customer_id === body.merchant_customer_id);
+        if (existing) return err(400, 'duplicate_request', 'merchant_customer_id already exists');
         const c = {
-          id: uid("cus"),
+          id: uid('cus'),
           request_id: body.request_id,
           merchant_customer_id: body.merchant_customer_id,
           created_at: now(),
@@ -141,144 +139,138 @@ export function startFake(opts: FakeOptions) {
         customers.set(c.id, c);
         return reply(201, c);
       });
-    if (m === "GET" && p === "/api/v1/pa/customers") {
-      const mcid = url.searchParams.get("merchant_customer_id");
-      const items = [...customers.values()].filter((c) => !mcid || c.merchant_customer_id === mcid);
+    if (m === 'GET' && p === '/api/v1/pa/customers') {
+      const mcid = url.searchParams.get('merchant_customer_id');
+      const items = [...customers.values()].filter(c => !mcid || c.merchant_customer_id === mcid);
       return reply(200, { has_more: false, items });
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/customers\/([^/]+)\/generate_client_secret$/)) && m === "GET") {
-      if (!customers.has(g[1])) return err(404, "resource_not_found", "customer not found");
+    if ((g = p.match(/^\/api\/v1\/pa\/customers\/([^/]+)\/generate_client_secret$/)) && m === 'GET') {
+      if (!customers.has(g[1])) return err(404, 'resource_not_found', 'customer not found');
       return reply(200, {
-        client_secret: uid("cs"),
-        expired_time: new Date(Date.now() + 60 * 60_000).toISOString().replace(/\.\d+Z$/, "+0000"),
+        client_secret: uid('cs'),
+        expired_time: new Date(Date.now() + 60 * 60_000).toISOString().replace(/\.\d+Z$/, '+0000'),
       });
     }
 
     // ---- consents ----
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_consents\/([^/]+)$/)) && m === "GET") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_consents\/([^/]+)$/)) && m === 'GET') {
       const c = consents.get(g[1]);
-      return c ? reply(200, c) : err(404, "resource_not_found", "consent not found");
+      return c ? reply(200, c) : err(404, 'resource_not_found', 'consent not found');
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_consents\/([^/]+)\/disable$/)) && m === "POST") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_consents\/([^/]+)\/disable$/)) && m === 'POST') {
       const c = consents.get(g[1]);
-      if (!c) return err(404, "resource_not_found", "consent not found");
-      c.status = "DISABLED";
+      if (!c) return err(404, 'resource_not_found', 'consent not found');
+      c.status = 'DISABLED';
       c.updated_at = now();
       return reply(200, c);
     }
-    if (m === "GET" && p === "/api/v1/pa/payment_consents") {
-      const cid = url.searchParams.get("customer_id");
-      const st = url.searchParams.get("status");
-      const items = [...consents.values()].filter(
-        (c) => (!cid || c.customer_id === cid) && (!st || c.status === st),
-      );
+    if (m === 'GET' && p === '/api/v1/pa/payment_consents') {
+      const cid = url.searchParams.get('customer_id');
+      const st = url.searchParams.get('status');
+      const items = [...consents.values()].filter(c => (!cid || c.customer_id === cid) && (!st || c.status === st));
       return reply(200, { has_more: false, items });
     }
 
     // ---- intents ----
-    if (m === "POST" && p === "/api/v1/pa/payment_intents/create")
-      return once("intent", body, () => {
+    if (m === 'POST' && p === '/api/v1/pa/payment_intents/create')
+      return once('intent', body, () => {
         if (!(body.amount > 0) || !body.currency)
-          return err(400, "validation_error", "amount and currency are required");
+          return err(400, 'validation_error', 'amount and currency are required');
         const i = {
-          id: uid("int"),
+          id: uid('int'),
           request_id: body.request_id,
-          merchant_order_id: body.merchant_order_id ?? "",
+          merchant_order_id: body.merchant_order_id ?? '',
           customer_id: body.customer_id ?? null,
           amount: body.amount,
           currency: body.currency,
           captured_amount: 0,
-          status: "REQUIRES_PAYMENT_METHOD",
+          status: 'REQUIRES_PAYMENT_METHOD',
           metadata: body.metadata ?? {},
-          client_secret: uid("cs"),
+          client_secret: uid('cs'),
           created_at: now(),
           updated_at: now(),
         };
         intents.set(i.id, i);
         return reply(201, i);
       });
-    if (m === "GET" && p === "/api/v1/pa/payment_intents") {
-      const moid = url.searchParams.get("merchant_order_id");
-      const items = [...intents.values()].filter((i) => !moid || i.merchant_order_id === moid);
+    if (m === 'GET' && p === '/api/v1/pa/payment_intents') {
+      const moid = url.searchParams.get('merchant_order_id');
+      const items = [...intents.values()].filter(i => !moid || i.merchant_order_id === moid);
       return reply(200, { has_more: false, items });
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)$/)) && m === "GET") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)$/)) && m === 'GET') {
       const i = intents.get(g[1]);
-      return i ? reply(200, i) : err(404, "resource_not_found", "intent not found");
+      return i ? reply(200, i) : err(404, 'resource_not_found', 'intent not found');
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/confirm$/)) && m === "POST") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/confirm$/)) && m === 'POST') {
       const i = intents.get(g[1]);
-      if (!i) return err(404, "resource_not_found", "intent not found");
-      return once("confirm", body, async () => {
-        if (i.status !== "REQUIRES_PAYMENT_METHOD")
-          return err(400, "invalid_status_for_operation", `intent is ${i.status}`);
+      if (!i) return err(404, 'resource_not_found', 'intent not found');
+      return once('confirm', body, async () => {
+        if (i.status !== 'REQUIRES_PAYMENT_METHOD')
+          return err(400, 'invalid_status_for_operation', `intent is ${i.status}`);
         const c = consents.get(body.payment_consent_id);
-        if (!c || c.status !== "VERIFIED")
-          return err(400, "validation_error", "payment_consent_id is not a VERIFIED consent");
+        if (!c || c.status !== 'VERIFIED')
+          return err(400, 'validation_error', 'payment_consent_id is not a VERIFIED consent');
         i.payment_consent_id = c.id;
         const last4 = c.payment_method.card.last4 as string;
-        if (last4 === "0119") await sleep(opts.slowMs);
+        if (last4 === '0119') await sleep(opts.slowMs);
         const attempt = (status: string, code?: string) => ({
-          id: uid("att"),
+          id: uid('att'),
           status,
           amount: i.amount,
           currency: i.currency,
-          ...(code
-            ? { failure_details: { code, message: code.replace(/_/g, " "), details: {} } }
-            : {}),
+          ...(code ? { failure_details: { code, message: code.replace(/_/g, ' '), details: {} } } : {}),
           created_at: now(),
         });
         const autoCapture = body.payment_method_options?.card?.auto_capture !== false;
-        if (last4 === "0002") {
+        if (last4 === '0002') {
           // contract A: 200, intent back to REQUIRES_PAYMENT_METHOD, failed attempt
-          i.status = "REQUIRES_PAYMENT_METHOD";
-          i.latest_payment_attempt = attempt("FAILED", "issuer_declined");
-        } else if (last4 === "9995") {
+          i.status = 'REQUIRES_PAYMENT_METHOD';
+          i.latest_payment_attempt = attempt('FAILED', 'issuer_declined');
+        } else if (last4 === '9995') {
           // contract B: the decline is an HTTP 400 error; the attempt is still recorded
-          i.status = "REQUIRES_PAYMENT_METHOD";
-          i.latest_payment_attempt = attempt("FAILED", "issuer_declined");
+          i.status = 'REQUIRES_PAYMENT_METHOD';
+          i.latest_payment_attempt = attempt('FAILED', 'issuer_declined');
           i.updated_at = now();
-          return err(400, "issuer_declined", "The issuer declined the payment (insufficient funds)");
-        } else if (last4 === "3220") {
-          i.status = "REQUIRES_CUSTOMER_ACTION";
-          i.latest_payment_attempt = attempt("AUTHENTICATION_REDIRECTED");
-          i.next_action = { type: "redirect", url: "https://fake.airwallex.invalid/3ds" };
+          return err(400, 'issuer_declined', 'The issuer declined the payment (insufficient funds)');
+        } else if (last4 === '3220') {
+          i.status = 'REQUIRES_CUSTOMER_ACTION';
+          i.latest_payment_attempt = attempt('AUTHENTICATION_REDIRECTED');
+          i.next_action = { type: 'redirect', url: 'https://fake.airwallex.invalid/3ds' };
         } else {
-          i.latest_payment_attempt = attempt(autoCapture ? "CAPTURE_REQUESTED" : "AUTHORIZED");
+          i.latest_payment_attempt = attempt(autoCapture ? 'CAPTURE_REQUESTED' : 'AUTHORIZED');
           if (autoCapture) {
-            i.status = "SUCCEEDED";
+            i.status = 'SUCCEEDED';
             i.captured_amount = i.amount;
           } else {
-            i.status = "REQUIRES_CAPTURE";
+            i.status = 'REQUIRES_CAPTURE';
           }
         }
         i.updated_at = now();
         return reply(200, i);
       });
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/capture$/)) && m === "POST") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/capture$/)) && m === 'POST') {
       const i = intents.get(g[1]);
-      if (!i) return err(404, "resource_not_found", "intent not found");
-      return once("capture", body, () => {
-        if (i.status !== "REQUIRES_CAPTURE")
-          return err(400, "invalid_status_for_operation", `intent is ${i.status}`);
-        if (last4Of(i) === "0341") return err(400, "capture_declined", "capture refused by issuer");
+      if (!i) return err(404, 'resource_not_found', 'intent not found');
+      return once('capture', body, () => {
+        if (i.status !== 'REQUIRES_CAPTURE') return err(400, 'invalid_status_for_operation', `intent is ${i.status}`);
+        if (last4Of(i) === '0341') return err(400, 'capture_declined', 'capture refused by issuer');
         const amount = body.amount ?? i.amount;
-        if (amount > i.amount)
-          return err(400, "amount_above_limit", "capture amount exceeds authorised amount");
-        i.status = "SUCCEEDED";
+        if (amount > i.amount) return err(400, 'amount_above_limit', 'capture amount exceeds authorised amount');
+        i.status = 'SUCCEEDED';
         i.captured_amount = amount;
         i.updated_at = now();
         return reply(200, i);
       });
     }
-    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/cancel$/)) && m === "POST") {
+    if ((g = p.match(/^\/api\/v1\/pa\/payment_intents\/([^/]+)\/cancel$/)) && m === 'POST') {
       const i = intents.get(g[1]);
-      if (!i) return err(404, "resource_not_found", "intent not found");
-      return once("cancel", body, () => {
-        if (!["REQUIRES_PAYMENT_METHOD", "REQUIRES_CUSTOMER_ACTION", "REQUIRES_CAPTURE"].includes(i.status))
-          return err(400, "invalid_status_for_operation", `intent is ${i.status}`);
-        i.status = "CANCELLED";
+      if (!i) return err(404, 'resource_not_found', 'intent not found');
+      return once('cancel', body, () => {
+        if (!['REQUIRES_PAYMENT_METHOD', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_CAPTURE'].includes(i.status))
+          return err(400, 'invalid_status_for_operation', `intent is ${i.status}`);
+        i.status = 'CANCELLED';
         i.cancellation_reason = body.cancellation_reason ?? null;
         i.updated_at = now();
         return reply(200, i);
@@ -286,66 +278,65 @@ export function startFake(opts: FakeOptions) {
     }
 
     // ---- refunds ----
-    if (m === "POST" && p === "/api/v1/pa/refunds/create")
-      return once("refund", body, () => {
+    if (m === 'POST' && p === '/api/v1/pa/refunds/create')
+      return once('refund', body, () => {
         const i = intents.get(body.payment_intent_id);
-        if (!i) return err(404, "resource_not_found", "intent not found");
-        if (i.status !== "SUCCEEDED")
-          return err(400, "invalid_status_for_operation", "intent has no captured funds");
+        if (!i) return err(404, 'resource_not_found', 'intent not found');
+        if (i.status !== 'SUCCEEDED') return err(400, 'invalid_status_for_operation', 'intent has no captured funds');
         const already = [...refunds.values()]
-          .filter((r) => r.payment_intent_id === i.id && r.status !== "FAILED")
+          .filter(r => r.payment_intent_id === i.id && r.status !== 'FAILED')
           .reduce((s, r) => s + r.amount, 0);
         const amount = body.amount ?? i.captured_amount - already;
         if (amount <= 0 || amount + already > i.captured_amount)
-          return err(400, "amount_above_limit", "refund exceeds captured amount");
+          return err(400, 'amount_above_limit', 'refund exceeds captured amount');
         const r = {
-          id: uid("rfd"),
+          id: uid('rfd'),
           request_id: body.request_id,
           payment_intent_id: i.id,
           amount,
           currency: i.currency,
-          reason: body.reason ?? "",
-          status: "ACCEPTED",
+          reason: body.reason ?? '',
+          status: 'ACCEPTED',
           created_at: now(),
           updated_at: now(),
         };
         refunds.set(r.id, r);
         return reply(201, r);
       });
-    if ((g = p.match(/^\/api\/v1\/pa\/refunds\/([^/]+)$/)) && m === "GET") {
+    if ((g = p.match(/^\/api\/v1\/pa\/refunds\/([^/]+)$/)) && m === 'GET') {
       const r = refunds.get(g[1]);
-      return r ? reply(200, r) : err(404, "resource_not_found", "refund not found");
+      return r ? reply(200, r) : err(404, 'resource_not_found', 'refund not found');
     }
-    if (m === "GET" && p === "/api/v1/pa/refunds") {
-      const pi = url.searchParams.get("payment_intent_id");
-      const items = [...refunds.values()].filter((r) => !pi || r.payment_intent_id === pi);
+    if (m === 'GET' && p === '/api/v1/pa/refunds') {
+      const pi = url.searchParams.get('payment_intent_id');
+      const items = [...refunds.values()].filter(r => !pi || r.payment_intent_id === pi);
       return reply(200, { has_more: false, items });
     }
 
     // ---- test hooks ----
-    if (m === "POST" && p === "/_fake/cards") {
+    if (m === 'POST' && p === '/_fake/cards') {
       const cust = customers.get(body.customerId);
-      if (!cust) return err(404, "resource_not_found", "customer not found");
-      const last4 = String(body.last4 ?? "4242");
-      if (!/^\d{4}$/.test(last4)) return err(400, "validation_error", "last4 must be 4 digits");
+      if (!cust) return err(404, 'resource_not_found', 'customer not found');
+      const last4 = String(body.last4 ?? '4242');
+      if (!/^\d{4}$/.test(last4)) return err(400, 'validation_error', 'last4 must be 4 digits');
       const c = {
-        id: uid("cst"),
-        request_id: uid("req"),
+        id: uid('cst'),
+        request_id: uid('req'),
         customer_id: cust.id,
-        status: "VERIFIED",
-        next_triggered_by: "merchant",
-        merchant_trigger_reason: "unscheduled",
+        status: 'VERIFIED',
+        next_triggered_by: 'merchant',
+        merchant_trigger_reason: 'unscheduled',
         payment_method: {
-          id: uid("mtd"),
-          type: "card",
+          id: uid('mtd'),
+          type: 'card',
           card: {
-            brand: body.brand ?? "visa",
+            brand: body.brand ?? 'visa',
             last4,
-            expiry_month: "12",
+            expiry_month: '12',
             expiry_year: String(new Date().getUTCFullYear() + 3),
           },
         },
-        three_ds_result: "AUTHENTICATED",
+        three_ds_result: 'AUTHENTICATED',
         metadata: body.metadata ?? {},
         created_at: now(),
         updated_at: now(),
@@ -353,19 +344,19 @@ export function startFake(opts: FakeOptions) {
       consents.set(c.id, c);
       return reply(201, c);
     }
-    if (m === "POST" && p === "/_fake/webhook") {
-      if (!body.name || !body.objectId) return err(400, "validation_error", "name and objectId required");
+    if (m === 'POST' && p === '/_fake/webhook') {
+      if (!body.name || !body.objectId) return err(400, 'validation_error', 'name and objectId required');
       const r = await sendWebhook(body.name, body.objectId);
       return reply(r.ok ? 200 : 502, r);
     }
-    if (m === "GET" && p === "/_fake/log") return reply(200, log);
-    if (m === "POST" && p === "/_fake/reset") {
+    if (m === 'GET' && p === '/_fake/log') return reply(200, log);
+    if (m === 'POST' && p === '/_fake/reset') {
       for (const mp of [customers, consents, intents, refunds, inflight]) mp.clear();
       log.length = 0;
       return reply(200, {});
     }
 
-    return err(404, "not_found", `${m} ${p}`);
+    return err(404, 'not_found', `${m} ${p}`);
   }
 
   const server = Bun.serve({
@@ -374,16 +365,16 @@ export function startFake(opts: FakeOptions) {
     async fetch(req) {
       const url = new URL(req.url);
       let body: Json = {};
-      if (req.method !== "GET" && req.method !== "HEAD") {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
         const text = await req.text();
         try {
           body = text ? JSON.parse(text) : {};
         } catch {
-          return err(400, "validation_error", "invalid JSON");
+          return err(400, 'validation_error', 'invalid JSON');
         }
       }
       const res = await route(req, url, body);
-      if (!url.pathname.startsWith("/_fake/"))
+      if (!url.pathname.startsWith('/_fake/'))
         log.push({
           call: `${req.method} ${url.pathname}${url.search}`,
           status: res.status,
@@ -398,12 +389,11 @@ export function startFake(opts: FakeOptions) {
 if (import.meta.main) {
   const opts: FakeOptions = {
     port: Number(process.env.FAKE_AIRWALLEX_PORT ?? 9988),
-    webhookKey: process.env.FAKE_AIRWALLEX_WEBHOOK_KEY ?? "local-fake-webhook-key",
-    zincWebhookUrl:
-      process.env.FAKE_AIRWALLEX_ZINC_WEBHOOK_URL ?? "http://localhost:5000/api/v1/Payment/webhook",
+    webhookKey: process.env.FAKE_AIRWALLEX_WEBHOOK_KEY ?? 'local-fake-webhook-key',
+    zincWebhookUrl: process.env.FAKE_AIRWALLEX_ZINC_WEBHOOK_URL ?? 'http://localhost:5000/api/v1/Payment/webhook',
     slowMs: Number(process.env.FAKE_AIRWALLEX_SLOW_MS ?? 15000),
   };
   startFake(opts);
   console.log(`fake airwallex on :${opts.port} (no real money, no real keys)`);
-  console.log("card last4 outcomes:", OUTCOMES);
+  console.log('card last4 outcomes:', OUTCOMES);
 }

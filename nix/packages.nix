@@ -33,6 +33,7 @@ let
           gitlint
           shellcheck
           actionlint
+          pre-commit
           ;
       }
     );

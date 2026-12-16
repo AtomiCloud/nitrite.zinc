@@ -11,6 +11,14 @@ let
       actionlint.enable = true;
     };
 
+    # generated or captured output: byte-exact fixtures and rendered screenshots-as-HTML
+    settings.global.excludes = [
+      "UnitTest/Invoices/Fixtures/*"
+      "docs/branding-screens/*"
+      "*.lock"
+      "*packages.lock.json"
+    ];
+
 
   };
 in

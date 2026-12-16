@@ -12,11 +12,20 @@ for landscape in lapras pichu pikachu raichu; do
     exit 1
   fi
   pv=$(helm template zinc . -f values.yaml -f "values.$landscape.yaml" --set streamcachepv.enable=true)
-  grep -q volumeClaimTemplates <<<"$pv" || { echo "FAIL($landscape): streamcachepv has no persistent claim" >&2; exit 1; }
+  grep -q volumeClaimTemplates <<<"$pv" || {
+    echo "FAIL($landscape): streamcachepv has no persistent claim" >&2
+    exit 1
+  }
   # the runbook must name Services the chart really renders
   for svc in zinc-streamcache-master zinc-streamcachepv-master; do
-    grep -q "^  name: $svc\$" <<<"$pv" || { echo "FAIL($landscape): no rendered Service/object $svc" >&2; exit 1; }
-    grep -q "$svc:6379" ../../docs/ops/stream-persistence-cutover.md || { echo "FAIL: runbook lacks $svc:6379" >&2; exit 1; }
+    grep -q "^  name: $svc\$" <<<"$pv" || {
+      echo "FAIL($landscape): no rendered Service/object $svc" >&2
+      exit 1
+    }
+    grep -q "$svc:6379" ../../docs/ops/stream-persistence-cutover.md || {
+      echo "FAIL: runbook lacks $svc:6379" >&2
+      exit 1
+    }
   done
 done
 echo "ok: legacy streamcache stays claim-free; streamcachepv is persistent"

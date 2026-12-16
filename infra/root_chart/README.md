@@ -15,6 +15,7 @@ Root Chart to a single Service
 | oci://registry-1.docker.io/bitnamicharts | mainstorage(minio) | 14.6.20 |
 | oci://registry-1.docker.io/bitnamicharts | maindb(postgresql) | 15.5.16 |
 | oci://registry-1.docker.io/bitnamicharts | streamcache(redis) | 19.6.1 |
+| oci://registry-1.docker.io/bitnamicharts | streamcachepv(redis) | 19.6.1 |
 
 ## Values
 
@@ -169,6 +170,34 @@ Root Chart to a single Service
 | streamcache.resources.limits.memory | string | `"512Mi"` |  |
 | streamcache.resources.requests.cpu | string | `"100m"` |  |
 | streamcache.resources.requests.memory | string | `"256Mi"` |  |
+| streamcachepv.architecture | string | `"standalone"` |  |
+| streamcachepv.auth.enabled | bool | `true` |  |
+| streamcachepv.auth.existingSecret | string | `"zinc"` |  |
+| streamcachepv.auth.existingSecretPasswordKey | string | `"ATOMI_CACHE__STREAM__PASSWORD"` |  |
+| streamcachepv.commonAnnotations."argocd.argoproj.io/sync-wave" | string | `"2"` |  |
+| streamcachepv.commonAnnotations."atomi.cloud/module" | string | `"streamcachepv"` |  |
+| streamcachepv.commonAnnotations.<<."atomi.cloud/layer" | string | `"2"` |  |
+| streamcachepv.commonAnnotations.<<."atomi.cloud/platform" | string | `"nitrite"` |  |
+| streamcachepv.commonAnnotations.<<."atomi.cloud/service" | string | `"zinc"` |  |
+| streamcachepv.commonLabels."atomi.cloud/module" | string | `"streamcachepv"` |  |
+| streamcachepv.commonLabels.<<."atomi.cloud/layer" | string | `"2"` |  |
+| streamcachepv.commonLabels.<<."atomi.cloud/platform" | string | `"nitrite"` |  |
+| streamcachepv.commonLabels.<<."atomi.cloud/service" | string | `"zinc"` |  |
+| streamcachepv.enable | bool | `false` |  |
+| streamcachepv.image.repository | string | `"bitnamilegacy/redis"` |  |
+| streamcachepv.master.persistence.enabled | bool | `true` |  |
+| streamcachepv.master.persistence.size | string | `"1Gi"` |  |
+| streamcachepv.nameOverride | string | `"zinc-streamcachepv"` |  |
+| streamcachepv.podAnnotations."argocd.argoproj.io/sync-wave" | string | `"2"` |  |
+| streamcachepv.podAnnotations."atomi.cloud/module" | string | `"streamcachepv"` |  |
+| streamcachepv.podAnnotations.<<."atomi.cloud/layer" | string | `"2"` |  |
+| streamcachepv.podAnnotations.<<."atomi.cloud/platform" | string | `"nitrite"` |  |
+| streamcachepv.podAnnotations.<<."atomi.cloud/service" | string | `"zinc"` |  |
+| streamcachepv.replica.persistence.enabled | bool | `false` |  |
+| streamcachepv.resources.limits.cpu | string | `"250m"` |  |
+| streamcachepv.resources.limits.memory | string | `"512Mi"` |  |
+| streamcachepv.resources.requests.cpu | string | `"100m"` |  |
+| streamcachepv.resources.requests.memory | string | `"256Mi"` |  |
 | tags."atomi.cloud/layer" | string | `"2"` |  |
 | tags."atomi.cloud/platform" | string | `"nitrite"` |  |
 | tags."atomi.cloud/service" | string | `"zinc"` |  |

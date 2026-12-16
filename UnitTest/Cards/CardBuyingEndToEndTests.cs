@@ -318,7 +318,7 @@ public class CardBuyingEndToEndTests
 
     var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(async _ =>
     {
-      var w = await NewWorldSharing(a);
+      var w = await NewWorldSharing();
       return await w.Buy(id);
     }));
 
@@ -332,7 +332,7 @@ public class CardBuyingEndToEndTests
     public Task<Result<BookingPrincipal?>> Buy(Guid id) => buyer.Buy(id);
   }
 
-  private static async Task<Shared> NewWorldSharing(World a)
+  private static async Task<Shared> NewWorldSharing()
   {
     var db = NewDb();
     var client = new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance);
