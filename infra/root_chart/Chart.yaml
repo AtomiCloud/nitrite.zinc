@@ -22,13 +22,14 @@ dependencies:
     condition: bromine.enable
     alias: bromine
     repository: oci://ghcr.io/atomicloud/sulfoxide.bromine
+  # Bitnami charts are VENDORED (infra/vendor/bitnami/README.md): CI never pulls Docker Hub.
   - name: postgresql
     version: 15.5.16
-    repository: oci://registry-1.docker.io/bitnamicharts
+    repository: file://../vendor/bitnami/postgresql-15.5.16
     alias: maindb
     condition: maindb.enable
   - name: minio
-    repository: oci://registry-1.docker.io/bitnamicharts
+    repository: file://../vendor/bitnami/minio-14.6.20
     version: 14.6.20
     alias: mainstorage
     condition: mainstorage.enable
@@ -38,7 +39,7 @@ dependencies:
     alias: maincache
     condition: maincache.enable
   - name: redis
-    repository: oci://registry-1.docker.io/bitnamicharts
+    repository: file://../vendor/bitnami/redis-19.6.1
     version: 19.6.1
     alias: streamcache
     condition: streamcache.enable
@@ -46,7 +47,7 @@ dependencies:
   # so an existing (volume-less) streamcache cannot gain a claim in place. This second
   # install runs beside it for the data-preserving cutover (docs/ops/stream-persistence-cutover.md)
   - name: redis
-    repository: oci://registry-1.docker.io/bitnamicharts
+    repository: file://../vendor/bitnami/redis-19.6.1
     version: 19.6.1
     alias: streamcachepv
     condition: streamcachepv.enable
