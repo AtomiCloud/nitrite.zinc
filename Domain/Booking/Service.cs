@@ -84,6 +84,27 @@ public class BookingService(
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("create"));
   }
 
+  // The shared slot guard of every queue writer: take the slot lock, then refuse a passenger who already holds an active
+  // booking of this train. The refusal is the same whoever owns that booking: it never says whose, or what.
+  private async Task<Result<Unit>> GuardSlot(BookingRecord record)
+  {
+    var locked = await repo.LockSlots([record]);
+    if (locked.IsFailure())
+      return locked.FailureOrDefault()!;
+    var taken = await repo.AlreadyBookedCommitted(record);
+    if (taken.IsFailure())
+      return taken.FailureOrDefault()!;
+    return taken.SuccessOrDefault()
+      ? new BookingSubmitException(409, "unavailable", "This booking is unavailable")
+      : new Unit();
+  }
+
+  private async Task<Result<T>> GuardSlotThen<T>(BookingRecord record, T value)
+  {
+    var guard = await this.GuardSlot(record);
+    return guard.IsFailure() ? guard.FailureOrDefault()! : value;
+  }
+
   // Caller owns the transaction and the post-commit CDC event.
   public Task<Result<BookingPrincipal>> CreateCore(
     string userId,
@@ -104,6 +125,8 @@ public class BookingService(
           .Validate(record, this.Clock.GetUtcNow())
           .Then(_ => w, Errors.MapNone)
       )
+      // the slot lock + duplicate guard every queue writer shares (the cutoff above is the last thing checked first)
+      .ThenAwait(w => this.GuardSlotThen(record, w))
       // a card booking moves NO wallet money: the card is charged only when a seat is secured
       .ThenAwait(x =>
         paymentMethod == PaymentMethod.Card
@@ -1769,10 +1792,12 @@ public class BookingService(
   // the single booking-scoped evaluation shared by the eligibility endpoint
   // and the prioritize guard: match the chain, price the fee off the
   // booking's charged ticket amount, count the matched rule's slot cap
+  // committed = under the slot lock (prioritize): the cap is counted from what the other writers COMMITTED
   private Task<Result<PriorityEligibility>> EvaluateForBooking(
     PrioritySettingsRecord s,
     string[] roles,
-    Booking b
+    Booking b,
+    bool committed = false
   )
   {
     var rec = b.Principal.Record;
@@ -1806,7 +1831,9 @@ public class BookingService(
         }
       );
 
-    return repo.CountSlotPriority(rec.Direction, rec.Date, rec.Time)
+    return (committed
+        ? repo.CountSlotPriorityCommitted(rec.Direction, rec.Date, rec.Time)
+        : repo.CountSlotPriority(rec.Direction, rec.Date, rec.Time))
       .Then(
         c =>
         {
@@ -1860,6 +1887,9 @@ public class BookingService(
                 return Task.FromResult((Result<int>)r);
               }
             )
+            // the slot lock shared with the purchase and the separate-bookings submit: the cap is then counted
+            // from what they committed, so a prioritize and a submit can never both take the last place
+            .DoAwait(DoType.MapErrors, b => repo.LockSlots([b.Principal.Record]).Then(_ => 0, Errors.MapNone))
             // guard: the booking's owner must be eligible right now — the
             // full booking-scoped evaluation: policy chain (with hours to
             // this timeslot's departure), free/access targeting on the
@@ -1867,7 +1897,7 @@ public class BookingService(
             // persisted Roles mirror is used) and the per-timeslot slot cap
             .ThenAwait(b =>
               this.PriorityContext(b.Principal.UserId, null)
-                .ThenAwait(t => this.EvaluateForBooking(t.s, t.roles, b))
+                .ThenAwait(t => this.EvaluateForBooking(t.s, t.roles, b, committed: true))
                 .ThenAwait(e =>
                 {
                   if (e.Eligible)

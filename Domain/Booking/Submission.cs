@@ -45,4 +45,7 @@ public interface IBookingSubmitService
     string[]? callerTokenRoles, int maxLines);
   Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines);
+  // true when this key already carries a stored submission of a DIFFERENT request (the documented 409, which must win
+  // over a field-validation 400 of the new body)
+  Task<Result<bool>> KeyReusedWithDifferentRequest(string userId, string key, string requestHash);
 }

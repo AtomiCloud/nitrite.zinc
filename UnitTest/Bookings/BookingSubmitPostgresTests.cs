@@ -96,24 +96,33 @@ public class BookingSubmitPostgresTests
       : inner.CreateCore(userId, cost, record, breakdown, method);
   }
 
-  private static SubmitService Service(MainDbContext db, Events events, bool failSecond = false, int cap = 3)
+  // the legacy purchase / prioritize writer, wired to the same real repositories as the batch submit
+  private static (BookingService Service, BookingSubmitTests.Rig Rig, BookingRepository Repository, UserRepository Users, TransactionManager Transaction)
+    Legacy(MainDbContext db, Events events, int cap = 3, decimal fee = 2)
   {
     var rig = new BookingSubmitTests.Rig
     {
       Policies = new PrioritySettingsRecord
       {
         Policies = [new PriorityPolicyRecord
-      { Name = "test priority", Allow = true, FeeValue = 2, SlotCap = cap }]
+      { Name = "test priority", Allow = true, FeeValue = fee, SlotCap = cap }]
       }
     };
     var repository = new BookingRepository(db, NullLogger<BookingRepository>.Instance, events);
     var users = new UserRepository(db, NullLogger<UserRepository>.Instance);
     var transaction = new TransactionManager(NullLogger<TransactionManager>.Instance);
-    IBookingCreateCore core = new BookingService(repository, null!,
+    var service = new BookingService(repository, null!,
       new WalletRepository(db, NullLogger<WalletRepository>.Instance),
       new TransactionRepository(db, NullLogger<TransactionRepository>.Instance), transaction,
       new TransactionGenerator(), null!, null!, events, null!, rig.Settings, null!, users,
       NullLogger<BookingService>.Instance, rig.Time);
+    return (service, rig, repository, users, transaction);
+  }
+
+  private static SubmitService Service(MainDbContext db, Events events, bool failSecond = false, int cap = 3, decimal fee = 2)
+  {
+    var (legacy, rig, repository, users, transaction) = Legacy(db, events, cap, fee);
+    IBookingCreateCore core = legacy;
     if (failSecond) core = new FailSecond(core);
     return new SubmitService(new BookingSubmissionRepository(db), core, repository,
       new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance), users,
@@ -312,7 +321,7 @@ public class BookingSubmitPostgresTests
     var results = await Task.WhenAll(Concurrent(first, request, events), Concurrent(second, request, events));
     results.Count(r => r.IsSuccess()).Should().Be(1);
     ((BookingSubmitException)results.Single(r => r.IsFailure()).FailureOrDefault()!).Lines[0]
-      .Problems.Should().Contain("already_booked");
+      .Problems.Should().Contain("unavailable");
     events.Count.Should().Be(1);
   }
 
@@ -371,6 +380,170 @@ public class BookingSubmitPostgresTests
     var result = await Submit(Service(other, events), user, request, "second");
     result.IsFailure().Should().Be(blocks);
     if (blocks)
-      ((BookingSubmitException)result.FailureOrDefault()!).Lines[0].Problems.Should().Contain("already_booked");
+      ((BookingSubmitException)result.FailureOrDefault()!).Lines[0].Problems.Should().Contain("unavailable");
+  }
+
+  // holds the slot's advisory lock on its own connection, like a writer that is half way through its transaction
+  private sealed class SlotHolder : IAsyncDisposable
+  {
+    private readonly NpgsqlConnection connection = new(Conn);
+    private NpgsqlTransaction? tx;
+
+    public static async Task<SlotHolder> Take(BookingRecord slot)
+    {
+      var h = new SlotHolder();
+      await h.connection.OpenAsync();
+      h.tx = await h.connection.BeginTransactionAsync();
+      await using var cmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@k, 0))", h.connection, h.tx);
+      cmd.Parameters.AddWithValue("k", BookingSlots.Key(slot));
+      await cmd.ExecuteNonQueryAsync();
+      return h;
+    }
+
+    public async Task Run(string sql, params (string, object)[] args)
+    {
+      await using var cmd = new NpgsqlCommand(sql, this.connection, this.tx);
+      foreach (var (n, v) in args)
+        cmd.Parameters.AddWithValue(n, v);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    public Task Commit() => this.tx!.CommitAsync();
+
+    public async ValueTask DisposeAsync() => await this.connection.DisposeAsync();
+  }
+
+  [Fact]
+  public async Task AQuoteNeverTellsWhoseBookingBlocksAPassenger()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var owner = await NewUser(db);
+    var stranger = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    (await Submit(Service(db, events), owner, new BookingSubmitRequest([Line(date, "OWNED123")], "10"))).IsSuccess().Should().BeTrue();
+
+    await using var other = NewDb();
+    var rig = Service(other, events);
+    var quote = await rig.Quote(stranger, [Line(date, "OWNED123")], null, 10);
+
+    var problems = quote.Get().Lines.Single().Problems;
+    problems.Should().Equal("unavailable");
+    JsonSerializer.Serialize(quote.Get()).Should().NotContain("OWNED123").And.NotContain("already_booked");
+  }
+
+  [Fact]
+  public async Task ALegacyPurchaseCannotQueueAPassengerARacingSubmitJustAccepted()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var first = await NewUser(db);
+    var second = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    var accepted = (await Submit(Service(db, events), first, new BookingSubmitRequest([Line(date, "AAA123")], "10"))).Get();
+    var slot = Line(date, "BBB123").Booking;
+    await using var holder = await SlotHolder.Take(slot);
+
+    var purchase = Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      return await Legacy(d, events).Service.Create(second, 10m, slot, null, PaymentMethod.Card);
+    });
+    await Task.Delay(300);
+    purchase.IsCompleted.Should().BeFalse("the purchase waits for the slot lock like the submit does");
+    // the writer that held the slot commits the same passenger on the same train
+    await holder.Run("UPDATE \"Bookings\" SET \"Passenger_PassportNumber\" = 'BBB123' WHERE \"Id\" = @id", ("id", accepted.BookingIds[0]));
+    await holder.Commit();
+
+    var result = await purchase.WaitAsync(TimeSpan.FromSeconds(20));
+
+    var refusal = result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Subject;
+    refusal.Status.Should().Be(409);
+    refusal.Code.Should().Be("unavailable");
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(b => b.UserId == second && b.Date == slot.Date)).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task ALegacyPurchaseOfAFreePassengerStillWorksUnderTheSlotLock()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var slot = Line(Slot(), "FREE123").Booking;
+
+    var result = await Legacy(db, new Events()).Service.Create(user, 10m, slot, null, PaymentMethod.Card);
+
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+  }
+
+  [Fact]
+  public async Task APrioritizeCountsThePriorityPlacesAnotherWriterCommittedWhileItWaited()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var first = await NewUser(db);
+    var second = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    var mine = (await Submit(Service(db, events, cap: 1), first, new BookingSubmitRequest([Line(date, "AAA123")], "10"))).Get();
+    var theirs = (await Submit(Service(db, events, cap: 1), second, new BookingSubmitRequest([Line(date, "BBB123")], "10"))).Get();
+    await using var holder = await SlotHolder.Take(Line(date).Booking);
+
+    var prioritize = Task.Run(async () =>
+    {
+      using var own = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+      await using var d = NewDb();
+      return await Legacy(d, events, cap: 1).Service.Prioritize(first, mine.BookingIds[0]);
+    });
+    await Task.Delay(300);
+    prioritize.IsCompleted.Should().BeFalse("the prioritize waits for the slot lock like the submit does");
+    // the writer that held the slot took the last priority place and committed
+    await holder.Run("UPDATE \"Bookings\" SET \"Priority\" = true, \"PriorityFee\" = 2 WHERE \"Id\" = @id", ("id", theirs.BookingIds[0]));
+    await holder.Commit();
+
+    var result = await prioritize.WaitAsync(TimeSpan.FromSeconds(20));
+
+    result.FailureOrDefault().Should().BeOfType<Domain.Exceptions.InvalidBookingOperationException>("the cap is counted from what was committed");
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(b => b.Date == date && b.Priority)).Should().Be(1);
+  }
+
+  [Fact]
+  public async Task APrioritizeTakesThePlaceWhenTheSlotIsFree()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    var booking = (await Submit(Service(db, events, cap: 1), user, new BookingSubmitRequest([Line(date, "AAA123")], "10"))).Get();
+
+    var result = await Legacy(db, events, cap: 1).Service.Prioritize(user, booking.BookingIds[0]);
+
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+  }
+
+  [Fact]
+  public async Task AFlatPriorityFeeWithMoreThanEightDecimalsIsStoredAndChargedAsQuoted()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Slot();
+    var events = new Events();
+    var service = Service(db, events, fee: 0.123456785m);
+    var quote = (await service.Quote(user, [Line(date, "FEE123", true)], null, 10)).Get();
+    quote.Lines[0].PriorityFee.Should().Be(0.12345679m, "rounded away from zero to the stored precision, like PostgreSQL");
+
+    var request = new BookingSubmitRequest([Line(date, "FEE123", true) with { ExpectedCost = quote.Lines[0].Cost }], quote.Total);
+    var submitted = await Submit(service, user, request);
+
+    submitted.IsSuccess().Should().BeTrue(submitted.FailureOrDefault()?.ToString());
+    await using var check = NewDb();
+    (await check.Bookings.SingleAsync(b => b.UserId == user)).PriorityFee.Should().Be(quote.Lines[0].PriorityFee);
   }
 }

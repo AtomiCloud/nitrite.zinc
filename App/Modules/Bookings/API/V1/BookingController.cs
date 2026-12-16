@@ -826,7 +826,17 @@ public class BookingController(
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
-      .ThenAwait(_ => new SubmitBookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings"))
+      .ThenAwait(async _ =>
+      {
+        var valid = await new SubmitBookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings");
+        if (valid.IsSuccess() || req == null)
+          return valid;
+        // a reused key with a changed body is the documented 409, even when the new body is also malformed
+        var reused = await submit.KeyReusedWithDifferentRequest(userId, idempotencyKey ?? "", req.RequestHash());
+        return reused.IsSuccess() && reused.SuccessOrDefault()
+          ? new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
+          : valid;
+      })
       .ThenAwait(valid => submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
         new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,

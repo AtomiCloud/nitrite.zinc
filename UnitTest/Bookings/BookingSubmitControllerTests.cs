@@ -117,7 +117,7 @@ public class BookingSubmitControllerTests
     Status(await ctl.SubmitLines("user", new SubmitBookingLinesReq([Line()], "10"), rig.Service, OptionsFor(), "key")).Should().Be(422);
     var problem = (BookingSubmissionProblem)ctl.HttpContext.Items["DomainProblemContext"]!;
     problem.Lines.Should().ContainSingle().Which.Index.Should().Be(0);
-    problem.Lines[0].Problems.Should().Contain("already_booked");
+    problem.Lines[0].Problems.Should().Contain("unavailable");
     System.Text.Json.JsonSerializer.Serialize(problem).Should().NotContain("P123").And.NotContain("Test Passenger");
   }
 
@@ -129,6 +129,18 @@ public class BookingSubmitControllerTests
     var req = new SubmitBookingLinesReq([Line()], "10");
     Status(await ctl.SubmitLines("user", req, rig.Service, OptionsFor(), "key")).Should().Be(200);
     Status(await ctl.SubmitLines("user", req with { ExpectedTotal = "11" }, rig.Service, OptionsFor(), "key")).Should().Be(409);
+    rig.Creates.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task ReusingAKeyWithAChangedBodyIs409EvenWhenTheNewBodyIsAlsoMalformed()
+  {
+    var ctl = Controller();
+    var rig = new BookingSubmitTests.Rig();
+    var req = new SubmitBookingLinesReq([Line()], "10");
+    Status(await ctl.SubmitLines("user", req, rig.Service, OptionsFor(), "key")).Should().Be(200);
+
+    Status(await ctl.SubmitLines("user", req with { ExpectedTotal = "not-a-number" }, rig.Service, OptionsFor(), "key")).Should().Be(409);
     rig.Creates.Should().Be(1);
   }
 

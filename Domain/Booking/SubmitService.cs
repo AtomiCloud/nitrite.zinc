@@ -114,6 +114,15 @@ public class SubmitService(
     return result;
   }
 
+  public async Task<Result<bool>> KeyReusedWithDifferentRequest(string userId, string key, string requestHash)
+  {
+    if (string.IsNullOrWhiteSpace(key) || key.Length > 128)
+      return false;
+    var previous = await submissions.Get(userId, key);
+    if (previous.IsFailure()) return previous.FailureOrDefault()!;
+    return previous.Get() is { } stored && stored.RequestHash != requestHash;
+  }
+
   private async Task<Result<BookingLinesQuote>> Evaluate(string userId,
     IReadOnlyList<BookingSubmitLine> lines, string[]? callerTokenRoles, SavedCard? card = null)
   {
@@ -146,9 +155,11 @@ public class SubmitService(
       if (!BookingTimeslot.Runs(rec, timing.Get()?.Principal.Record, schedule.Get()?.Principal.Record)) problems.Add("not_running");
       if (lines.Count(l => SameTrain(l.Booking, rec) && string.Equals(l.Booking.Passenger.PassportNumber,
         rec.Passenger.PassportNumber, StringComparison.OrdinalIgnoreCase)) > 1) problems.Add("duplicate_line");
+      // An active booking of this passport on this train, whoever owns it. ONE generic answer: a quote is open to every
+      // signed-in account, so it must never say whose booking it is, or that it is another account's.
       var existing = await submissions.AlreadyBooked(rec);
       if (existing.IsFailure()) return existing.FailureOrDefault()!;
-      if (existing.Get()) problems.Add("already_booked");
+      if (existing.Get()) problems.Add("unavailable");
       if (card != null && CardExpiry.ExpiresBefore(card, rec.Date)) problems.Add("card_expires_before_trip");
 
       var cost = await costs.BookingCostDetail(userId, roles, rec);
@@ -162,7 +173,9 @@ public class SubmitService(
         if (rule is not { Allow: true }) problems.Add("priority_unavailable");
         else
         {
-          fee = PriorityRules.Fee(rule, price.Final) ?? 0m;
+          // the stored precision (numeric(16,8), rounded away from zero like PostgreSQL): the quote, the price check,
+          // the stored fee and what the card is charged are then all the same number
+          fee = decimal.Round(PriorityRules.Fee(rule, price.Final) ?? 0m, 8, MidpointRounding.AwayFromZero);
           if (rule.SlotCap is { } cap)
           {
             var used = await bookings.CountSlotPriority(rec.Direction, rec.Date, rec.Time);

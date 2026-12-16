@@ -31,14 +31,10 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
 
   public Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines) => Run<Unit>(async () =>
   {
-    // All submits use one lock order, including opposite-direction/multi-date forms.
-    foreach (var slot in lines.Select(l => SlotKey(l.Booking)).Distinct().Order(StringComparer.Ordinal))
-      await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", slot);
+    // All writers use one lock order, including opposite-direction/multi-date forms.
+    await BookingSlots.Lock(db, lines.Select(l => l.Booking));
     return new Unit();
   });
-
-  private static string SlotKey(BookingRecord b) =>
-    FormattableString.Invariant($"booking-slot:{b.Date:yyyy-MM-dd}:{b.Time:HH:mm:ss.fffffff}:{(int)b.Direction}");
 
   public Task<Result<bool>> AlreadyBooked(BookingRecord line) => Run<bool>(async () =>
   {

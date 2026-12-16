@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -62,14 +62,14 @@ namespace App.Migrations
         }
 
         /// <inheritdoc />
+        // Forward-only, on purpose. Bookings.SubmissionId points at a replay record that holds the idempotent response of a
+        // submission, and card bookings created through it are charged and ticketed later: dropping the table would
+        // orphan live bookings and lose the replay evidence a retrying client relies on. Roll forward with a new
+        // migration instead (the table is additive: nothing before this migration reads it).
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropForeignKey(
-                name: "FK_Bookings_BookingSubmissions_SubmissionId",
-                table: "Bookings");
-
-            migrationBuilder.DropTable(
-                name: "BookingSubmissions");
+            throw new NotSupportedException(
+                "AddBookingSubmissions is forward-only: roll forward with a new migration instead of reverting it.");
         }
     }
 }

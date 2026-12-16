@@ -651,6 +651,46 @@ public class BookingRepository(
     }
   }
 
+  public async Task<Result<Unit>> LockSlots(IReadOnlyList<BookingRecord> records)
+  {
+    try
+    {
+      await BookingSlots.Lock(db, records);
+      return new Unit();
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Failed to lock the booking slots ({Type})", e.GetType().Name);
+      return e;
+    }
+  }
+
+  public async Task<Result<bool>> AlreadyBookedCommitted(BookingRecord record)
+  {
+    try
+    {
+      return await BookingSlots.ActiveBookings(db, record) > 0;
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Failed to check for an active booking of the passenger ({Type})", e.GetType().Name);
+      return e;
+    }
+  }
+
+  public async Task<Result<int>> CountSlotPriorityCommitted(TrainDirection direction, DateOnly date, TimeOnly time)
+  {
+    try
+    {
+      return await BookingSlots.QueuedPriority(db, direction, date, time);
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Failed to count the slot's priority bookings ({Type})", e.GetType().Name);
+      return e;
+    }
+  }
+
   public async Task<Result<BookingPrincipal?>> Prioritize(
     string? userId,
     Guid id,
