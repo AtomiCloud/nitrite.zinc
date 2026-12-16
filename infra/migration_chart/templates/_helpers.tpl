@@ -87,3 +87,21 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Deep merge where the OVERRIDE always wins, for every type including false, 0 and "".
+(sprig's merge/mergeOverwrite treat a zero value as "unset", so a false/0/"" in appSettings
+silently lost to a true/non-zero value from the shipped settings file.)
+Call: include "dotnet-migration.override" (dict "dst" $base "src" $overrides)  -- mutates dst, prints nothing.
+Maps merge recursively; any other value (scalars, lists, null) in src replaces dst.
+*/}}
+{{- define "dotnet-migration.override" -}}
+{{- $dst := .dst -}}
+{{- range $k, $v := .src -}}
+{{- if and (kindIs "map" $v) (kindIs "map" (get $dst $k)) -}}
+{{- include "dotnet-migration.override" (dict "dst" (get $dst $k) "src" $v) -}}
+{{- else -}}
+{{- $_ := set $dst $k (deepCopy $v) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
