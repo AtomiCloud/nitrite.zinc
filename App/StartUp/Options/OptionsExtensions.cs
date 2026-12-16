@@ -108,6 +108,10 @@ public static class OptionsExtensions
       .Validate(
         c => c.All(x => BlockStorages.Any(d => d == x.Key)),
         "BlockStorage.Key (Config File) must be in BlockStorages (Class)"
+      )
+      .Validate(
+        c => c.Values.All(x => x.CredentialsConsistent),
+        "BlockStorage AccessKey and SecretKey must be set together, or both empty to use the default AWS credential chain"
       );
 
     // Register Cache Configurations
@@ -147,7 +151,13 @@ public static class OptionsExtensions
       );
 
     // Encryption Configurations
-    services.RegisterOption<EncryptionOption>(EncryptionOption.Key);
+    services
+      .RegisterOption<EncryptionOption>(EncryptionOption.Key)
+      .Validate(e => e.IsSet, EncryptionOption.MissingMessage)
+      .Validate(
+        e => !e.IsSet || e.IsValidKeyLength,
+        "Encryption:Secret must be exactly 16, 24 or 32 bytes long (an AES key); fix Atomi_Encryption__Secret"
+      );
 
     // Payment Configuration
     services
