@@ -1,3 +1,10 @@
+## [1.78.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.77.0...v1.78.0) (2026-12-16)
+
+
+### ✨ Features ✨
+
+* **booking:** quote and atomically submit separate card bookings ([#19](https://github.com/AtomiCloud/nitrite.zinc/issues/19)) ([a409d4d](https://github.com/AtomiCloud/nitrite.zinc/commit/a409d4db4e2019babb034b0fecb271b2ed837bdf))
+
 ## [1.77.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.76.0...v1.77.0) (2026-12-16)
 
 
