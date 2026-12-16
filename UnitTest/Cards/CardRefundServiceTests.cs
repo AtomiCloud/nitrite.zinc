@@ -98,7 +98,8 @@ public sealed class FakeRefundRepo : ICardRefundRepository
         Attempts = 0,
         Generation = newRequestId ? r.Generation + 1 : r.Generation,
         AirwallexRefundId = newRequestId ? null : r.AirwallexRefundId,
-        RequestedAmount = newRequestId ? null : r.RequestedAmount,
+        RequestedAmount = newRequestId || r.FailureReason == "entitlement_changed" ? null : r.RequestedAmount,
+        FailureReason = null,
       }
     );
     return Task.FromResult(true.ToResult());
@@ -733,6 +734,98 @@ public class CardRefundServiceTests
 
     h.Gw.Refunds.Should().BeEmpty();
     h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested);
+  }
+
+  // ---- follow-up: pending provider refunds, entitlement_changed recompute, honest emails ----
+
+  private static ProviderRefund Pending(decimal amount, string id = "rf_pending") => new(id, "dashboard-" + id, amount, "SGD", false, false);
+
+  [Fact]
+  public async Task A_pending_provider_refund_that_would_cover_the_entitlement_is_not_final_so_nothing_is_settled_or_created()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Gw.Listed = [Pending(10m)];
+
+    await h.Svc.Send(r);
+
+    h.Gw.Refunds.Should().BeEmpty();
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested, "never Settled on a refund that can still fail");
+    h.Repo.Backoffs.Should().ContainKey(r.Id);
+
+    // it finishes: now it is final and the entitlement is settled externally
+    h.Gw.Listed = [Dashboard(10m)];
+    await h.Svc.Send(h.Repo.Rows.Single());
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
+  }
+
+  [Fact]
+  public async Task A_pending_provider_refund_that_later_fails_leaves_the_refund_underpaid_not_settled()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = [Pending(5m)];
+    await h.Svc.Send(r); // sends the remaining 13
+    var row = h.Repo.Rows.Single();
+    row.RequestedAmount.Should().Be(13m);
+    row.Status.Should().Be(CardRefundStatus.Accepted);
+
+    // our refund settles while the dashboard one is STILL pending: not final yet, stays open
+    h.Gw.Listed = [Pending(5m), new ProviderRefund("rf_ours", row.RequestId, 13m, "SGD", false, true)];
+    await h.Svc.RetryOpen(DateTime.UtcNow.AddMinutes(1));
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
+
+    h.Repo.Backoffs.Clear();
+    // the dashboard refund fails: 13 of 18 was paid -> an admin must see it
+    h.Gw.Listed = [new ProviderRefund("rf_pending", "dashboard-rf_pending", 5m, "SGD", true, false), new ProviderRefund("rf_ours", row.RequestId, 13m, "SGD", false, true)];
+    await h.Svc.RetryOpen(DateTime.UtcNow.AddDays(2));
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    h.Repo.Rows.Single().FailureReason.Should().Be("underpaid");
+  }
+
+  [Fact]
+  public async Task A_pending_provider_refund_that_finishes_lets_the_refund_settle()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = [Pending(5m)];
+    await h.Svc.Send(r);
+    var row = h.Repo.Rows.Single();
+
+    h.Gw.Listed = [Dashboard(5m), new ProviderRefund("rf_ours", row.RequestId, 13m, "SGD", false, true)];
+    await h.Svc.RetryOpen(DateTime.UtcNow.AddMinutes(1));
+
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Settled);
+  }
+
+  [Fact]
+  public async Task An_entitlement_changed_retry_recomputes_the_amount_instead_of_reusing_the_fixed_one()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { RequestedAmount = 13m };
+    h.Gw.Listed = [Dashboard(8m)]; // owed 18 - 8 = 10 < the fixed 13
+    await h.Svc.Send(h.Repo.Rows[0]);
+    h.Repo.Rows.Single().FailureReason.Should().Be("entitlement_changed");
+    h.Gw.Refunds.Should().BeEmpty();
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.SuccessOrDefault().Should().Be(CardRefundStatus.Accepted);
+    h.Repo.Rows.Single().RequestedAmount.Should().Be(10m, "recomputed from what the provider holds now");
+    h.Gw.Refunds.Should().ContainSingle("the same key: nothing was ever created under it");
+  }
+
+  [Fact]
+  public async Task The_termination_email_states_the_amount_that_will_actually_be_sent()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    var partial = r with { RequestedAmount = 13m };
+
+    await h.Svc.NotifyTerminated(BuyingHarness.MakeBooking(BookStatus.Terminated, 20m, null), partial);
+
+    h.Mail.Terminated.Should().ContainSingle().Which.Amount.Should().Be(13m);
   }
 
   [Fact]

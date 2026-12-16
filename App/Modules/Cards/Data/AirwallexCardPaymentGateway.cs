@@ -349,7 +349,7 @@ public class AirwallexCardPaymentGateway(
         return null;
       // a status we do not know counts as refunded (not failed): the safe side of "do not pay twice"
       return l.SuccessOrDefault()!
-        .Select(x => new ProviderRefund(x.Id, x.RequestId, x.Amount, x.Currency ?? "", CardRefundService.Map(x.Status ?? "") == CardRefundStatus.Failed))
+        .Select(x => new ProviderRefund(x.Id, x.RequestId, x.Amount, x.Currency ?? "", CardRefundService.Map(x.Status ?? "") == CardRefundStatus.Failed, CardRefundService.Map(x.Status ?? "") == CardRefundStatus.Settled))
         .ToList();
     }
     catch (Exception e)

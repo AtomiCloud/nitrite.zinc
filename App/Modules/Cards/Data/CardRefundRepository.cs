@@ -259,7 +259,8 @@ public class CardRefundRepository(
             .SetProperty(x => x.Generation, x => newRequestId ? x.Generation + 1 : x.Generation)
             .SetProperty(x => x.AirwallexRefundId, x => newRequestId ? null : x.AirwallexRefundId)
             .SetProperty(x => x.Arn, x => newRequestId ? null : x.Arn)
-            .SetProperty(x => x.RequestedAmount, x => newRequestId ? null : x.RequestedAmount)
+            // a refund parked because the entitlement changed was never created: the next pass recomputes its amount
+            .SetProperty(x => x.RequestedAmount, x => newRequestId || x.FailureReason == "entitlement_changed" ? null : x.RequestedAmount)
             .SetProperty(x => x.UpdatedAt, now)
         );
       if (tx != null)
