@@ -9,11 +9,13 @@ data:
     {{- $pathBase := printf "%ssettings.yaml" "app/" -}}
     {{- $fileContentBase := .Files.Get $pathBase -}}
     {{- $configBase := fromYaml $fileContentBase -}}
-    {{- $finalBase := deepCopy $configBase | merge (deepCopy .Values.appSettings) -}}
+    {{- $finalBase := deepCopy $configBase | default dict -}}
+    {{- include "dotnet-chart.override" (dict "dst" $finalBase "src" (deepCopy (.Values.appSettings | default dict))) | trim -}}
     {{- toYaml $finalBase | nindent 4 }}
   settings.{{ .Values.serviceTree.landscape }}.yaml: |
     {{- $path := printf "%ssettings.%s.yaml" "app/" .Values.serviceTree.landscape -}}
     {{- $fileContent := .Files.Get $path -}}
     {{- $config := fromYaml $fileContent -}}
-    {{- $final := deepCopy $config | merge (deepCopy .Values.appSettings)  -}}
+    {{- $final := deepCopy $config | default dict -}}
+    {{- include "dotnet-chart.override" (dict "dst" $final "src" (deepCopy (.Values.appSettings | default dict))) | trim -}}
     {{- toYaml $final | nindent 4 }}
