@@ -7,9 +7,9 @@ place. The chart keeps `streamcache` claim-free and offers a second release,
 
 **Names to use (these are the rendered Services; the short release names do not resolve):**
 
-| | Service (host:port) | Pod |
-| --- | --- | --- |
-| old (source) | `zinc-streamcache-master:6379` | `zinc-streamcache-master-0` |
+|              | Service (host:port)              | Pod                           |
+| ------------ | -------------------------------- | ----------------------------- |
+| old (source) | `zinc-streamcache-master:6379`   | `zinc-streamcache-master-0`   |
 | new (target) | `zinc-streamcachepv-master:6379` | `zinc-streamcachepv-master-0` |
 
 Both use the password in the `zinc` secret (`ATOMI_CACHE__STREAM__PASSWORD`). Run `redis-cli`

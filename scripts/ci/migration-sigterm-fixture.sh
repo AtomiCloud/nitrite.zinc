@@ -32,8 +32,8 @@ app_pid=""
 lock_pid=""
 
 cleanup() {
-  if [[ -n "${app_pid}" ]]; then kill -KILL "${app_pid}" 2>/dev/null || true; fi
-  if [[ -n "${lock_pid}" ]]; then kill -KILL "${lock_pid}" 2>/dev/null || true; fi
+  if [[ -n ${app_pid} ]]; then kill -KILL "${app_pid}" 2>/dev/null || true; fi
+  if [[ -n ${lock_pid} ]]; then kill -KILL "${lock_pid}" 2>/dev/null || true; fi
   docker rm -f "${name}" >/dev/null 2>&1 || true
   rm -rf "${work}"
 }
@@ -56,7 +56,7 @@ now_ms() { echo $(($(date +%s%N) / 1000000)); }
 echo "== build"
 (cd "${root}" && dotnet build App --nologo -v q -c Debug 2>&1 | tail -3)
 dll="${root}/App/bin/Debug/net8.0/App.dll"
-[[ -f "${dll}" ]] || fail "App.dll not built: ${dll}"
+[[ -f ${dll} ]] || fail "App.dll not built: ${dll}"
 
 echo "== throwaway postgres ${PG_IMAGE} on 127.0.0.1:${port}"
 docker run -d --rm --name "${name}" -e POSTGRES_USER=zinc -e POSTGRES_PASSWORD="${pw}" \
@@ -110,8 +110,8 @@ term_and_time() {
 }
 
 assert_budget() {
-  [[ "${exit_code}" -eq 143 ]] || fail "$1: exit code ${exit_code}, expected 143"
-  [[ "${elapsed_ms}" -le "${BUDGET_MS}" ]] || fail "$1: took ${elapsed_ms} ms, budget ${BUDGET_MS} ms"
+  [[ ${exit_code} -eq 143 ]] || fail "$1: exit code ${exit_code}, expected 143"
+  [[ ${elapsed_ms} -le ${BUDGET_MS} ]] || fail "$1: took ${elapsed_ms} ms, budget ${BUDGET_MS} ms"
 }
 
 # ---------------------------------------------------------------- 1. blocked
@@ -128,18 +128,21 @@ start_app mig_blocked "${port}" "${work}/blocked.log" "${ready}"
 waiting=0
 for _ in $(seq 1 120); do
   waiting="$(psql_ postgres "select count(*) from pg_stat_activity where datname='mig_blocked' and wait_event_type='Lock'")"
-  [[ "${waiting}" -ge 1 ]] && break
-  kill -0 "${app_pid}" 2>/dev/null || fail "blocked: the app exited before it hit the lock (see log below)$(echo; tail -20 "${work}/blocked.log")"
+  [[ ${waiting} -ge 1 ]] && break
+  kill -0 "${app_pid}" 2>/dev/null || fail "blocked: the app exited before it hit the lock (see log below)$(
+    echo
+    tail -20 "${work}/blocked.log"
+  )"
   sleep 0.5
 done
-[[ "${waiting}" -ge 1 ]] || fail "blocked: the migration never waited on the lock"
-[[ -f "${ready}" ]] || fail "blocked: readiness file missing while the migration is live"
+[[ ${waiting} -ge 1 ]] || fail "blocked: the migration never waited on the lock"
+[[ -f ${ready} ]] || fail "blocked: readiness file missing while the migration is live"
 term_and_time
 assert_budget blocked
-[[ ! -e "${ready}" ]] || fail "blocked: readiness file still present after SIGTERM"
+[[ ! -e ${ready} ]] || fail "blocked: readiness file still present after SIGTERM"
 sleep 1
 left="$(app_backends mig_blocked)"
-[[ "${left}" -eq 0 ]] || fail "blocked: ${left} app backend(s) left behind (pool not closed)"
+[[ ${left} -eq 0 ]] || fail "blocked: ${left} app backend(s) left behind (pool not closed)"
 kill -KILL "${lock_pid}" 2>/dev/null || true
 wait "${lock_pid}" 2>/dev/null || true
 lock_pid=""
@@ -152,14 +155,17 @@ ready="${work}/dead.ready"
 start_app mig_clean "${dead_port}" "${work}/dead.log" "${ready}"
 for _ in $(seq 1 120); do
   grep -q "Waiting for new attempt" "${work}/dead.log" 2>/dev/null && break
-  kill -0 "${app_pid}" 2>/dev/null || fail "unreachable: the app exited early$(echo; tail -20 "${work}/dead.log")"
+  kill -0 "${app_pid}" 2>/dev/null || fail "unreachable: the app exited early$(
+    echo
+    tail -20 "${work}/dead.log"
+  )"
   sleep 0.5
 done
 grep -q "Waiting for new attempt" "${work}/dead.log" || fail "unreachable: the retry loop never started"
-[[ -f "${ready}" ]] || fail "unreachable: readiness file missing while the migration is live"
+[[ -f ${ready} ]] || fail "unreachable: readiness file missing while the migration is live"
 term_and_time
 assert_budget unreachable
-[[ ! -e "${ready}" ]] || fail "unreachable: readiness file still present after SIGTERM"
+[[ ! -e ${ready} ]] || fail "unreachable: readiness file still present after SIGTERM"
 echo "   ok: exit 143 in ${elapsed_ms} ms (budget ${BUDGET_MS} ms), ready file removed"
 dead_ms="${elapsed_ms}"
 
@@ -172,13 +178,16 @@ wait "${app_pid}"
 code=$?
 set -e
 app_pid=""
-[[ "${code}" -eq 0 ]] || fail "clean: exit code ${code}, expected 0$(echo; tail -20 "${work}/clean.log")"
-[[ ! -e "${ready}" ]] || fail "clean: readiness file still present after the run"
+[[ ${code} -eq 0 ]] || fail "clean: exit code ${code}, expected 0$(
+  echo
+  tail -20 "${work}/clean.log"
+)"
+[[ ! -e ${ready} ]] || fail "clean: readiness file still present after the run"
 sleep 1
 left="$(app_backends mig_clean)"
-[[ "${left}" -eq 0 ]] || fail "clean: ${left} app backend(s) left behind (pool not closed)"
+[[ ${left} -eq 0 ]] || fail "clean: ${left} app backend(s) left behind (pool not closed)"
 applied="$(psql_ mig_clean 'select count(*) from "__EFMigrationsHistory"')"
-[[ "${applied}" -ge 1 ]] || fail "clean: no migration was applied"
+[[ ${applied} -ge 1 ]] || fail "clean: no migration was applied"
 echo "   ok: exit 0, ${applied} migrations applied, ready file removed, 0 backends left"
 
 echo "PASS: blocked ${blocked_ms} ms, unreachable ${dead_ms} ms (budget ${BUDGET_MS} ms of the 18 s grace minus 3 s preStop)"

@@ -6,7 +6,7 @@ with env;
     inherit shellHook;
   };
   ci = pkgs.mkShell {
-    buildInputs = system ++ main ++ lint;
+    buildInputs = system ++ main ++ lint ++ ci;
     inherit shellHook;
   };
   releaser = pkgs.mkShell {

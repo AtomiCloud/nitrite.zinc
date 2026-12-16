@@ -77,8 +77,7 @@ export const BookingCompletedEmail = ({
           fontWeight: '500',
         }}
       >
-        We've successfully secured your tickets - no more queue
-        and crowd stress!
+        We've successfully secured your tickets - no more queue and crowd stress!
       </Text>
 
       <BookingDetails

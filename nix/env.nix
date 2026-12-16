@@ -25,9 +25,16 @@ with packages;
     treefmt
     gitlint
     shellcheck
+    actionlint
+    pre-commit
     sg
     infralint
     helmlint
+  ];
+
+  # helm (chart render, OCI publish): the CI chart and publish jobs need it
+  ci = [
+    infrautils
   ];
 
   releaser = [

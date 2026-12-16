@@ -189,8 +189,8 @@ public enum CardFailureKind
 
 // A card operation the caller must be told about (mapped to 404/409/400/429/401/503).
 // Code is a stable machine string for argon.
-public class CardOperationException(CardFailureKind kind, string code, string message)
-  : Exception(message)
+public class CardOperationException(CardFailureKind kind, string code, string message, Exception? cause = null)
+  : Exception(message, cause)
 {
   public CardFailureKind Kind { get; } = kind;
   public string Code { get; } = code;

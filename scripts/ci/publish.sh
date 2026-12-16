@@ -3,7 +3,7 @@ set -euo pipefail
 
 # check for necessary env vars
 for name in DOMAIN DOCKER_PASSWORD DOCKER_USER GITHUB_SHA GITHUB_BRANCH GITHUB_REPO_REF; do
-  if [[ -z "${!name:-}" ]]; then
+  if [[ -z ${!name:-} ]]; then
     echo "❌ '${name}' env var not set"
     exit 1
   fi
@@ -17,7 +17,7 @@ SHA="$(echo "${GITHUB_SHA}" | head -c 6)"
 BRANCH="$(echo "${GITHUB_BRANCH}" | sed 's/[._-]*$//')"
 IMAGE_VERSION="${SHA}-${BRANCH}"
 
-if [[ -z "${HELM_VERSION}" ]]; then
+if [[ -z ${HELM_VERSION} ]]; then
   HELM_VERSION="v0.0.0-${IMAGE_VERSION}"
 fi
 

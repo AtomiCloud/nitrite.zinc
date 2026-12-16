@@ -1,3 +1,2 @@
-self-hosted-runner:
-  labels:
-    - '*'
+# GitHub-hosted runners only: no self-hosted labels are declared, so actionlint rejects any runner
+# label it does not know.

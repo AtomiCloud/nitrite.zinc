@@ -32,6 +32,8 @@ let
           treefmt
           gitlint
           shellcheck
+          actionlint
+          pre-commit
           ;
       }
     );
