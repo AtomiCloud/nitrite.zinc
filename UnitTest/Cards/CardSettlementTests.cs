@@ -205,7 +205,7 @@ public class CardSettlementTests
   public async Task A_charge_webhook_for_a_foreign_request_id_is_ignored()
   {
     // Arrange
-    var (s, repo, gw, c) = Make(CardChargeState.Capturing);
+    var (s, repo, _, _) = Make(CardChargeState.Capturing);
     // Act
     await s.OnChargeEvent("not-ours");
     await s.OnChargeEvent("ssa_zzzz");
