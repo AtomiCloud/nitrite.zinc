@@ -124,11 +124,11 @@ public class CardOption
 public class WalletOption
 {
   // POST Payment/{walletId}
-  public bool TopUpEnabled { get; set; } = true;
+  public bool TopUpEnabled { get; set; } = false;
 
   // POST Withdrawal/{userId}
-  public bool WithdrawalEnabled { get; set; } = true;
+  public bool WithdrawalEnabled { get; set; } = false;
 
   // paying for a booking from the wallet, for non-admins
-  public bool PurchaseEnabled { get; set; } = true;
+  public bool PurchaseEnabled { get; set; } = false;
 }
