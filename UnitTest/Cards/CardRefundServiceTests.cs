@@ -57,9 +57,9 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public Task<Result<CardRefund?>> GetForBooking(Guid bookingId) => Task.FromResult(this.Rows.FirstOrDefault(x => x.BookingId == bookingId).ToResult());
 
-  public Task<Result<CardRefund?>> Apply(Guid id, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason)
+  public Task<Result<CardRefund?>> Apply(Guid id, int generation, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason)
   {
-    var r = this.Rows.FirstOrDefault(x => x.Id == id);
+    var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Generation == generation);
     var ok = r != null && (
       (to == CardRefundStatus.Accepted && r.Status == CardRefundStatus.Requested)
       || (to == CardRefundStatus.Settled && r.Status is CardRefundStatus.Requested or CardRefundStatus.Accepted)
@@ -73,9 +73,9 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public bool? LastReopenNewKey;
 
-  public Task<Result<bool>> Reopen(Guid id, bool newRequestId = false)
+  public Task<Result<bool>> Reopen(Guid id, int generation, bool newRequestId = false)
   {
-    var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Status == CardRefundStatus.Failed);
+    var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Status == CardRefundStatus.Failed && x.Generation == generation);
     if (r == null)
       return Task.FromResult(false.ToResult());
     this.LastReopenNewKey = newRequestId;
@@ -112,7 +112,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
     return Task.FromResult(l.ToResult());
   }
 
-  public Task<Result<int>> Backoff(Guid id)
+  public Task<Result<int>> Backoff(Guid id, int generation)
   {
     var n = this.Backoffs.GetValueOrDefault(id) + 1;
     this.Backoffs[id] = n;
@@ -534,5 +534,107 @@ public class CardRefundServiceTests
     h.Repo.LastReopenNewKey.Should().BeFalse();
     h.Gw.Refunds.Should().Equal(r.RequestId);
     h.Repo.Rows.Single().Generation.Should().Be(0);
+  }
+
+  // ---- round 2: provider id on immediate failure, entitlement, generations ----
+
+  [Fact]
+  public async Task An_immediate_provider_failure_keeps_the_verified_refund_id_and_the_retry_rotates_the_request_id()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Gw.RefundAnswer = x =>
+    {
+      h.Gw.Known = x;
+      return h.Gw.Seen("rf_failed_1", RefundKind.Refused);
+    };
+
+    await h.Svc.Send(r);
+
+    var failed = h.Repo.Rows.Single();
+    failed.Status.Should().Be(CardRefundStatus.Failed);
+    failed.AirwallexRefundId.Should().Be("rf_failed_1", "the id proves the request id is consumed");
+    h.Gw.RefundAnswer = x =>
+    {
+      h.Gw.Known = x;
+      return h.Gw.Seen("rf_ok", RefundKind.Created, CardRefundStatus.Accepted);
+    };
+
+    (await h.Svc.AdminRetry(r.Id)).SuccessOrDefault().Should().Be(CardRefundStatus.Accepted);
+
+    h.Repo.LastReopenNewKey.Should().BeTrue();
+    h.Gw.Refunds.Should().Equal(r.RequestId, r.RequestId + "_1");
+  }
+
+  [Theory]
+  [InlineData(20, 10, 10, false)] // the 50% termination fee: owed 10 of 20 captured, 10 already refunded by hand
+  [InlineData(20, 10, 4, false)] // part of it already refunded: a person reconciles
+  [InlineData(20, 10, 0, true)]
+  [InlineData(20, 18, 3, false)]
+  public async Task Admin_retry_checks_what_is_still_owed_not_the_payments_headroom(int captured, int owed, int refunded, bool allowed)
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { CapturedAmount = captured, Amount = owed, Status = CardRefundStatus.Failed, AirwallexRefundId = "rf_failed", FailureReason = "gateway_failed" };
+    h.Gw.RefundedTotal = refunded;
+    h.Gw.Refunds.Clear();
+    h.Gw.RefundAnswer = x =>
+    {
+      h.Gw.Known = x;
+      return h.Gw.Seen("rf_new", RefundKind.Created, CardRefundStatus.Accepted);
+    };
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    if (allowed)
+      outcome.IsSuccess().Should().BeTrue();
+    else
+    {
+      outcome.FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Code.Should().Be(CardCodes.RefundOutstanding);
+      h.Gw.Refunds.Should().BeEmpty("a satisfied refund is never paid twice");
+      h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    }
+  }
+
+  [Fact]
+  public async Task An_event_that_resumes_after_the_admin_reopened_cannot_touch_the_newer_attempt()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    await h.Svc.Send(r);
+    var gid = h.Repo.Rows.Single().AirwallexRefundId!;
+    // the gateway lookup is slow: while it runs, the admin reopens the refund under a new request id
+    h.Gw.GetRefundAnswer = id =>
+    {
+      h.Repo.Rows[0] = h.Repo.Rows[0] with { Generation = 1, Status = CardRefundStatus.Requested, AirwallexRefundId = null, Attempts = 0 };
+      return h.Gw.Seen(id, RefundKind.Refused);
+    };
+
+    var result = await h.Svc.OnEvent(r.RequestId, gid, "FAILED");
+
+    result.Should().Be(RefundEventResult.Ignored);
+    var row = h.Repo.Rows.Single();
+    row.Status.Should().Be(CardRefundStatus.Requested);
+    row.Generation.Should().Be(1);
+    row.AirwallexRefundId.Should().BeNull("the old attempt's id is not written onto the new one");
+  }
+
+  [Fact]
+  public async Task A_send_that_resumes_after_the_admin_reopened_cannot_touch_the_newer_attempt()
+  {
+    var h = new Harness();
+    var r = await h.Requested();
+    h.Gw.RefundAnswer = x =>
+    {
+      h.Gw.Known = x;
+      h.Repo.Rows[0] = h.Repo.Rows[0] with { Generation = 1 };
+      return h.Gw.Seen("rf_old", RefundKind.Created, CardRefundStatus.Accepted);
+    };
+
+    await h.Svc.Send(r);
+
+    var row = h.Repo.Rows.Single();
+    row.Status.Should().Be(CardRefundStatus.Requested);
+    row.AirwallexRefundId.Should().BeNull();
   }
 }

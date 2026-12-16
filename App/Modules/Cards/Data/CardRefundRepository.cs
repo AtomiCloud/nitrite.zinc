@@ -160,6 +160,7 @@ public class CardRefundRepository(
 
   public async Task<Result<CardRefund?>> Apply(
     Guid id,
+    int generation,
     CardRefundStatus to,
     string? gatewayRefundId,
     string? arn,
@@ -177,6 +178,7 @@ public class CardRefundRepository(
       var n = await db
         .CardRefunds.Where(x =>
           x.Id == id
+          && x.Generation == generation
           // a refund id that differs from the one already recorded is another refund: never merged into this row
           && (gatewayRefundId == null || x.AirwallexRefundId == null || x.AirwallexRefundId == gatewayRefundId)
           && (
@@ -198,7 +200,7 @@ public class CardRefundRepository(
         // a late event may still carry the gateway id / ARN of a refund we already moved past
         if (gatewayRefundId != null || arnCut != null)
           await db
-            .CardRefunds.Where(x => x.Id == id && (gatewayRefundId == null || x.AirwallexRefundId == null || x.AirwallexRefundId == gatewayRefundId))
+            .CardRefunds.Where(x => x.Id == id && x.Generation == generation && (gatewayRefundId == null || x.AirwallexRefundId == null || x.AirwallexRefundId == gatewayRefundId))
             .ExecuteUpdateAsync(s =>
               s.SetProperty(x => x.AirwallexRefundId, x => x.AirwallexRefundId ?? gatewayRefundId)
                 .SetProperty(x => x.Arn, x => x.Arn ?? arnCut)
@@ -214,7 +216,7 @@ public class CardRefundRepository(
     }
   }
 
-  public async Task<Result<bool>> Reopen(Guid id, bool newRequestId = false)
+  public async Task<Result<bool>> Reopen(Guid id, int generation, bool newRequestId = false)
   {
     try
     {
@@ -228,7 +230,7 @@ public class CardRefundRepository(
         : null;
       await this.LockUserOf(bookingId);
       var n = await db
-        .CardRefunds.Where(x => x.Id == id && x.Status == Failed)
+        .CardRefunds.Where(x => x.Id == id && x.Status == Failed && x.Generation == generation)
         .ExecuteUpdateAsync(s =>
           s.SetProperty(x => x.Status, Requested)
             .SetProperty(x => x.Attempts, 0)
@@ -305,7 +307,7 @@ public class CardRefundRepository(
     }
   }
 
-  public async Task<Result<int>> Backoff(Guid id)
+  public async Task<Result<int>> Backoff(Guid id, int generation)
   {
     try
     {
@@ -314,7 +316,7 @@ public class CardRefundRepository(
       var next = now.AddMinutes(Math.Min(Math.Pow(2, Math.Min(cur + 1, 10)), 60));
       // the count is incremented IN the statement (two concurrent unclear attempts both count)
       await db
-        .CardRefunds.Where(x => x.Id == id && (x.Status == Requested || x.Status == Accepted))
+        .CardRefunds.Where(x => x.Id == id && x.Generation == generation && (x.Status == Requested || x.Status == Accepted))
         .ExecuteUpdateAsync(s => s.SetProperty(x => x.Attempts, x => x.Attempts + 1).SetProperty(x => x.NextAttemptAt, next).SetProperty(x => x.UpdatedAt, now));
       return await db.CardRefunds.AsNoTracking().Where(x => x.Id == id).Select(x => x.Attempts).FirstOrDefaultAsync();
     }

@@ -1305,9 +1305,9 @@ public class CardCaptureEndToEndTests
     var (id, r) = await Requested(w, svc);
     var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
     var mine = "rf_" + Guid.NewGuid().ToString("N");
-    (await repo.Apply(r.Id, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
 
-    var other = await repo.Apply(r.Id, CardRefundStatus.Settled, "rf_" + Guid.NewGuid().ToString("N"), "ARN-X", null);
+    var other = await repo.Apply(r.Id, 0, CardRefundStatus.Settled, "rf_" + Guid.NewGuid().ToString("N"), "ARN-X", null);
 
     other.SuccessOrDefault().Should().BeNull("another refund's id is not merged into this row");
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
@@ -1329,7 +1329,7 @@ public class CardCaptureEndToEndTests
       await using var db = NewDb();
       var repo = new CardRefundRepository(db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
       var to = i % 2 == 0 ? CardRefundStatus.Settled : CardRefundStatus.Failed;
-      return (await repo.Apply(r.Id, to, null, null, "x")).SuccessOrDefault() != null;
+      return (await repo.Apply(r.Id, 0, to, null, null, "x")).SuccessOrDefault() != null;
     }));
 
     results.Count(x => x).Should().Be(1, "settled and failed are both final: the first one wins");
@@ -1473,12 +1473,65 @@ public class CardCaptureEndToEndTests
     var (id, r) = await Requested(w, svc);
     var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
     var mine = "rf_" + Guid.NewGuid().ToString("N");
-    (await repo.Apply(r.Id, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, mine, null, null)).SuccessOrDefault().Should().NotBeNull();
 
-    (await repo.Apply(r.Id, CardRefundStatus.Accepted, "rf_" + Guid.NewGuid().ToString("N"), "ARN-OTHER", null)).SuccessOrDefault().Should().BeNull();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, "rf_" + Guid.NewGuid().ToString("N"), "ARN-OTHER", null)).SuccessOrDefault().Should().BeNull();
 
     var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
     row.Arn.Should().BeNull("the metadata write is guarded by the same refund id");
     row.AirwallexRefundId.Should().Be(mine);
+  }
+
+  [Fact]
+  public async Task Every_write_of_a_refund_is_bound_to_the_request_id_generation_it_read()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    var repo = new CardRefundRepository(w.Db, TimeProvider.System, NullLogger<CardRefundRepository>.Instance);
+    var old = "rf_" + Guid.NewGuid().ToString("N");
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, old, null, null)).SuccessOrDefault().Should().NotBeNull();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Failed, old, null, "gateway_failed")).SuccessOrDefault().Should().NotBeNull();
+    (await repo.Reopen(r.Id, 0, newRequestId: true)).SuccessOrDefault().Should().BeTrue();
+
+    // the old attempt's answers arrive late: none of them lands
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Failed, old, "ARN-OLD", "gateway_failed")).SuccessOrDefault().Should().BeNull();
+    (await repo.Apply(r.Id, 0, CardRefundStatus.Accepted, old, "ARN-OLD", null)).SuccessOrDefault().Should().BeNull();
+    (await repo.Backoff(r.Id, 0)).IsSuccess().Should().BeTrue();
+    (await repo.Reopen(r.Id, 0, newRequestId: true)).SuccessOrDefault().Should().BeFalse("a second admin click on the old generation moves nothing");
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.Generation.Should().Be(1);
+    row.Status.Should().Be((byte)CardRefundStatus.Requested);
+    row.AirwallexRefundId.Should().BeNull();
+    row.Arn.Should().BeNull();
+    row.Attempts.Should().Be(0, "the old generation's back-off does not count against the new attempt");
+  }
+
+  [Fact]
+  public async Task The_cancellation_outbox_is_idempotent_backs_off_and_stops_at_the_confirmation()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var outbox = new BookingCancellationRepository(w.Db, TimeProvider.System, NullLogger<BookingCancellationRepository>.Instance);
+    var later = DateTime.UtcNow.AddMinutes(5);
+
+    (await outbox.Record(id)).IsSuccess().Should().BeTrue();
+    (await outbox.Record(id)).IsSuccess().Should().BeTrue();
+    (await w.Db.BookingCancellations.CountAsync(x => x.Id == id)).Should().Be(1);
+    (await outbox.ListDue(later, 500)).SuccessOrDefault()!.Should().Contain(id);
+
+    await outbox.Published(id);
+    (await outbox.ListDue(later, 500)).SuccessOrDefault()!.Should().NotContain(id, "published: not again until its back-off is over");
+    w.Db.ChangeTracker.Clear();
+    (await w.Db.BookingCancellations.AsNoTracking().SingleAsync(x => x.Id == id)).Publishes.Should().Be(1);
+
+    await outbox.Confirm(id);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"BookingCancellations\" SET \"NextPublishAt\" = NULL WHERE \"Id\" = {0}", id);
+    (await outbox.ListDue(later, 500)).SuccessOrDefault()!.Should().NotContain(id, "confirmed by tin: finished");
   }
 }

@@ -114,6 +114,9 @@ public interface IBookingService
   // payable (Due -> Requested) and sends it. Idempotent; null = no such booking; 409 unless the booking is Terminated
   Task<Result<KtmbCancellationConfirmation?>> ConfirmKtmbCancellation(Guid id, string attemptId);
 
+  // the worker: publish to tin again every KTMB cancellation request it has not confirmed yet; returns how many
+  Task<int> RepublishCancellations(DateTime olderThan, int limit = 50);
+
   // the tin refund-backfill worklist: Terminated bookings with a recorded
   // actual KTMB cost but no captured KTMB refund yet, oldest CompletedAt first
   Task<Result<IEnumerable<BookingKtmbCostMissing>>> ListMissingKtmbRefund(int limit, int skip);

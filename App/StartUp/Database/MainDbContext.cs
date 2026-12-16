@@ -45,6 +45,8 @@ public class MainDbContext(
   public DbSet<CardChargeData> CardCharges { get; set; }
   public DbSet<CardRefundData> CardRefunds { get; set; }
 
+  public DbSet<BookingCancellationData> BookingCancellations { get; set; }
+
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
   public DbSet<GatewayFeeData> GatewayFees { get; set; }
@@ -341,6 +343,9 @@ public class MainDbContext(
       .WithMany()
       .HasForeignKey(x => x.SavedCardId)
       .OnDelete(DeleteBehavior.Restrict);
+
+    var cancellation = modelBuilder.Entity<BookingCancellationData>();
+    cancellation.HasIndex(x => new { x.ConfirmedAt, x.CreatedAt });
 
     var cardRefund = modelBuilder.Entity<CardRefundData>();
     cardRefund.HasIndex(x => x.BookingId).IsUnique();

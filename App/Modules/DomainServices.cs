@@ -288,6 +288,7 @@ public static class DomainServices
     s.AddScoped<ICardSettlement, CardSettlement>();
     s.AddScoped<ICardRefundRepository, CardRefundRepository>().AutoTrace<ICardRefundRepository>();
     s.AddScoped<ICardRefunds, CardRefundService>();
+    s.AddScoped<IBookingCancellationOutbox, BookingCancellationRepository>();
     s.AddScoped<ITicketDeletionJobs, TicketDeletionJobs>();
     if (enablePaymentWorkers)
       s.AddHostedService<TicketDeletionWorker>();

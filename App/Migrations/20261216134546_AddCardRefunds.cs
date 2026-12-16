@@ -12,6 +12,22 @@ namespace App.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.CreateTable(
+                name: "BookingCancellations",
+                columns: table => new
+                {
+                    Id = table.Column<Guid>(type: "uuid", nullable: false),
+                    CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    ConfirmedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    LastPublishedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    Publishes = table.Column<int>(type: "integer", nullable: false),
+                    NextPublishAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_BookingCancellations", x => x.Id);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "CardRefunds",
                 columns: table => new
                 {
@@ -51,6 +67,11 @@ namespace App.Migrations
                 });
 
             migrationBuilder.CreateIndex(
+                name: "IX_BookingCancellations_ConfirmedAt_CreatedAt",
+                table: "BookingCancellations",
+                columns: ["ConfirmedAt", "CreatedAt"]);
+
+            migrationBuilder.CreateIndex(
                 name: "IX_CardRefunds_AirwallexRefundId",
                 table: "CardRefunds",
                 column: "AirwallexRefundId",
@@ -81,6 +102,9 @@ namespace App.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropTable(
+                name: "BookingCancellations");
+
             migrationBuilder.DropTable(
                 name: "CardRefunds");
         }

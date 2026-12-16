@@ -27,7 +27,8 @@ public class BookingService(
   Domain.Card.ICardBuyer? cardBuyer = null,
   Domain.User.ITicketDeletionJobs? ticketJobs = null,
   Domain.Card.ICardSettlement? settlement = null,
-  Domain.Card.ICardRefunds? cardRefunds = null
+  Domain.Card.ICardRefunds? cardRefunds = null,
+  IBookingCancellationOutbox? cancellations = null
 ) : IBookingService
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -916,14 +917,27 @@ public class BookingService(
           repo.Get(null, id)
             .ThenAwait<Booking?, KtmbCancellationConfirmation?>(async b =>
             {
+              // distinguishable from a missing route: a domain problem body with a stable code (404), and a wrong state
+              // is a retryable 409 for tin (the producer commits Terminated before it enqueues, so it is only ever early)
               if (b == null)
-                return (KtmbCancellationConfirmation?)null;
-              if (b.Principal.Status.Status != BookStatus.Terminated)
-                return new InvalidBookingOperationException(
-                  "A KTMB cancellation can only be confirmed for a Terminated booking",
-                  b.Principal.Status.Status,
-                  BookingOperations.Terminate
+                return new Domain.Card.CardOperationException(
+                  Domain.Card.CardFailureKind.NotFound,
+                  Domain.Card.CardCodes.BookingNotFound,
+                  "Booking not found"
                 );
+              if (b.Principal.Status.Status != BookStatus.Terminated)
+                return new Domain.Card.CardOperationException(
+                  Domain.Card.CardFailureKind.Conflict,
+                  Domain.Card.CardCodes.BookingNotTerminated,
+                  "A KTMB cancellation can only be confirmed for a Terminated booking"
+                );
+              // the cancellation request is answered: the outbox stops publishing it
+              if (cancellations != null)
+              {
+                var confirmed = await cancellations.Confirm(id);
+                if (confirmed.IsFailure())
+                  return confirmed.FailureOrDefault()!;
+              }
               if (!IsCard(b) || cardRefunds == null)
                 return new KtmbCancellationConfirmation { RefundStatus = null };
               var started = await cardRefunds.StartRequest(id, attemptId);
@@ -1356,6 +1370,18 @@ public class BookingService(
                     .NullToError(t.Booking.Wallet.Id.ToString())
                     .Then(_ => 0, Errors.MapNone)
             )
+            // card booking: the cancellation request is committed WITH the status change, so a crash before tin hears
+            // of it can never strand a Terminated booking (the worker publishes it again until tin confirms)
+            .DoAwait(
+              DoType.MapErrors,
+              async t =>
+              {
+                if (!IsCard(t.Booking) || cancellations == null)
+                  return (Result<int>)0;
+                var recorded = await cancellations.Record(id);
+                return recorded.IsFailure() ? recorded.FailureOrDefault()! : 0;
+              }
+            )
             // Create transaction
             .DoAwait(
               DoType.MapErrors,
@@ -1384,18 +1410,8 @@ public class BookingService(
         );
       })
       .NullToError(id.ToString())
-      // terminate the booking in KTMB through tin
-      .DoAwait(
-        DoType.Ignore,
-        b =>
-          terminatorRepository.Terminate(
-            new BookingTermination(
-              b.Principal.Complete.BookingNumber!,
-              b.Principal.Complete.TicketNumber!,
-              b.Principal.Id
-            )
-          )
-      )
+      // terminate the booking in KTMB through tin (a card booking's request is also durable: see the outbox)
+      .DoAwait(DoType.Ignore, b => this.PublishCancellation(b))
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
       .DoAwait(
         DoType.Ignore,
@@ -1412,6 +1428,65 @@ public class BookingService(
         Errors.MapNone
       )
       .Then(x => x.Principal, Errors.MapNone);
+  }
+
+  // after the commit: ask tin to cancel the ticket. For a card booking a failure here loses nothing (the outbox row is
+  // already committed and the worker publishes it again); a wallet booking keeps the original behaviour.
+  private async Task<Result<Unit>> PublishCancellation(Booking b)
+  {
+    var termination = new BookingTermination(b.Principal.Complete.BookingNumber!, b.Principal.Complete.TicketNumber!, b.Principal.Id);
+    if (!IsCard(b) || cancellations == null)
+      return await terminatorRepository.Terminate(termination);
+    try
+    {
+      var sent = await terminatorRepository.Terminate(termination);
+      if (sent.IsSuccess())
+        await cancellations.Published(b.Principal.Id);
+      else
+        logger.LogError("The cancellation of booking {BookingId} could not be queued for tin ({Type}); the worker retries", b.Principal.Id, sent.FailureOrDefault()?.GetType().Name);
+    }
+    catch (Exception e)
+    {
+      logger.LogError("The cancellation of booking {BookingId} could not be queued for tin ({Type}); the worker retries", b.Principal.Id, e.GetType().Name);
+    }
+    return new Unit();
+  }
+
+  // the worker: publish again every cancellation tin has not confirmed (it dedupes by booking)
+  public async Task<int> RepublishCancellations(DateTime olderThan, int limit = 50)
+  {
+    if (cancellations == null)
+      return 0;
+    var due = await cancellations.ListDue(olderThan, limit);
+    if (due.IsFailure())
+      return 0;
+    var n = 0;
+    foreach (var id in due.SuccessOrDefault()!)
+    {
+      try
+      {
+        var got = await repo.Get(null, id);
+        if (got.IsFailure() || got.SuccessOrDefault() is not { } b || b.Principal.Status.Status != BookStatus.Terminated
+          || b.Principal.Complete.BookingNumber == null || b.Principal.Complete.TicketNumber == null)
+        {
+          // nothing to cancel (no ticket was ever captured / not Terminated): do not look again soon
+          await cancellations.Published(id);
+          continue;
+        }
+        var sent = await terminatorRepository.Terminate(
+          new BookingTermination(b.Principal.Complete.BookingNumber, b.Principal.Complete.TicketNumber, b.Principal.Id)
+        );
+        await cancellations.Published(id);
+        if (sent.IsSuccess())
+          n++;
+      }
+      catch (Exception e)
+      {
+        logger.LogError("Publishing the cancellation of booking {BookingId} failed ({Type})", id, e.GetType().Name);
+        await cancellations.Published(id);
+      }
+    }
+    return n;
   }
 
   // When the system cancels the tickets after failed

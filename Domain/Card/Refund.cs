@@ -106,12 +106,13 @@ public interface ICardRefundRepository
   Task<Result<CardRefund?>> GetForBooking(Guid bookingId);
 
   // forward-only, guarded, one statement: Requested -> Accepted | Settled | Failed, Accepted -> Settled | Failed.
-  // Returns the row after the move, null when nothing moved (already there, or a stale / backwards event).
-  Task<Result<CardRefund?>> Apply(Guid id, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason);
+  // Only for the request-id GENERATION the caller read: an answer to an older attempt never touches a newer one.
+  // Returns the row after the move, null when nothing moved (already there, stale / backwards, or another generation).
+  Task<Result<CardRefund?>> Apply(Guid id, int generation, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason);
 
-  // admin: Failed -> Requested (attempts reset). newRequestId: also moves to the next request-id generation.
-  // false = it was not Failed.
-  Task<Result<bool>> Reopen(Guid id, bool newRequestId = false);
+  // admin: Failed -> Requested (attempts reset) for the generation the caller read. newRequestId: also moves to the next
+  // request-id generation. false = it was not Failed (or another generation).
+  Task<Result<bool>> Reopen(Guid id, int generation, bool newRequestId = false);
 
   // true for exactly one caller (the one that may send the "refund sent" email)
   Task<Result<bool>> ClaimEmail(Guid id);
@@ -122,8 +123,8 @@ public interface ICardRefundRepository
 
   Task<Result<IReadOnlyList<CardRefund>>> ListByStatus(CardRefundStatus status, int limit);
 
-  // one more unclear attempt: pushes the next try out; returns the new attempt count
-  Task<Result<int>> Backoff(Guid id);
+  // one more unclear attempt (of this generation): pushes the next try out; returns the new attempt count
+  Task<Result<int>> Backoff(Guid id, int generation);
 }
 
 public record CardRefundNotice
@@ -214,7 +215,7 @@ public class CardRefundService(
           await this.Unclear(refund);
           break;
         case RefundKind.Created:
-          await this.Moved(await refunds.Apply(refund.Id, o.Status, o.RefundId, o.Arn, null));
+          await this.Moved(await refunds.Apply(refund.Id, refund.Generation, o.Status, o.RefundId, o.Arn, null));
           break;
         case RefundKind.Refused when o.RefundId != null && !IsOurs(refund, o):
           logger.LogError("Refund {RefundId}: the gateway answered with a refund that is not ours; treated as unclear", refund.Id);
@@ -222,7 +223,9 @@ public class CardRefundService(
           break;
         case RefundKind.Refused:
           logger.LogError("Refund {RefundId} (booking {BookingId}) was refused: {Reason}", refund.Id, refund.BookingId, o.Reason);
-          await refunds.Apply(refund.Id, CardRefundStatus.Failed, null, null, o.Reason);
+          // the verified FAILED refund's id is kept: it is what proves the request id is consumed (and what the admin
+          // retry reconciles before rotating to a new one)
+          await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Failed, o.RefundId, null, o.Reason);
           break;
         default:
           await this.Unclear(refund);
@@ -237,11 +240,11 @@ public class CardRefundService(
 
   private async Task Unclear(CardRefund refund)
   {
-    var n = await refunds.Backoff(refund.Id);
+    var n = await refunds.Backoff(refund.Id, refund.Generation);
     if (n.IsSuccess() && n.SuccessOrDefault() >= MaxAttempts)
     {
       logger.LogError("Refund {RefundId} (booking {BookingId}) could not be created after {Attempts} attempts", refund.Id, refund.BookingId, MaxAttempts);
-      await refunds.Apply(refund.Id, CardRefundStatus.Failed, null, null, "gateway_unreachable");
+      await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Failed, null, null, "gateway_unreachable");
     }
     else
       logger.LogWarning("Refund {RefundId} is unclear at the gateway; the worker retries", refund.Id);
@@ -311,7 +314,8 @@ public class CardRefundService(
       return RefundEventResult.Ignored;
     }
     var to = seen.Kind == RefundKind.Refused ? CardRefundStatus.Failed : seen.Status;
-    var moved = await refunds.Apply(id, to, gatewayRefundId, seen.Arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
+    // the generation is the one read BEFORE the (slow) gateway lookup: if an admin reopened meanwhile, this is stale
+    var moved = await refunds.Apply(id, ours.Generation, to, gatewayRefundId, seen.Arn, to == CardRefundStatus.Failed ? "gateway_failed" : null);
     if (moved.IsFailure())
       return RefundEventResult.Retry;
     if (to == CardRefundStatus.Failed && moved.SuccessOrDefault() != null)
@@ -349,11 +353,11 @@ public class CardRefundService(
       {
         var seen = await gateway.GetRefund(r.AirwallexRefundId);
         if (seen.Kind == RefundKind.Unknown || seen.RefundId != r.AirwallexRefundId || !IsOurs(r, seen))
-          await refunds.Backoff(r.Id);
+          await refunds.Backoff(r.Id, r.Generation);
         else if (seen.Kind == RefundKind.Created)
-          await this.Moved(await refunds.Apply(r.Id, seen.Status, seen.RefundId, seen.Arn, null));
+          await this.Moved(await refunds.Apply(r.Id, r.Generation, seen.Status, seen.RefundId, seen.Arn, null));
         else
-          await refunds.Apply(r.Id, CardRefundStatus.Failed, null, null, seen.Reason);
+          await refunds.Apply(r.Id, r.Generation, CardRefundStatus.Failed, seen.RefundId, null, seen.Reason);
       }
       else if (r.Status == CardRefundStatus.Requested)
         await this.Send(r);
@@ -363,7 +367,7 @@ public class CardRefundService(
         if (now.Status != r.Status)
           n++;
         else if (now.Status == CardRefundStatus.Accepted)
-          await refunds.Backoff(r.Id);
+          await refunds.Backoff(r.Id, r.Generation);
       }
     }
     return n;
@@ -388,14 +392,17 @@ public class CardRefundService(
       var so = await gateway.RefundedSoFar(failed.IntentId);
       if (so == null)
         return new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "The refunds of this payment cannot be read now: try again shortly");
-      if (failed.CapturedAmount - so.Value < failed.Amount)
+      // What is still OWED is the booking's entitlement (what we owed the card) minus EVERYTHING already refunded on
+      // the payment, whoever issued it (settled by us, or by hand on the dashboard): not the payment's headroom, which
+      // is larger whenever a termination fee was kept. Anything already refunded means a person reconciles first.
+      if (failed.Amount - so.Value < failed.Amount || failed.CapturedAmount - so.Value < failed.Amount)
         return new CardOperationException(
           CardFailureKind.Conflict,
           CardCodes.RefundOutstanding,
-          "The payment's refunds already cover this amount: nothing more is owed to the card"
+          "The payment's refunds already cover what is owed to the card: nothing more is to be sent"
         );
     }
-    var reopened = await refunds.Reopen(id, newRequestId: authoritative);
+    var reopened = await refunds.Reopen(id, failed.Generation, newRequestId: authoritative);
     if (reopened.IsFailure())
       return reopened.FailureOrDefault()!;
     if (!reopened.SuccessOrDefault())

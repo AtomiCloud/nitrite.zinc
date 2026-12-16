@@ -34,7 +34,9 @@ public class BookingServicePrioritizeTests
     bool walletInsufficient = false,
     UserRecord? user = null,
     Domain.Card.ICardSettlement? settlement = null,
-    Domain.Card.ICardRefunds? refunds = null
+    Domain.Card.ICardRefunds? refunds = null,
+    IBookingCancellationOutbox? outbox = null,
+    IBookingTerminatorRepository? terminator = null
   )
   {
     var repo = new FakeBookingRepository(booking);
@@ -48,7 +50,7 @@ public class BookingServicePrioritizeTests
       new PassThroughTransactionManager(),
       new TransactionGenerator(),
       new HalfFeeCalculator(),
-      new FakeTerminator(),
+      terminator ?? new FakeTerminator(),
       new FakeCdc(),
       new FakeNotifier(),
       new FakePrioritySettingsRepository(settings),
@@ -56,7 +58,8 @@ public class BookingServicePrioritizeTests
       new FakeUserRepository(user),
       NullLogger<BookingService>.Instance,
       settlement: settlement,
-      cardRefunds: refunds
+      cardRefunds: refunds,
+      cancellations: outbox
     );
     return (service, repo, wallet, txn);
   }
@@ -388,8 +391,23 @@ public class BookingServicePrioritizeTests
 
     var r = await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1");
 
-    r.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
+    var e = r.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Subject;
+    e.Kind.Should().Be(Domain.Card.CardFailureKind.Conflict, "a retryable 409 for tin, not a permanent 400");
+    e.Code.Should().Be(Domain.Card.CardCodes.BookingNotTerminated);
     fr.Calls.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Confirming_an_unknown_booking_is_a_404_problem_with_its_own_code()
+  {
+    var fr = new FakeRefunds();
+    var (service, _, _, _) = Make(null, refunds: fr);
+
+    var r = await service.ConfirmKtmbCancellation(Guid.NewGuid(), "run-1");
+
+    var e = r.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Subject;
+    e.Kind.Should().Be(Domain.Card.CardFailureKind.NotFound);
+    e.Code.Should().Be(Domain.Card.CardCodes.BookingNotFound, "distinguishable from a missing route");
   }
 
   [Fact]
@@ -1313,6 +1331,132 @@ public class BookingServicePrioritizeTests
   {
     public Task<Result<Unit>> Terminate(BookingTermination termination) =>
       Task.FromResult((Result<Unit>)new Unit());
+  }
+
+  private sealed class SpyTerminator(bool fails = false) : IBookingTerminatorRepository
+  {
+    public readonly List<Guid> Sent = [];
+
+    public Task<Result<Unit>> Terminate(BookingTermination termination)
+    {
+      if (fails)
+        throw new InvalidOperationException("redis is down");
+      this.Sent.Add(termination.Id);
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+  }
+
+  private sealed class FakeOutbox : IBookingCancellationOutbox
+  {
+    public readonly List<string> Calls = [];
+    public bool RecordFails;
+    public IReadOnlyList<Guid> Due = [];
+
+    public Task<Result<Unit>> Record(Guid bookingId)
+    {
+      this.Calls.Add("record");
+      Result<Unit> r = this.RecordFails ? new InvalidOperationException("db") : new Unit();
+      return Task.FromResult(r);
+    }
+
+    public Task<Result<Unit>> Confirm(Guid bookingId)
+    {
+      this.Calls.Add("confirm");
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
+    public Task<Result<Unit>> Published(Guid bookingId)
+    {
+      this.Calls.Add("published");
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
+    public Task<Result<IReadOnlyList<Guid>>> ListDue(DateTime olderThan, int limit) => Task.FromResult(this.Due.ToResult());
+  }
+
+  private static Booking WithTicket(Booking b) =>
+    b with { Principal = b.Principal with { Complete = b.Principal.Complete with { BookingNumber = "BN1", TicketNumber = "TN1" } } };
+
+  [Fact]
+  public async Task Terminating_a_card_booking_commits_the_cancellation_request_with_it_and_counts_the_first_publish()
+  {
+    var b = WithTicket(AsCard(BookingWith(BookStatus.Completed)));
+    var outbox = new FakeOutbox();
+    var tin = new SpyTerminator();
+    var (service, _, _, _) = Make(b, refunds: new FakeRefunds(), outbox: outbox, terminator: tin);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
+    outbox.Calls.Should().Equal("record", "published");
+    tin.Sent.Should().Equal(b.Principal.Id);
+  }
+
+  [Fact]
+  public async Task A_termination_whose_cancellation_request_cannot_be_recorded_changes_nothing()
+  {
+    var b = WithTicket(AsCard(BookingWith(BookStatus.Completed)));
+    var outbox = new FakeOutbox { RecordFails = true };
+    var tin = new SpyTerminator();
+    var (service, repo, _, _) = Make(b, refunds: new FakeRefunds(), outbox: outbox, terminator: tin);
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.IsFailure().Should().BeTrue();
+    repo.StatusWrites.Should().BeEmpty("no Terminated booking can exist without its durable cancellation request");
+    tin.Sent.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_lost_queue_does_not_lose_a_card_cancellation_the_worker_publishes_it_again()
+  {
+    var b = WithTicket(AsCard(BookingWith(BookStatus.Completed)));
+    var outbox = new FakeOutbox();
+    var (service, _, _, _) = Make(b, refunds: new FakeRefunds(), outbox: outbox, terminator: new SpyTerminator(fails: true));
+
+    var r = await service.Terminate("user-1", b.Principal.Id, new DateTime(2020, 1, 1));
+
+    r.IsSuccess().Should().BeTrue("the request is durable: the customer's termination stands");
+    outbox.Calls.Should().Equal("record");
+    // the booking is Terminated now; the worker finds it due and publishes it
+    var terminated = b with { Principal = b.Principal with { Status = new BookingStatus { Status = BookStatus.Terminated, CompletedAt = null } } };
+    var tin = new SpyTerminator();
+    outbox.Due = [b.Principal.Id];
+    outbox.Calls.Clear();
+    var (worker, _, _, _) = Make(terminated, refunds: new FakeRefunds(), outbox: outbox, terminator: tin);
+
+    (await worker.RepublishCancellations(DateTime.UtcNow)).Should().Be(1);
+
+    tin.Sent.Should().Equal(b.Principal.Id);
+    outbox.Calls.Should().Equal("published");
+  }
+
+  [Fact]
+  public async Task The_worker_never_publishes_a_booking_that_is_not_Terminated()
+  {
+    var b = WithTicket(AsCard(BookingWith(BookStatus.Completed)));
+    var outbox = new FakeOutbox { Due = [b.Principal.Id] };
+    var tin = new SpyTerminator();
+    var (worker, _, _, _) = Make(b, refunds: new FakeRefunds(), outbox: outbox, terminator: tin);
+
+    (await worker.RepublishCancellations(DateTime.UtcNow)).Should().Be(0);
+
+    tin.Sent.Should().BeEmpty();
+    outbox.Calls.Should().Equal("published");
+  }
+
+  [Fact]
+  public async Task Tins_confirmation_stops_the_publishing()
+  {
+    var b = AsCard(BookingWith(BookStatus.Terminated));
+    var fr = new FakeRefunds();
+    await fr.RecordDue(b.Principal.Id, 18m);
+    var outbox = new FakeOutbox();
+    var (service, _, _, _) = Make(b, refunds: fr, outbox: outbox);
+
+    (await service.ConfirmKtmbCancellation(b.Principal.Id, "run-1")).IsSuccess().Should().BeTrue();
+
+    outbox.Calls.Should().Equal("confirm");
   }
 
   private sealed class FakeNotifier : IBookingNotificationService
