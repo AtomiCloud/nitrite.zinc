@@ -297,6 +297,7 @@ public class AcceleratorCacheTests
     public Dictionary<string, string> Entries { get; } = [];
     public bool Down { get; set; }
     public TaskCompletionSource? HoldRemove { get; set; }
+    public TaskCompletionSource RemoveStarted { get; } = new();
 
     public Task Add(string key, string token)
     {
@@ -319,8 +320,12 @@ public class AcceleratorCacheTests
     // when set, List() completes only after this is released
     public TaskCompletionSource? HoldList { get; set; }
 
+    // set when List() has started (so a test can cancel deterministically, not after a sleep)
+    public TaskCompletionSource ListStarted { get; } = new();
+
     public async Task<IReadOnlyDictionary<string, string>> List()
     {
+      this.ListStarted.TrySetResult();
       if (this.HoldList is { } hold) await hold.Task;
       if (this.BlockSynchronouslyFor > TimeSpan.Zero) Thread.Sleep(this.BlockSynchronouslyFor);
       if (this.Down) throw new InvalidOperationException("pending store down");
@@ -330,6 +335,7 @@ public class AcceleratorCacheTests
     public async Task<bool> RemoveIfToken(string key, string token)
     {
       if (this.Down) throw new InvalidOperationException("pending store down");
+      this.RemoveStarted.TrySetResult();
       if (this.HoldRemove is { } hold) await hold.Task;
       if (this.Entries.GetValueOrDefault(key) != token) return false;
       return this.Entries.Remove(key);
@@ -422,7 +428,7 @@ public class AcceleratorCacheTests
     clock.Now += TimeSpan.FromSeconds(2);
     var replay = pod.Get<string>("k"); // replay starts: increment ok, then waits on RemoveIfToken
 
-    await Task.Delay(50);
+    await shared.RemoveStarted.Task.WaitAsync(TimeSpan.FromSeconds(10)); // deterministic: the replay is parked
     store.FailIncrement.Add("*"); // a newer failing invalidation arrives meanwhile
     await pod.Invalidate("k");
     var token2 = shared.Entries["k"];
@@ -676,8 +682,8 @@ public class AcceleratorCacheTests
     var pod = new AcceleratorCache(store, new CacheBreaker(clock), clock, _ => Task.CompletedTask, shared);
     using var stop = new CancellationTokenSource();
     var refresh = pod.RefreshShared(stop.Token);
-    await Task.Delay(30);
-    stop.Cancel();
+    await shared.ListStarted.Task.WaitAsync(TimeSpan.FromSeconds(10)); // the sweep is inside the list call
+    stop.Cancel(); // immediately: well inside the 250 ms shared deadline, however slow the runner
     shared.HoldList.SetResult();
     var act = async () => await refresh;
     await act.Should().ThrowAsync<OperationCanceledException>();
