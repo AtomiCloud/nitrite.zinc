@@ -572,6 +572,10 @@ namespace App.Migrations
                     b.Property<DateTime?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("RequestedAmount")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
                     b.Property<byte>("Status")
                         .HasColumnType("smallint");
 

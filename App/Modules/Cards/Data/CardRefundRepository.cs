@@ -42,6 +42,7 @@ public class CardRefundRepository(
       SavedCardId = c.SavedCardId,
       AirwallexRefundId = r.AirwallexRefundId,
       Generation = r.Generation,
+      RequestedAmount = r.RequestedAmount,
       CapturedAmount = c.CapturedAmount,
       Arn = r.Arn,
       FailureReason = r.FailureReason,
@@ -144,6 +145,24 @@ public class CardRefundRepository(
     }
   }
 
+  public async Task<Result<bool>> SetSendAmount(Guid id, int generation, decimal amount)
+  {
+    try
+    {
+      var now = this.Now;
+      // once per request id, and only while the gateway does not hold the refund yet
+      var n = await db
+        .CardRefunds.Where(x => x.Id == id && x.Generation == generation && x.Status == Requested && x.AirwallexRefundId == null && x.RequestedAmount == null && amount > 0 && amount < x.Amount)
+        .ExecuteUpdateAsync(s => s.SetProperty(x => x.RequestedAmount, amount).SetProperty(x => x.UpdatedAt, now));
+      return n == 1;
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to fix the amount of refund {RefundId}", id);
+      return e;
+    }
+  }
+
   public async Task<Result<CardRefund?>> GetForBooking(Guid bookingId)
   {
     try
@@ -191,7 +210,7 @@ public class CardRefundRepository(
           s.SetProperty(x => x.Status, target)
             .SetProperty(x => x.AirwallexRefundId, x => gatewayRefundId ?? x.AirwallexRefundId)
             .SetProperty(x => x.Arn, x => arnCut ?? x.Arn)
-            .SetProperty(x => x.FailureReason, x => target == Failed ? reasonCut : x.FailureReason)
+            .SetProperty(x => x.FailureReason, x => target == Failed ? reasonCut : (target == Settled && reasonCut != null ? reasonCut : x.FailureReason))
             .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
             .SetProperty(x => x.UpdatedAt, now)
         );
@@ -240,6 +259,7 @@ public class CardRefundRepository(
             .SetProperty(x => x.Generation, x => newRequestId ? x.Generation + 1 : x.Generation)
             .SetProperty(x => x.AirwallexRefundId, x => newRequestId ? null : x.AirwallexRefundId)
             .SetProperty(x => x.Arn, x => newRequestId ? null : x.Arn)
+            .SetProperty(x => x.RequestedAmount, x => newRequestId ? null : x.RequestedAmount)
             .SetProperty(x => x.UpdatedAt, now)
         );
       if (tx != null)

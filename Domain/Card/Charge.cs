@@ -211,6 +211,9 @@ public record CardAuthOutcome
 }
 
 // the gateway as card buying sees it
+// one refund as the gateway lists it. Failed ones are kept in the list (they pay nothing)
+public record ProviderRefund(string Id, string? RequestId, decimal Amount, string Currency, bool Failed);
+
 public interface ICardPaymentGateway
 {
   // create + confirm the intent with the saved consent (merchant-initiated,
@@ -228,6 +231,10 @@ public interface ICardPaymentGateway
 
   // the total of every refund of this payment that did NOT fail (whoever issued it); null = cannot be read now
   Task<decimal?> RefundedSoFar(string intentId);
+
+  // every refund the gateway holds against this payment, whoever issued it (a dashboard refund included); null = the
+  // listing cannot be read now
+  Task<IReadOnlyList<ProviderRefund>?> RefundsOf(string intentId);
 
   // cancel an authorisation ("ssv_{chargeId}"); true when the gateway confirms it is cancelled
   Task<bool> Void(Guid chargeId, string intentId);

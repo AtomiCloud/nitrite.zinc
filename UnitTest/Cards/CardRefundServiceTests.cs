@@ -55,6 +55,15 @@ public sealed class FakeRefundRepo : ICardRefundRepository
 
   public Task<Result<CardRefund?>> Get(Guid id) => Task.FromResult(this.Rows.FirstOrDefault(x => x.Id == id).ToResult());
 
+  public Task<Result<bool>> SetSendAmount(Guid id, int generation, decimal amount)
+  {
+    var r = this.Rows.FirstOrDefault(x => x.Id == id && x.Generation == generation && x.Status == CardRefundStatus.Requested && x.AirwallexRefundId == null && x.RequestedAmount == null && amount > 0 && amount < x.Amount);
+    if (r == null)
+      return Task.FromResult(false.ToResult());
+    this.Put(r with { RequestedAmount = amount });
+    return Task.FromResult(true.ToResult());
+  }
+
   public Task<Result<CardRefund?>> GetForBooking(Guid bookingId) => Task.FromResult(this.Rows.FirstOrDefault(x => x.BookingId == bookingId).ToResult());
 
   public Task<Result<CardRefund?>> Apply(Guid id, int generation, CardRefundStatus to, string? gatewayRefundId, string? arn, string? reason)
@@ -66,7 +75,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
       || (to == CardRefundStatus.Failed && r.Status is CardRefundStatus.Requested or CardRefundStatus.Accepted));
     if (!ok)
       return Task.FromResult(((CardRefund?)null).ToResult());
-    var moved = r! with { Status = to, AirwallexRefundId = gatewayRefundId ?? r.AirwallexRefundId, Arn = arn ?? r.Arn, FailureReason = to == CardRefundStatus.Failed ? reason : r.FailureReason };
+    var moved = r! with { Status = to, AirwallexRefundId = gatewayRefundId ?? r.AirwallexRefundId, Arn = arn ?? r.Arn, FailureReason = to == CardRefundStatus.Failed || (to == CardRefundStatus.Settled && reason != null) ? reason : r.FailureReason };
     this.Put(moved);
     return Task.FromResult(((CardRefund?)moved).ToResult());
   }
@@ -86,6 +95,7 @@ public sealed class FakeRefundRepo : ICardRefundRepository
         Attempts = 0,
         Generation = newRequestId ? r.Generation + 1 : r.Generation,
         AirwallexRefundId = newRequestId ? null : r.AirwallexRefundId,
+        RequestedAmount = newRequestId ? null : r.RequestedAmount,
       }
     );
     return Task.FromResult(true.ToResult());
@@ -636,5 +646,99 @@ public class CardRefundServiceTests
     var row = h.Repo.Rows.Single();
     row.Status.Should().Be(CardRefundStatus.Requested);
     row.AirwallexRefundId.Should().BeNull();
+  }
+
+  // ---- round 3: a refund the provider already holds (a dashboard refund) is subtracted before ANY create ----
+
+  private static ProviderRefund Dashboard(decimal amount, string id = "rf_dash") => new(id, "dashboard-" + id, amount, "SGD", false);
+
+  [Fact]
+  public async Task A_dashboard_refund_that_already_covers_the_entitlement_is_never_paid_again()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Gw.Listed = [Dashboard(10m)];
+
+    await h.Svc.Send(r);
+
+    var row = h.Repo.Rows.Single();
+    row.Status.Should().Be(CardRefundStatus.Settled);
+    row.FailureReason.Should().Be("settled_externally");
+    h.Gw.Refunds.Should().BeEmpty("nothing is created");
+    h.Mail.RefundSent.Should().BeEmpty("we sent the customer nothing");
+  }
+
+  [Fact]
+  public async Task Only_the_remaining_entitlement_is_created_and_the_amount_is_fixed_for_the_request_id()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = [Dashboard(5m), new ProviderRefund("rf_failed", "x", 9m, "SGD", true)];
+
+    await h.Svc.Send(r);
+
+    var row = h.Repo.Rows.Single();
+    row.RequestedAmount.Should().Be(13m, "owed 18 minus the 5 the provider already refunded; the failed one pays nothing");
+    row.Status.Should().Be(CardRefundStatus.Accepted);
+    h.Gw.Refunds.Should().ContainSingle();
+    h.Mail.RefundSent.Should().ContainSingle().Which.Amount.Should().Be(13m, "the customer is told what was actually sent");
+  }
+
+  [Fact]
+  public async Task When_the_providers_refunds_cannot_be_listed_nothing_is_created()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = null;
+
+    await h.Svc.Send(r);
+
+    h.Gw.Refunds.Should().BeEmpty();
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Requested, "retried later by the worker");
+    h.Repo.Backoffs.Should().ContainKey(r.Id);
+  }
+
+  [Fact]
+  public async Task An_ambiguous_admin_retry_also_reconciles_before_it_creates()
+  {
+    var h = new Harness();
+    var r = await h.Requested(10m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { Status = CardRefundStatus.Failed, FailureReason = "gateway_unreachable", CapturedAmount = 20m };
+    h.Gw.Listed = [Dashboard(10m)];
+
+    var outcome = await h.Svc.AdminRetry(r.Id);
+
+    outcome.SuccessOrDefault().Should().Be(CardRefundStatus.Settled);
+    h.Gw.Refunds.Should().BeEmpty("the dashboard already paid the 10 that is owed");
+    h.Repo.LastReopenNewKey.Should().BeFalse("the failure was ambiguous: same request id");
+  }
+
+  [Fact]
+  public async Task Our_own_request_id_in_the_listing_is_a_create_that_took_effect_not_an_external_refund()
+  {
+    var h = new Harness();
+    var r = await h.Requested(18m);
+    h.Gw.Listed = [new ProviderRefund("rf_ours", r.RequestId, 18m, "SGD", false)];
+
+    await h.Svc.Send(r);
+
+    h.Repo.Rows.Single().RequestedAmount.Should().BeNull();
+    h.Gw.Refunds.Should().Equal([r.RequestId], "the idempotent create replays and the answer is adopted");
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Accepted);
+  }
+
+  [Fact]
+  public async Task A_fixed_amount_that_no_longer_fits_is_parked_for_the_admin_never_created()
+  {
+    var h = new Harness();
+    _ = await h.Requested(18m);
+    h.Repo.Rows[0] = h.Repo.Rows[0] with { RequestedAmount = 13m };
+    h.Gw.Listed = [Dashboard(8m)]; // owed 18 - 8 = 10 < the 13 the key was fixed to
+
+    await h.Svc.Send(h.Repo.Rows[0]);
+
+    h.Gw.Refunds.Should().BeEmpty();
+    h.Repo.Rows.Single().Status.Should().Be(CardRefundStatus.Failed);
+    h.Repo.Rows.Single().FailureReason.Should().Be("entitlement_changed");
   }
 }

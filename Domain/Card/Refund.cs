@@ -40,6 +40,12 @@ public record CardRefund
   // how much the charge captured (the ceiling for any refund of it)
   public decimal CapturedAmount { get; init; }
 
+  // what this request id was decided to send when part of the entitlement was already refunded elsewhere (a dashboard
+  // refund): fixed once per request id, because the gateway ties an idempotency key to ONE amount. null = all of Amount.
+  public decimal? RequestedAmount { get; init; }
+
+  public decimal SendAmount => this.RequestedAmount ?? this.Amount;
+
   // 0 until an admin re-issues the refund after the gateway AUTHORITATIVELY failed it (and the outstanding amount was
   // reconciled): every generation has its own request id, so the gateway cannot answer with the consumed one
   public int Generation { get; init; }
@@ -104,6 +110,9 @@ public interface ICardRefundRepository
   Task<Result<CardRefund?>> Get(Guid id);
 
   Task<Result<CardRefund?>> GetForBooking(Guid bookingId);
+
+  // fixes the amount this request id sends (once; only before the gateway has the refund). false = not set.
+  Task<Result<bool>> SetSendAmount(Guid id, int generation, decimal amount);
 
   // forward-only, guarded, one statement: Requested -> Accepted | Settled | Failed, Accepted -> Settled | Failed.
   // Only for the request-id GENERATION the caller read: an answer to an older attempt never touches a newer one.
@@ -197,7 +206,7 @@ public class CardRefundService(
     !string.IsNullOrWhiteSpace(o.RefundId)
     && r.IntentId != null
     && o.PaymentIntentId == r.IntentId
-    && o.Amount == r.Amount
+    && o.Amount == r.SendAmount
     && o.Currency == "SGD"
     && o.RequestId == r.RequestId;
 
@@ -207,6 +216,12 @@ public class CardRefundService(
     {
       if (refund.Status != CardRefundStatus.Requested)
         return;
+      // BEFORE any create: what the provider already refunded against this payment (a dashboard refund included) is
+      // subtracted from what is owed, so the same entitlement is never paid twice
+      var decided = await this.Reconcile(refund);
+      if (decided == null)
+        return;
+      refund = decided;
       var o = await gateway.Refund(refund);
       switch (o.Kind)
       {
@@ -238,6 +253,49 @@ public class CardRefundService(
     }
   }
 
+  // null = nothing to create now (settled by the provider's other refund, parked, or retried later)
+  private async Task<CardRefund?> Reconcile(CardRefund refund)
+  {
+    // a refund the gateway already holds is only polled, never created again
+    if (refund.AirwallexRefundId != null || refund.IntentId == null)
+      return refund;
+    var listed = await gateway.RefundsOf(refund.IntentId);
+    if (listed == null)
+    {
+      // cannot prove what is owed: create nothing, look again later
+      logger.LogWarning("Refund {RefundId}: the payment's refunds cannot be read; nothing is created now", refund.Id);
+      await this.Unclear(refund);
+      return null;
+    }
+    // our own request id in the listing = a create that took effect; the normal flow adopts it
+    if (listed.Any(x => x.RequestId == refund.RequestId))
+      return refund;
+    var external = listed.Where(x => !x.Failed && x.Currency == "SGD").Sum(x => x.Amount);
+    var remaining = refund.Amount - external;
+    if (remaining <= 0)
+    {
+      logger.LogWarning("Refund {RefundId} (booking {BookingId}) is already refunded at the provider: nothing is created", refund.Id, refund.BookingId);
+      await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Settled, null, null, "settled_externally");
+      return null;
+    }
+    if (refund.RequestedAmount is { } fixedAmount)
+    {
+      // the key's amount is fixed; if the provider refunded more since, it no longer fits: a person reconciles
+      if (fixedAmount > remaining)
+      {
+        logger.LogError("Refund {RefundId}: the provider's refunds changed since the amount was fixed; parked for the admin", refund.Id);
+        await refunds.Apply(refund.Id, refund.Generation, CardRefundStatus.Failed, null, null, "entitlement_changed");
+        return null;
+      }
+      return refund;
+    }
+    if (remaining >= refund.Amount)
+      return refund;
+    await refunds.SetSendAmount(refund.Id, refund.Generation, remaining);
+    var again = await refunds.Get(refund.Id);
+    return again.IsSuccess() && again.SuccessOrDefault() is { Status: CardRefundStatus.Requested } now && now.Generation == refund.Generation ? now : null;
+  }
+
   private async Task Unclear(CardRefund refund)
   {
     var n = await refunds.Backoff(refund.Id, refund.Generation);
@@ -262,7 +320,7 @@ public class CardRefundService(
     if (b.IsFailure() || b.SuccessOrDefault() is not { } booking)
       return;
     var card = (await cards.GetById(r.SavedCardId)).SuccessOrDefault();
-    var sent = await mail.NotifyCardRefundSent(new CardRefundNotice { Booking = booking, Card = card, Amount = r.Amount });
+    var sent = await mail.NotifyCardRefundSent(new CardRefundNotice { Booking = booking, Card = card, Amount = r.SendAmount });
     if (sent.IsFailure())
       logger.LogError("Could not send the refund-sent email for refund {RefundId} ({Type})", r.Id, sent.FailureOrDefault()?.GetType().Name);
   }

@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261216134546_AddCardRefunds")]
+    [Migration("20261216154357_AddCardRefunds")]
     partial class AddCardRefunds
     {
         /// <inheritdoc />
@@ -574,6 +574,10 @@ namespace App.Migrations
 
                     b.Property<DateTime?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("RequestedAmount")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
 
                     b.Property<byte>("Status")
                         .HasColumnType("smallint");

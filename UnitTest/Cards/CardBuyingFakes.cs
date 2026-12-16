@@ -334,7 +334,7 @@ public sealed class FakePayGateway : ICardPaymentGateway
       Status = status,
       Reason = kind == RefundKind.Refused ? "gateway_failed" : null,
       PaymentIntentId = this.Known?.IntentId,
-      Amount = this.Known?.Amount,
+      Amount = this.Known?.SendAmount,
       Currency = "SGD",
       RequestId = this.Known?.RequestId,
     };
@@ -369,6 +369,11 @@ public sealed class FakePayGateway : ICardPaymentGateway
   public decimal? RefundedTotal = 0m;
 
   public Task<decimal?> RefundedSoFar(string intentId) => Task.FromResult(this.RefundedTotal);
+
+  // every refund the (fake) provider lists against the payment, a dashboard refund included; null = unreadable
+  public List<ProviderRefund>? Listed = [];
+
+  public Task<IReadOnlyList<ProviderRefund>?> RefundsOf(string intentId) => Task.FromResult((IReadOnlyList<ProviderRefund>?)this.Listed);
 
   public Func<CardCharge, CaptureOutcome> CaptureAnswer = c => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = c.Amount };
 

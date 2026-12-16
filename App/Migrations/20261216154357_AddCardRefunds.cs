@@ -43,6 +43,7 @@ namespace App.Migrations
                     EmailSentAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     NextAttemptAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     Attempts = table.Column<int>(type: "integer", nullable: false),
+                    RequestedAmount = table.Column<decimal>(type: "numeric(16,8)", precision: 16, scale: 8, nullable: true),
                     KtmbAttemptId = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
                     KtmbConfirmedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     Generation = table.Column<int>(type: "integer", nullable: false),

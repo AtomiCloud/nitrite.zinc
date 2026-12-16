@@ -280,7 +280,7 @@ public class AirwallexCardPaymentGateway(
         {
           RequestId = refund.RequestId,
           PaymentIntentId = refund.IntentId,
-          Amount = refund.Amount,
+          Amount = refund.SendAmount,
           Reason = "KTMB cancelled the ticket",
         }
       );
@@ -332,6 +332,25 @@ public class AirwallexCardPaymentGateway(
         return null;
       // a status we do not know counts as refunded: the safe side of "do not pay twice"
       return l.SuccessOrDefault()!.Where(x => x.Currency == Currency && CardRefundService.Map(x.Status ?? "") != CardRefundStatus.Failed).Sum(x => x.Amount);
+    }
+    catch (Exception e)
+    {
+      logger.LogError("Reading the refunds of an intent failed ({Type})", e.GetType().Name);
+      return null;
+    }
+  }
+
+  public async Task<IReadOnlyList<ProviderRefund>?> RefundsOf(string intentId)
+  {
+    try
+    {
+      var l = await client.ListRefundsByPaymentIntent(intentId);
+      if (l.IsFailure())
+        return null;
+      // a status we do not know counts as refunded (not failed): the safe side of "do not pay twice"
+      return l.SuccessOrDefault()!
+        .Select(x => new ProviderRefund(x.Id, x.RequestId, x.Amount, x.Currency ?? "", CardRefundService.Map(x.Status ?? "") == CardRefundStatus.Failed))
+        .ToList();
     }
     catch (Exception e)
     {

@@ -43,6 +43,10 @@ public class CardRefundData
 
   public int Attempts { get; set; }
 
+  // the amount this request id sends when part of the entitlement was refunded elsewhere; null = Amount
+  [Precision(16, 8)]
+  public decimal? RequestedAmount { get; set; }
+
   // the KTMB-cancellation confirmation (tin's terminator run id + when) that made this refund payable
   [MaxLength(64)]
   public string? KtmbAttemptId { get; set; }

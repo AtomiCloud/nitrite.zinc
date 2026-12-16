@@ -1534,4 +1534,50 @@ public class CardCaptureEndToEndTests
     await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"BookingCancellations\" SET \"NextPublishAt\" = NULL WHERE \"Id\" = {0}", id);
     (await outbox.ListDue(later, 500)).SuccessOrDefault()!.Should().NotContain(id, "confirmed by tin: finished");
   }
+
+  private static async Task DashboardRefund(string intentId, decimal amount)
+  {
+    var client = new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance);
+    // a refund made by hand on the provider's dashboard: another request id, never in our table
+    var made = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "dashboard_" + Guid.NewGuid().ToString("N"), PaymentIntentId = intentId, Amount = amount, Reason = "by hand" });
+    made.IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task A_dashboard_refund_on_the_same_payment_is_subtracted_before_the_first_create()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc); // owed 18 of 26.4 captured
+    await DashboardRefund(r.IntentId!, 5m);
+
+    await svc.Send(r);
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.RequestedAmount.Should().Be(13m);
+    row.Status.Should().Be((byte)CardRefundStatus.Accepted);
+    var listed = await new AirWallexClient(new OneClient(), new FakeLogin(), NullLogger<AirWallexClient>.Instance).ListRefundsByPaymentIntent(r.IntentId!);
+    listed.SuccessOrDefault()!.Where(x => x.Status != "FAILED").Sum(x => x.Amount).Should().Be(18m, "dashboard 5 + ours 13 = the 18 that was owed, once");
+  }
+
+  [Fact]
+  public async Task A_dashboard_refund_that_covers_the_whole_entitlement_settles_it_without_a_create()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var svc = Refunds(w);
+    var (id, r) = await Requested(w, svc);
+    await DashboardRefund(r.IntentId!, 18m);
+
+    await svc.Send(r);
+
+    var row = await w.Db.CardRefunds.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.Status.Should().Be((byte)CardRefundStatus.Settled);
+    row.FailureReason.Should().Be("settled_externally");
+    row.AirwallexRefundId.Should().BeNull();
+    (await FakeLog()).Should().NotContain(r.RequestId, "no create was ever sent for our request id");
+  }
 }
