@@ -104,7 +104,9 @@ public interface ICardChargeRepository
   Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId);
 
   // Charges that need a final answer: Unknown ones, and Authorized holds whose booking is NOT
-  // buying / bought (those belong to the capture path and are filtered out BEFORE the limit).
+  // buying / recovering / parked (those belong to the capture path or an operator and are filtered out BEFORE the limit).
+  // An Authorized hold on a COMPLETED booking is a stray (a replacement attempt that authorised after the ticket was
+  // delivered; the booking's own hold is Capturing), so it is listed and voided.
   // Only rows older than `olderThan` and whose back-off (NextAttemptAt) is due; oldest-due first.
   Task<Result<IReadOnlyList<UnresolvedCharge>>> ListUnresolved(DateTime olderThan, int limit);
 
@@ -136,7 +138,7 @@ public interface ICardChargeRepository
   Task<Result<CardCharge?>> StartVoid(Guid bookingId);
 
   // its own short transaction, under the per-user lock, for THIS charge id: from -> Voiding. With
-  // bookingMustBeIdle the booking must not be Buying / Completed / Recovering (it is the capture path's).
+  // bookingMustBeIdle the booking must not be Buying / Recovering / RequireManualIntervention (the capture path or an operator owns it). A Completed booking has no capturable Authorized hold, so a stray one is claimable.
   Task<Result<bool>> ClaimVoid(Guid chargeId, CardChargeState from, string? intentId, bool bookingMustBeIdle);
 
   // guarded: Voiding -> Voided (only after the gateway CONFIRMED the cancel)

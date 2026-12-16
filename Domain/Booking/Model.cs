@@ -137,6 +137,9 @@ public record BookingPrincipal
   // recovery item can be rebuilt knowing the hold may or may not exist
   public bool? PaymentAttemptUncertain { get; init; }
 
+  // card booking, machine read only, only while uncertain: when the current attempt began (UTC); stable across reads
+  public DateTime? PaymentAttemptUncertainAt { get; init; }
+
   // snapshot of the fee charged when the booking was prioritized; refunded
   // to Usable when the booking ends Refunded or Cancelled
   public decimal? PriorityFee { get; init; }

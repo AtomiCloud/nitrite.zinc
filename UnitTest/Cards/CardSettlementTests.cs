@@ -92,6 +92,38 @@ public class CardSettlementTests
   }
 
   [Fact]
+  public async Task A_refusal_that_could_not_be_recorded_never_releases_the_hold()
+  {
+    // Arrange
+    var (s, repo, gw, c) = Make(CardChargeState.Capturing);
+    gw.CaptureAnswer = _ => new CaptureOutcome { Kind = CaptureKind.Refused, Code = "capture_declined", HoldOpen = true };
+    repo.FailMarkCaptureFailed = true;
+
+    // Act
+    await s.Capture(c);
+
+    // Assert
+    gw.Voids.Should().BeEmpty("the refusal is not durable, so the hold must stay for the capture retry");
+    repo.Charges.Single().State.Should().Be(CardChargeState.Capturing);
+    repo.Backoffs.Should().ContainKey(c.Id);
+  }
+
+  [Fact]
+  public async Task A_short_capture_is_recorded_for_what_the_provider_took()
+  {
+    // Arrange
+    var (s, repo, gw, c) = Make(CardChargeState.Capturing);
+    gw.CaptureAnswer = _ => new CaptureOutcome { Kind = CaptureKind.Captured, Amount = 10m };
+
+    // Act
+    await s.Capture(c);
+
+    // Assert
+    repo.Charges.Single().State.Should().Be(CardChargeState.Captured);
+    repo.Charges.Single().CapturedAmount.Should().Be(10m);
+  }
+
+  [Fact]
   public async Task A_terminal_uncaptured_intent_is_CaptureFailed_with_no_release()
   {
     // Arrange

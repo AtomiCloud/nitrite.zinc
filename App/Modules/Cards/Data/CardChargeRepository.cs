@@ -254,7 +254,6 @@ public class CardChargeRepository(
       var unknown = (byte)CardChargeState.Unknown;
       var authorized = (byte)CardChargeState.Authorized;
       var buying = (byte)Domain.Booking.BookStatus.Buying;
-      var completed = (byte)Domain.Booking.BookStatus.Completed;
       var recovering = (byte)Domain.Booking.BookStatus.Recovering;
       var manual = (byte)Domain.Booking.BookStatus.RequireManualIntervention;
       var now = this.Now;
@@ -267,7 +266,7 @@ public class CardChargeRepository(
           && (c.NextAttemptAt == null || c.NextAttemptAt <= now)
           && (
             c.State == unknown
-            || (c.State == authorized && b.Status != buying && b.Status != completed && b.Status != recovering && b.Status != manual)
+            || (c.State == authorized && b.Status != buying && b.Status != recovering && b.Status != manual)
           )
         orderby c.NextAttemptAt ?? c.UpdatedAt
         select new { c, b.Status }
@@ -397,19 +396,44 @@ public class CardChargeRepository(
         .OrderByDescending(x => x.CreatedAt)
         .FirstOrDefaultAsync();
       src ??= await db.CardCharges.AsNoTracking().Where(x => x.BookingId == bookingId).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync();
+      // no charge was ever opened for the booking: the debt still has to be visible, so it is built from the
+      // booking itself (frozen total = price + priority fee) and the user's most recent saved card
+      Guid? cardId = src?.SavedCardId;
+      string? userId = src?.UserId;
+      decimal? amount = src?.Amount;
       if (src == null)
       {
-        logger.LogError("Booking {BookingId} was delivered unpaid and has no charge to copy; an admin must chase it", bookingId);
-        return (CardCharge?)null;
+        var bk = await db
+          .Bookings.AsNoTracking()
+          .Where(x => x.Id == bookingId && x.PaymentMethod == (byte)Domain.Booking.PaymentMethod.Card)
+          .Select(x => new { x.UserId, Total = x.Transaction.Amount + (x.PriorityFee ?? 0m) })
+          .FirstOrDefaultAsync();
+        var card =
+          bk == null
+            ? null
+            : await db
+              .SavedCards.AsNoTracking()
+              .Where(x => x.UserId == bk.UserId)
+              .OrderByDescending(x => x.CreatedAt)
+              .Select(x => (Guid?)x.Id)
+              .FirstOrDefaultAsync();
+        if (bk == null || card == null)
+        {
+          logger.LogError("Booking {BookingId} was delivered unpaid and has no card to charge; an admin must chase it", bookingId);
+          return (CardCharge?)null;
+        }
+        cardId = card;
+        userId = bk.UserId;
+        amount = bk.Total;
       }
       var now = this.Now;
       var row = new CardChargeData
       {
         Id = Guid.NewGuid(),
         BookingId = bookingId,
-        SavedCardId = src.SavedCardId,
-        UserId = src.UserId,
-        Amount = src.Amount,
+        SavedCardId = cardId!.Value,
+        UserId = userId!,
+        Amount = amount!.Value,
         State = failed,
         DeclineCode = "late_ticket_unpaid",
         CreatedAt = now,
@@ -463,7 +487,6 @@ public class CardChargeRepository(
       var f = (byte)from;
       var voiding = (byte)CardChargeState.Voiding;
       var buying = (byte)Domain.Booking.BookStatus.Buying;
-      var completed = (byte)Domain.Booking.BookStatus.Completed;
       var recovering = (byte)Domain.Booking.BookStatus.Recovering;
       var manual = (byte)Domain.Booking.BookStatus.RequireManualIntervention;
       var n = await db
@@ -473,7 +496,7 @@ public class CardChargeRepository(
           && (intentId != null || x.IntentId != null)
           && (
             !bookingMustBeIdle
-            || !db.Bookings.Any(b => b.Id == x.BookingId && (b.Status == buying || b.Status == completed || b.Status == recovering || b.Status == manual))
+            || !db.Bookings.Any(b => b.Id == x.BookingId && (b.Status == buying || b.Status == recovering || b.Status == manual))
           )
         )
         .ExecuteUpdateAsync(s =>

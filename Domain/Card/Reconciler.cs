@@ -85,9 +85,9 @@ public class CardChargeReconciler(
     var c = u.Charge;
     if (c.State == CardChargeState.Authorized)
     {
-      // a hold that belongs to a booking that is really buying / bought is the capture path's
+      // a hold that belongs to a booking that is really buying / recovering is the capture path's
       // (a booking parked for manual intervention keeps its hold until the operator decides)
-      if (u.BookingStatus is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering or BookStatus.RequireManualIntervention)
+      if (u.BookingStatus is BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention)
         return false;
       return await this.Cancel(c, c.IntentId, CardChargeState.Authorized);
     }
@@ -141,7 +141,7 @@ public class CardChargeReconciler(
     if (intentId == null)
       return false;
     // claim THIS charge for voiding first (atomic, under the user lock): a capture that took the
-    // authorisation first wins, and a booking that is buying / bought / recovering keeps its hold
+    // authorisation first wins, and a booking that is buying / recovering / parked keeps its hold
     var claimed = await charges.ClaimVoid(c.Id, from, intentId, bookingMustBeIdle: from == CardChargeState.Authorized);
     if (claimed.IsFailure() || !claimed.SuccessOrDefault())
       return false;

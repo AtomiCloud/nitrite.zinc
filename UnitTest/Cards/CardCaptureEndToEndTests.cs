@@ -188,7 +188,15 @@ public class CardCaptureEndToEndTests
   }
 
   // a Pending card booking that the buyer takes to Buying (charge Authorized)
-  private static async Task<Guid> Buying(World w)
+  private static async Task<Guid> Buying(World w, string? line = null)
+  {
+    var id = await Pending(w, line);
+    (await w.Buyer.Buy(id)).IsSuccess().Should().BeTrue();
+    return id;
+  }
+
+  // a Pending card booking nobody has authorised yet (no charge)
+  private static async Task<Guid> Pending(World w, string? line = null)
   {
     var tx = new App.Modules.Transactions.Data.TransactionData
     {
@@ -208,9 +216,15 @@ public class CardCaptureEndToEndTests
       },
       UserId = w.User, TransactionId = tx.Id,
     };
+    if (line != null)
+      b.PriceBreakdown = new BookingPriceBreakdownData
+      {
+        BaseCost = 26.4m,
+        Final = 26.4m,
+        Lines = [new BookingPriceLineData { Kind = "policy", Name = line, Delta = 1m }],
+      };
     w.Db.Bookings.Add(b);
     await w.Db.SaveChangesAsync();
-    (await w.Buyer.Buy(b.Id)).IsSuccess().Should().BeTrue();
     return b.Id;
   }
 
@@ -893,5 +907,120 @@ public class CardCaptureEndToEndTests
     // Assert
     stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_attempt");
     current.FailureOrDefault().Should().BeOfType<Domain.Exceptions.RecoveryRetriesExhaustedException>("the current attempt still meets the budget rule");
+  }
+
+  [Fact]
+  public async Task A_hold_that_authorised_after_the_ticket_was_delivered_is_listed_and_voided()
+  {
+    // Arrange: the replacement attempt authorised, but the booking was completed by the old ticket meanwhile
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var ch = await Charge(w, id);
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"Bookings\" SET \"Status\" = {0} WHERE \"Id\" = {1}", (byte)BookStatus.Completed, id);
+    var repo = new CardChargeRepository(w.Db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
+
+    // Act
+    var listed = await repo.ListUnresolved(DateTime.UtcNow.AddMinutes(1), 5000);
+    var voided = await w.Settle.AdminVoid(ch.Id);
+
+    // Assert
+    listed.SuccessOrDefault()!.Select(x => x.Charge.Id).Should().Contain(ch.Id, "the retry and the sweep must see it");
+    voided.SuccessOrDefault().Should().BeTrue("an operator can release a stray hold too");
+    (await Charge(w, id)).State.Should().Be((byte)CardChargeState.Voided);
+  }
+
+  [Fact]
+  public async Task Completing_a_card_booking_that_never_had_a_charge_still_lands_on_the_collection_list()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Pending(w);
+
+    // Act
+    var r = await Complete(w.Svc, id);
+
+    // Assert
+    r.IsSuccess().Should().BeTrue("the ticket was delivered");
+    var row = await w.Db.CardCharges.AsNoTracking().SingleAsync(x => x.BookingId == id);
+    row.State.Should().Be((byte)CardChargeState.CaptureFailed);
+    row.DeclineCode.Should().Be("late_ticket_unpaid");
+    row.Amount.Should().Be(26.4m);
+    row.UserId.Should().Be(w.User);
+  }
+
+  [Fact]
+  public async Task Price_component_revenue_ignores_a_booking_whose_card_never_paid()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var ok = await NewWorld("4242");
+    var bad = await NewWorld("0341");
+    var okLine = "ok_" + Guid.NewGuid().ToString("N")[..8];
+    var badLine = "bad_" + Guid.NewGuid().ToString("N")[..8];
+    var okId = await Buying(ok, okLine);
+    var badId = await Buying(bad, badLine);
+    await Complete(ok.Svc, okId);
+    await Complete(bad.Svc, badId);
+    var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+    var repo = new BookingAnalysisRepository(ok.Db, NullLogger<BookingAnalysisRepository>.Instance);
+
+    // Act
+    var a = (await repo.Analyze(new BookingAnalysisQuery { After = today.AddDays(-1), Before = today.AddDays(1) })).SuccessOrDefault()!;
+
+    // Assert
+    a.Components.Select(x => x.Name).Should().Contain(okLine);
+    a.Components.Select(x => x.Name).Should().NotContain(badLine, "a refused capture earned nothing");
+  }
+
+  [Fact]
+  public async Task A_manual_intervention_decided_for_another_status_is_a_409_and_parks_nothing()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var a = (await Charge(w, id)).Id;
+
+    // Act
+    var stale = await w.Svc.ManualIntervention(id, a, true, BookStatus.Pending);
+    var statusAfterStale = await BookingStatus(w, id);
+    var ok = await w.Svc.ManualIntervention(id, a, true, BookStatus.Buying);
+
+    // Assert
+    stale.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be("stale_status");
+    statusAfterStale.Should().Be((byte)BookStatus.Buying, "nothing moved");
+    ok.IsSuccess().Should().BeTrue();
+    (await BookingStatus(w, id)).Should().Be((byte)BookStatus.RequireManualIntervention);
+  }
+
+  [Fact]
+  public async Task The_machine_read_says_since_when_the_attempt_is_uncertain_and_that_time_never_restarts()
+  {
+    // Arrange
+    if (Off)
+      return;
+    var w = await NewWorld("4242");
+    var id = await Buying(w);
+    var b = await Charge(w, id);
+
+    // Act
+    var settled = (await w.Svc.MachineGet(id)).SuccessOrDefault()!;
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"State\" = {0}, \"UpdatedAt\" = now() WHERE \"Id\" = {1}", (byte)CardChargeState.Unknown, b.Id);
+    var first = (await w.Svc.MachineGet(id)).SuccessOrDefault()!;
+    await w.Db.Database.ExecuteSqlRawAsync("UPDATE \"CardCharges\" SET \"UpdatedAt\" = now() WHERE \"Id\" = {0}", b.Id);
+    var second = (await w.Svc.MachineGet(id)).SuccessOrDefault()!;
+
+    // Assert
+    settled.PaymentAttemptUncertainAt.Should().BeNull("a settled attempt is not uncertain");
+    first.PaymentAttemptUncertainAt.Should().NotBeNull();
+    first.PaymentAttemptUncertainAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
+    first.PaymentAttemptUncertainAt!.Value.Should().BeCloseTo(b.CreatedAt, TimeSpan.FromSeconds(1));
+    second.PaymentAttemptUncertainAt.Should().Be(first.PaymentAttemptUncertainAt);
   }
 }

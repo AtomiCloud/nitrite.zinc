@@ -483,7 +483,12 @@ public class BookingService(
   // transaction so the guard read cannot go stale against a concurrent
   // transition (a blind write here could resurrect a refunded booking into
   // a refund-eligible state and double-refund the pooled reserve)
-  public Task<Result<BookingPrincipal?>> ManualIntervention(Guid id, Guid? attemptId = null, bool attemptRequired = false)
+  public Task<Result<BookingPrincipal?>> ManualIntervention(
+    Guid id,
+    Guid? attemptId = null,
+    bool attemptRequired = false,
+    BookStatus? expectedStatus = null
+  )
   {
     return transaction.Start(
       () =>
@@ -514,6 +519,9 @@ public class BookingService(
             }
           )
           .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
+          // the status tin decided this for: re-read AFTER the per-user lock CheckAttempt took (card bookings), in
+          // this same transaction, so a booking that moved on meanwhile is a 409 and nothing is parked
+          .DoAwait(DoType.MapErrors, _ => this.CheckExpectedStatus(id, expectedStatus))
           .ThenAwait(_ =>
             repo.Update(
               null,
@@ -1424,6 +1432,23 @@ public class BookingService(
     return 0;
   }
 
+  private async Task<Result<int>> CheckExpectedStatus(Guid id, BookStatus? expected)
+  {
+    if (expected == null)
+      return 0;
+    var now = await repo.Get(null, id);
+    if (now.IsFailure())
+      return now.FailureOrDefault()!;
+    var status = now.SuccessOrDefault()?.Principal.Status.Status;
+    if (status == expected)
+      return 0;
+    return new Domain.Card.CardOperationException(
+      Domain.Card.CardFailureKind.Conflict,
+      Domain.Card.CardCodes.StaleStatus,
+      "The booking is no longer in the status this transition was decided for"
+    );
+  }
+
   public async Task<Result<BookingPrincipal?>> MachineGet(Guid id)
   {
     var got = await repo.Get(null, id);
@@ -1438,10 +1463,13 @@ public class BookingService(
     if (cur.IsFailure())
       return cur.FailureOrDefault()!;
     var c = cur.SuccessOrDefault();
+    var uncertain = c is { State: Domain.Card.CardChargeState.Authorizing or Domain.Card.CardChargeState.Unknown };
     return b.Principal with
     {
       PaymentAttemptId = c?.Id,
-      PaymentAttemptUncertain = c == null ? null : c.State is Domain.Card.CardChargeState.Authorizing or Domain.Card.CardChargeState.Unknown,
+      PaymentAttemptUncertain = c == null ? null : uncertain,
+      // when the attempt began: the earliest the gateway outcome could have become unknown (never restarts)
+      PaymentAttemptUncertainAt = uncertain ? DateTime.SpecifyKind(c!.CreatedAt, DateTimeKind.Utc) : null,
     };
   }
 

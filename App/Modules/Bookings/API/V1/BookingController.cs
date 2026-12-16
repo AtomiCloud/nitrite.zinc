@@ -443,9 +443,13 @@ public class BookingController(
 
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("manual-intervention/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> ManualIntervention(Guid id, [FromQuery] Guid? attemptId = null)
+  public async Task<ActionResult<BookingPrincipalRes>> ManualIntervention(
+    Guid id,
+    [FromQuery] Guid? attemptId = null,
+    [FromQuery] BookStatus? expectedStatus = null
+  )
   {
-    var x = await service.ManualIntervention(id, attemptId, true).Then(x => x?.ToRes(), Errors.MapAll);
+    var x = await service.ManualIntervention(id, attemptId, true, expectedStatus).Then(x => x?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())

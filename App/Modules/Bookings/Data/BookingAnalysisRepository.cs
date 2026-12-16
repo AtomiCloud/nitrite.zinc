@@ -1088,17 +1088,24 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
           AND b."CompletedAt" >= {afterUtc}
           AND b."CompletedAt" < {beforeUtc}
           AND b."PriceBreakdown" IS NOT NULL
+          AND (
+            b."PaymentMethod" = 0
+            OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" IN (6, 8))
+          )
         GROUP BY 1, 2
         ORDER BY 1, 2
         """
       )
       .ToArrayAsync();
 
+    // only bookings that EARNED something: a card booking whose capture was refused (a declined card) delivered a
+    // ticket but collected nothing, so none of its price components is revenue (same rule as the BookingRevenue view)
     var completedInRange = db.Bookings.Where(b =>
       b.Status == completed
       && b.CompletedAt != null
       && b.CompletedAt >= afterUtc
       && b.CompletedAt < beforeUtc
+      && (b.PaymentMethod == 0 || db.CardCharges.Any(c => c.BookingId == b.Id && (c.State == 6 || c.State == 8)))
     );
     var total = await completedInRange.CountAsync();
     var withBreakdown = await completedInRange.Where(b => b.PriceBreakdown != null).CountAsync();
@@ -1108,9 +1115,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
     // consumed; Refunded/Cancelled returned it and are excluded with Status)
     // (a card boost only counts once its charge was captured: a refused capture collected nothing)
     var boosted = completedInRange.Where(b =>
-      b.Priority
-      && b.PriorityFee > 0
-      && (b.PaymentMethod == 0 || db.CardCharges.Any(c => c.BookingId == b.Id && (c.State == 6 || c.State == 8)))
+      b.Priority && b.PriorityFee > 0
     );
     var priorityCount = await boosted.CountAsync();
     var prioritySum = await boosted.SumAsync(b => (decimal?)b.PriorityFee);

@@ -177,13 +177,15 @@ public class CardReconcilerTests
       { BookStatus.Pending, CardChargeState.Voided },
       { BookStatus.Terminated, CardChargeState.Voided },
       { BookStatus.Buying, CardChargeState.Authorized },
-      { BookStatus.Completed, CardChargeState.Authorized },
+      // a replacement attempt that authorised after the ticket was delivered: the booking's own hold is Capturing
+      { BookStatus.Completed, CardChargeState.Voided },
+      { BookStatus.RequireManualIntervention, CardChargeState.Authorized },
       { BookStatus.Recovering, CardChargeState.Authorized },
     };
 
   [Theory]
   [MemberData(nameof(OrphanedHolds))]
-  public async Task AnAuthorizedHoldIsReleasedOnlyWhenItsBookingIsNotBuyingOrBought(BookStatus booking, CardChargeState expected)
+  public async Task AnAuthorizedHoldIsReleasedOnlyWhenItsBookingIsNotBuyingRecoveringOrParked(BookStatus booking, CardChargeState expected)
   {
     // Arrange
     var (h, r, _) = WithCharge(CardChargeState.Authorized, booking: booking);

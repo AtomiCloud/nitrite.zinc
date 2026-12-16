@@ -301,6 +301,10 @@ public class AirwallexCardPaymentGateway(
         return new CaptureOutcome { Kind = CaptureKind.Unknown, Code = code };
       if (IsFullCapture(now, charge))
         return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
+      // a terminal PARTIAL capture (the provider took part of the money and the intent is SUCCEEDED, so it takes no
+      // more): the real money is what counts. Recorded as captured for what was taken; the shortfall is logged.
+      if (now.Status == "SUCCEEDED" && now.CapturedAmount > 0 && now.CapturedAmount < charge.Amount && now.Currency == Currency)
+        return new CaptureOutcome { Kind = CaptureKind.Captured, Amount = now.CapturedAmount };
       // a terminal intent that captured nothing: the capture can never happen and there is no hold to release.
       // Airwallex can leave an expired authorisation as REQUIRES_PAYMENT_METHOD with an EXPIRED latest attempt.
       if (now.CapturedAmount == 0 && now.Status is "CANCELLED")

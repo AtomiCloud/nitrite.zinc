@@ -124,14 +124,29 @@ public class CardSettlement(
       {
         case CaptureKind.Captured:
           await charges.MarkCaptured(claimed.Id, o.Amount);
+          if (o.Amount != claimed.Amount)
+            logger.LogError(
+              "Capture of charge {ChargeId} (booking {BookingId}) took {Captured} of {Owed}: the shortfall needs an admin",
+              claimed.Id,
+              claimed.BookingId,
+              o.Amount,
+              claimed.Amount
+            );
           break;
         case CaptureKind.Refused:
           // the ticket is already delivered: the admin chases payment from the CaptureFailed list (D4);
           // an authorisation that is still open is released on its own track
-          await charges.MarkCaptureFailed(claimed.Id, o.Code, o.HoldOpen);
+          var marked = await charges.MarkCaptureFailed(claimed.Id, o.Code, o.HoldOpen);
           logger.LogError("Capture of charge {ChargeId} (booking {BookingId}) was refused: {Code}", claimed.Id, claimed.BookingId, o.Code);
-          if (o.HoldOpen)
+          // the hold is released ONLY once the refusal is durably recorded: a failed or lost transition leaves the
+          // charge Capturing for the worker to retry, and a cancelled hold would turn that retry into a false refusal
+          if (o.HoldOpen && marked.IsSuccess() && marked.SuccessOrDefault())
             await this.Release(claimed);
+          else if (o.HoldOpen)
+          {
+            logger.LogWarning("Refusal of charge {ChargeId} was not recorded; its hold is kept and the worker retries", claimed.Id);
+            await charges.Backoff(claimed.Id);
+          }
           break;
         default:
           logger.LogWarning("Capture of charge {ChargeId} is unclear; the worker retries", claimed.Id);

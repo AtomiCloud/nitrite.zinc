@@ -51,7 +51,8 @@ public static class BookingMapper
       p.Status.FirstRecoveringAt.ToUtc(),
       p.PaymentMethod == PaymentMethod.Card ? "card" : "wallet",
       p.PaymentAttemptId,
-      p.PaymentAttemptUncertain
+      p.PaymentAttemptUncertain,
+      p.PaymentAttemptUncertainAt
     );
   }
 

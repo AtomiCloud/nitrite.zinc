@@ -395,6 +395,24 @@ public class AirwallexCardPaymentGatewayTests
   }
 
   [Fact]
+  public async Task ATerminalPartialCaptureIsCapturedForWhatTheProviderTookNotLeftCapturing()
+  {
+    // Arrange
+    var g = CaptureGateway(
+      HttpStatusCode.OK,
+      """{"id":"int_1","amount":26.4,"captured_amount":10,"currency":"SGD","status":"SUCCEEDED"}""",
+      """{"id":"int_1","amount":26.4,"captured_amount":10,"currency":"SGD","status":"SUCCEEDED"}"""
+    );
+
+    // Act
+    var o = await g.Capture(Charge());
+
+    // Assert
+    o.Kind.Should().Be(CaptureKind.Captured);
+    o.Amount.Should().Be(10m);
+  }
+
+  [Fact]
   public async Task AnAuthErrorOnCaptureIsOperationalAndRetriedNotRefused()
   {
     // Arrange

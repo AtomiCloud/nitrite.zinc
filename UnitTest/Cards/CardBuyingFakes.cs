@@ -155,7 +155,7 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
       .Charges.Where(c =>
         c.UpdatedAt < olderThan
         && !this.Backoffs.ContainsKey(c.Id)
-        && (c.State == CardChargeState.Unknown || (c.State == CardChargeState.Authorized && status is not (BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering)))
+        && (c.State == CardChargeState.Unknown || (c.State == CardChargeState.Authorized && status is not (BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention)))
       )
       .Take(limit)
       .Select(c => new UnresolvedCharge
@@ -206,8 +206,13 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
     return Task.FromResult((c != null).ToResult());
   }
 
+  // simulate a lost / failed write of the refusal (the charge stays Capturing)
+  public bool FailMarkCaptureFailed;
+
   public Task<Result<bool>> MarkCaptureFailed(Guid id, string? code, bool releasePending)
   {
+    if (this.FailMarkCaptureFailed)
+      return Task.FromResult(false.ToResult());
     var c = this.Charges.FirstOrDefault(x => x.Id == id && x.State == CardChargeState.Capturing);
     if (c != null)
       this.Put(c with { State = CardChargeState.CaptureFailed, DeclineCode = code, ReleasePending = releasePending });
@@ -243,7 +248,7 @@ public sealed class FakeChargeRepo(TimeProvider clock) : ICardChargeRepository
   {
     var c = this.Charges.FirstOrDefault(x => x.Id == chargeId && x.State == from);
     var status = this.ClaimBookingStatus ?? this.Bookings?.Booking?.Principal.Status.Status ?? BookStatus.Pending;
-    if (c == null || (bookingMustBeIdle && status is BookStatus.Buying or BookStatus.Completed or BookStatus.Recovering))
+    if (c == null || (bookingMustBeIdle && status is BookStatus.Buying or BookStatus.Recovering or BookStatus.RequireManualIntervention))
       return Task.FromResult(false.ToResult());
     this.Put(c with { State = CardChargeState.Voiding, IntentId = intentId ?? c.IntentId });
     return Task.FromResult(true.ToResult());

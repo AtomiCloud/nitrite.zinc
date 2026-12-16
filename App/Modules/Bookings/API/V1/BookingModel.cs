@@ -165,7 +165,9 @@ public record BookingPrincipalRes(
   // card booking, buying response only: pass it back on machine/complete (form field attemptId)
   Guid? PaymentAttemptId = null,
   // machine read only: the current attempt is still authorising / unknown
-  bool? PaymentAttemptUncertain = null
+  bool? PaymentAttemptUncertain = null,
+  // machine read only, while uncertain: when that attempt began (UTC)
+  DateTime? PaymentAttemptUncertainAt = null
 );
 
 public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);

@@ -71,7 +71,8 @@ public class AirwallexAuthenticator(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed to authenticate with Airwallex");
+      // only the exception type: a parse error carries the offending provider value (token, expiry)
+      logger.LogError("Failed to authenticate with Airwallex ({Type})", e.GetType().Name);
       throw;
     }
   }
