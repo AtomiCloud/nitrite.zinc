@@ -1427,6 +1427,14 @@ namespace App.Migrations
                         .HasColumnType("text[]")
                         .HasDefaultValueSql("'{}'::text[]");
 
+                    b.Property<bool>("MarketingConsent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("MarketingConsentAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string[]>("Roles")
                         .HasColumnType("text[]");
 

@@ -62,4 +62,13 @@ public record UserRecord
   // flow writes it. The ticket-bought (Completed) email ignores it and is
   // always sent — it carries the ticket.
   public bool EmailNotifications { get; init; } = true;
+
+  // opt-in (default OFF) consent to marketing about OTHER products by
+  // DurianCloud and its network. Separate from Terms and from the transactional
+  // EmailNotifications. Like ExtraRoles it is NOT part of the token sync: only
+  // registration (create) and the dedicated marketing-consent flow write it.
+  public bool MarketingConsent { get; init; } = false;
+
+  // when MarketingConsent last changed (UTC); null = never decided
+  public DateTime? MarketingConsentAt { get; init; }
 }

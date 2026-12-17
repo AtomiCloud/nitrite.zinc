@@ -34,6 +34,13 @@ public class UserData
   // MUST survive the token sync — the record Update mapper never touches it
   public bool EmailNotifications { get; set; } = true;
 
+  // opt-in (default OFF) marketing consent for the DurianCloud network. MUST
+  // survive the token sync — the record Update mapper never touches it
+  public bool MarketingConsent { get; set; } = false;
+
+  // UTC time MarketingConsent last changed; null = never decided
+  public DateTime? MarketingConsentAt { get; set; }
+
   // PDPA erasure audit: when the account wipe anonymized this row (null =
   // never wiped). A set stamp refuses re-wipe and blocks the token-sync
   // Update path from repopulating identity fields.

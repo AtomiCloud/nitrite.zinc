@@ -5,7 +5,7 @@ namespace App.Modules.Users.API.V1;
 public record SearchUserQuery(string? Id, string? Username, string? Email, int? Limit, int? Skip);
 
 // REQ
-public record CreateUserReq(string Username, string? IdToken, string? AccessToken);
+public record CreateUserReq(string Username, string? IdToken, string? AccessToken, bool? MarketingConsent = null);
 
 public record UpdateUserReq(string Username, string? IdToken, string? AccessToken);
 
@@ -48,9 +48,16 @@ public record UserPrincipalRes(
   string[]? Roles,
   string[] ExtraRoles,
   // booking-email opt-out (default true); the ticket-bought email is always sent
-  bool EmailNotifications
+  bool EmailNotifications,
+  // opt-in (default false) marketing about OTHER products by DurianCloud and
+  // its network; separate from Terms and from EmailNotifications
+  bool MarketingConsent,
+  // UTC time MarketingConsent last changed; null = never decided
+  DateTime? MarketingConsentAt
 );
 
 public record SetEmailNotificationsReq(bool Enabled);
+
+public record SetMarketingConsentReq(bool Enabled);
 
 public record UserRes(UserPrincipalRes Principal, WalletPrincipalRes Wallet);

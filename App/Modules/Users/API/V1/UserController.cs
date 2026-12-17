@@ -241,6 +241,24 @@ public class UserController(
     );
   }
 
+  // the user (or an admin) opts in/out of marketing about OTHER products by
+  // DurianCloud and its network. Opt-in, default false, idempotent, records
+  // when the value last changed.
+  [Authorize, HttpPut("{id}/marketing-consent")]
+  public async Task<ActionResult<UserPrincipalRes>> SetMarketingConsent(
+    string id,
+    [FromBody] SetMarketingConsentReq req
+  )
+  {
+    var x = await this.GuardOrAnyAsync(id, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => service.SetMarketingConsent(id, req.Enabled))
+      .Then(u => u?.ToRes(), Errors.MapAll);
+    return this.ReturnNullableResult(
+      x,
+      new EntityNotFound("User Not Found", typeof(UserPrincipal), id)
+    );
+  }
+
   // PDPA right-to-erasure: anonymizes the user in place (PII gone, the row
   // and its financial records — wallet, transactions, payments, withdrawals,
   // booking revenue fields — stay for the IRAS 5-year retention). 409 when

@@ -238,6 +238,40 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     }
   }
 
+  public async Task<Result<UserPrincipal?>> SetMarketingConsent(string id, bool enabled)
+  {
+    try
+    {
+      logger.LogInformation("Setting marketing consent to {Enabled} for User '{Id}'", enabled, id);
+      var data = await db.Users.Where(x => x.Id == id).FirstOrDefaultAsync();
+      // a wiped row is anonymized; treat it as not-found like the token sync
+      if (data == null || data.WipedAt != null)
+        return (UserPrincipal?)null;
+
+      // idempotent: only a real change is written and re-stamped
+      if (ApplyMarketingConsent(data, enabled, DateTime.UtcNow))
+        await db.SaveChangesAsync();
+
+      return data.ToPrincipal();
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to set marketing consent for User '{Id}'", id);
+      return e;
+    }
+  }
+
+  // pure so the idempotent stamp rule is pinned by unit tests: returns true
+  // when the value changed (and stamps MarketingConsentAt), false for a no-op
+  public static bool ApplyMarketingConsent(UserData data, bool enabled, DateTime at)
+  {
+    if (data.MarketingConsent == enabled)
+      return false;
+    data.MarketingConsent = enabled;
+    data.MarketingConsentAt = at;
+    return true;
+  }
+
   public async Task<Result<UserPrincipal?>> RemoveExtraRole(string id, string role)
   {
     try
@@ -271,6 +305,8 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     data.EmailVerified = false;
     data.Roles = null;
     data.ExtraRoles = [];
+    // erasure withdraws consent: nobody markets to an anonymized ghost
+    ApplyMarketingConsent(data, false, wipedAt);
     data.WipedAt = wipedAt;
     data.WipedById = wipedById;
     return data;
