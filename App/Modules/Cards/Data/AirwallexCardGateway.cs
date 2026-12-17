@@ -69,13 +69,17 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
     // the intent does not name its consent: it is the customer's consent whose initial intent is this one
     if (string.IsNullOrWhiteSpace(consent) && i.Status.Equals("SUCCEEDED", StringComparison.OrdinalIgnoreCase))
     {
-      var list = await client.ListPaymentConsents(customerId);
-      if (list.IsFailure())
-        return Down(list.FailureOrDefault());
-      consent = list
-        .SuccessOrDefault()!
-        .Items.FirstOrDefault(c => string.Equals(c.InitialPaymentIntentId, intentId, StringComparison.Ordinal))
-        ?.Id;
+      // page through the customer's consents (bounded): the match may not be on the first page
+      for (var page = 0; page < 10 && string.IsNullOrWhiteSpace(consent); page++)
+      {
+        var list = await client.ListPaymentConsents(customerId, page);
+        if (list.IsFailure())
+          return Down(list.FailureOrDefault());
+        var items = list.SuccessOrDefault()!;
+        consent = items.Items.FirstOrDefault(c => string.Equals(c.InitialPaymentIntentId, intentId, StringComparison.Ordinal))?.Id;
+        if (!items.HasMore)
+          break;
+      }
     }
     return new SetupIntentView
     {

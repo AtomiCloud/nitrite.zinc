@@ -265,6 +265,19 @@ public class AirwallexCardGatewayTests
     (await g3.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().Be("cst_c");
     h3.Calls.Should().Contain(c => c.Contains("payment_consents?customer_id=cus_1"));
 
+    // found on a LATER page of the customer's consents
+    var (g3b, h3b) = Make(r =>
+      r.RequestUri!.AbsolutePath.EndsWith("payment_consents")
+        ? Json(
+          r.RequestUri.Query.Contains("page_num=0")
+            ? """{"has_more":true,"items":[{"id":"cst_x","initial_payment_intent_id":"int_other"}]}"""
+            : """{"has_more":false,"items":[{"id":"cst_d","initial_payment_intent_id":"int_1"}]}"""
+        )
+        : Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1"}""")
+    );
+    (await g3b.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().Be("cst_d");
+    h3b.Calls.Count(c => c.Contains("payment_consents?")).Should().Be(2);
+
     // not named, not listed -> no consent (never "the newest")
     var (g4, _) = Make(r =>
       r.RequestUri!.AbsolutePath.EndsWith("payment_consents")

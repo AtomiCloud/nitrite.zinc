@@ -320,6 +320,9 @@ public record AirwallexCardIntentRes
 
 public record AirwallexPaymentConsentListRes
 {
+  [JsonPropertyName("has_more")]
+  public bool HasMore { get; init; }
+
   [JsonPropertyName("items")]
   public AirwallexPaymentConsentRes[] Items { get; init; } = [];
 }
