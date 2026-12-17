@@ -107,6 +107,11 @@ public static class PiiMasking
       Principal = SeesRaw(viewer, w.User.Id) ? w.Principal : w.Principal.Mask(),
       User = w.User.For(viewer),
       Completer = w.Completer?.For(viewer),
+      // the gateway's failure text is shown to the owner only as stored (which keeps
+      // no provider message); everyone else gets status + a code of ours
+      Refunds = SeesRaw(viewer, w.User.Id)
+        ? w.Refunds
+        : w.Refunds.Select(r => r with { LastError = RefundDiagnostic.Safe(r.LastError) }).ToArray(),
     };
 
   public static PartnerUserRes For(this PartnerUserRes p, string? viewer) =>

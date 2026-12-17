@@ -463,7 +463,14 @@ public static class BookingMapper
 
 public static class BookingKtmbCheckApiMapper
 {
+  // the staff view: error text is limited to our own fixed messages
   public static BookingKtmbCheckRes ToRes(this BookingKtmbCheck c) =>
+    c.Project(SafeCheckError(c.Error));
+
+  // the machine route (tin reports the result): its own text, unchanged
+  public static BookingKtmbCheckRes ToMachineRes(this BookingKtmbCheck c) => c.Project(c.Error);
+
+  private static BookingKtmbCheckRes Project(this BookingKtmbCheck c, string? error) =>
     new(
       c.Id,
       c.BookingId,
@@ -475,19 +482,18 @@ public static class BookingKtmbCheckApiMapper
       c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
-      SafeCheckError(c.Error)
+      error
     );
 
-  // tin writes this free text and it can quote what KTMB said (names, numbers):
-  // staff get a short code (or our own known message), never the raw string
+  public const string CheckFailed = "The check could not be completed; see the operator logs";
+
+  // tin writes the error as free text (it can quote what KTMB said: names,
+  // numbers, identifiers). Staff only ever get one of OUR fixed messages;
+  // every other stored value, old or new, becomes the generic one.
+  private static readonly string[] OwnMessages = ["Could not queue the check for tin; try again"];
+
   private static string? SafeCheckError(string? error) =>
-    error switch
-    {
-      null or "" => null,
-      "Could not queue the check for tin; try again" => error,
-      _ when global::System.Text.RegularExpressions.Regex.IsMatch(error, "^[a-z][a-z0-9_]{0,63}$") => error,
-      _ => "check_failed",
-    };
+    string.IsNullOrEmpty(error) ? null : OwnMessages.Contains(error) ? error : CheckFailed;
 
   public static BookingKtmbCheckResult ToDomain(this BookingKtmbCheckResultReq r) =>
     new()

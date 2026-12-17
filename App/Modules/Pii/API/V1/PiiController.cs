@@ -151,8 +151,9 @@ public class PiiController(
   public async Task<ActionResult<BookingPrincipalRes>> RepairTicket(
     Guid id,
     IFormFile file,
-    string? bookingNo = null,
-    string? ticketNo = null
+    // multipart FIELDS (the admin client sends them next to the file), not query
+    [FromForm] string? bookingNo = null,
+    [FromForm] string? ticketNo = null
   )
   {
     var actor = this.Sub();

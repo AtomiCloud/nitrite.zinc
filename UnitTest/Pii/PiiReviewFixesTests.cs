@@ -324,11 +324,11 @@ public class PiiReviewFixesTests : IAsyncLifetime
   // ---- M6: KTMB check text is never passed through ----
 
   [Theory]
-  [InlineData("KTMB said: passenger LIM MEI LING E7612341B not found", "check_failed")]
-  [InlineData("login_failed", "login_failed")]
+  [InlineData("KTMB said: passenger LIM MEI LING E7612341B not found", BookingKtmbCheckApiMapper.CheckFailed)]
+  [InlineData("login_failed", BookingKtmbCheckApiMapper.CheckFailed)]
   [InlineData("Could not queue the check for tin; try again", "Could not queue the check for tin; try again")]
   [InlineData(null, null)]
-  public void Ktmb_check_error_is_a_short_code_never_raw_text(string? raw, string? expected)
+  public void Ktmb_check_error_is_one_of_our_fixed_messages_never_raw_text(string? raw, string? expected)
   {
     var check = new BookingKtmbCheck
     {

@@ -22,6 +22,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
   private BookStatus bookStatus = BookStatus.RequireManualIntervention;
   private readonly List<DateTime> linkExpiries = [];
   private int attached;
+  private object?[]? attachArgs;
 
   public PiiControllerHttpTests()
   {
@@ -45,9 +46,10 @@ public class PiiControllerHttpTests : IAsyncLifetime
       s.On(nameof(IBookingService.Search), _ => Done.Of((IEnumerable<BookingPrincipal>)[PiiKit.BookingPrincipalOf()]))
         .On(
           nameof(IBookingService.AttachTicket),
-          _ =>
+          a =>
           {
             this.attached++;
+            this.attachArgs = a;
             return Done.Of((BookingPrincipal?)PiiKit.BookingPrincipalOf());
           }
         )
@@ -474,6 +476,23 @@ public class PiiControllerHttpTests : IAsyncLifetime
     row.ActorUserId.Should().Be(PiiKit.Staff);
     raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport, "the booking comes back masked");
     body.GetProperty("passenger").GetProperty("fullName").GetString().Should().Be("LIM M** L***");
+  }
+
+  [Fact]
+  public async Task Ticket_repair_reads_booking_and_ticket_numbers_from_the_multipart_fields_the_admin_client_sends()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var res = await this.host.SendForm(
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair",
+      PiiKit.Staff,
+      "admin",
+      new Dictionary<string, string> { ["bookingNo"] = "B-77", ["ticketNo"] = "T-88" }
+    );
+
+    res.Status.Should().Be(200);
+    this.attachArgs![1].Should().Be("B-77");
+    this.attachArgs![2].Should().Be("T-88");
   }
 
   [Fact]

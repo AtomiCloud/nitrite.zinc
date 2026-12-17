@@ -132,7 +132,8 @@ internal sealed class PiiHost : IAsyncDisposable
   public async Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> SendForm(
     string path,
     string? sub,
-    string roles
+    string roles,
+    IDictionary<string, string>? fields = null
   )
   {
     var req = new HttpRequestMessage(HttpMethod.Post, path);
@@ -143,6 +144,8 @@ internal sealed class PiiHost : IAsyncDisposable
     }
     var form = new MultipartFormDataContent();
     form.Add(new ByteArrayContent([1, 2, 3]), "file", "ticket.pdf");
+    foreach (var (k, v) in fields ?? new Dictionary<string, string>())
+      form.Add(new StringContent(v), k);
     req.Content = form;
     var res = await this.http.SendAsync(req);
     var raw = await res.Content.ReadAsStringAsync();

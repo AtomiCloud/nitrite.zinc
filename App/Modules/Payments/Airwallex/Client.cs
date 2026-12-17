@@ -164,9 +164,9 @@ public partial class AirWallexClient(
   }
 
   // A controlled one-line summary of a refund-create rejection: the HTTP
-  // status plus the gateway's documented error envelope fields (code,
-  // message), each length-capped. Never the raw body — that may carry
-  // anything and is kept in the logs instead.
+  // status plus a gateway error code only when it is one WE know. The
+  // provider's message text is never kept: it can quote card or customer
+  // details, and this string is stored and shown on the withdrawal.
   private static string RefundCreateDiagnostic(int status, string body)
   {
     AirwallexErrorRes? error = null;
@@ -178,19 +178,10 @@ public partial class AirWallexClient(
     {
       // not the documented envelope: the status alone is still useful
     }
-    static string? Cap(string? v, int max) =>
-      string.IsNullOrWhiteSpace(v) ? null
-      : v.Length > max ? v[..max]
-      : v;
-    var code = Cap(error?.Code, 64);
-    var message = Cap(error?.Message, 300);
-    return (code, message) switch
-    {
-      (null, null) => $"Airwallex rejected the refund (HTTP {status})",
-      (_, null) => $"Airwallex rejected the refund (HTTP {status}, {code})",
-      (null, _) => $"Airwallex rejected the refund (HTTP {status}): {message}",
-      _ => $"Airwallex rejected the refund (HTTP {status}, {code}): {message}",
-    };
+    var code = SafeCode(error?.Code);
+    return code == null
+      ? $"Airwallex rejected the refund (HTTP {status})"
+      : $"Airwallex rejected the refund (HTTP {status}, {code})";
   }
 
   // Point-in-time refund lookup for reconciliation. Returns null (not an

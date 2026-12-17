@@ -203,6 +203,32 @@ public class CardRefundReviewTests
     ((RefundCreateFailedException)r.FailureOrDefault()!).Message.Should().Contain("400");
   }
 
+  [Theory]
+  [InlineData("validation_error", "Airwallex rejected the refund (HTTP 400, validation_error)")]
+  [InlineData("jane_doe_4242", "Airwallex rejected the refund (HTTP 400, other)")]
+  public async Task The_stored_refund_diagnostic_holds_the_status_and_a_known_code_but_never_the_gateway_message(string code, string expected)
+  {
+    var log = new Captured();
+    var body = $$"""{"code":"{{code}}","message":"{{Secret}}","details":[{"x":"{{Secret}}"}]}""";
+    var client = new AirWallexClient(new Factory(new Handler(_ => Reply(body, HttpStatusCode.BadRequest))), new Login(), log);
+
+    var r = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "ssr_1", PaymentIntentId = "int_1", Amount = 1, Reason = "x" });
+
+    var failure = (RefundCreateFailedException)r.FailureOrDefault()!;
+    failure.Diagnostic.Should().Be(expected);
+    failure.Diagnostic.Should().NotContain("4242").And.NotContain("jane");
+  }
+
+  [Fact]
+  public async Task A_non_json_refund_rejection_stores_the_status_only()
+  {
+    var client = new AirWallexClient(new Factory(new Handler(_ => Reply($"<html>{Secret}</html>", HttpStatusCode.BadGateway))), new Login(), new Captured());
+
+    var r = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "ssr_1", PaymentIntentId = "int_1", Amount = 1, Reason = "x" });
+
+    ((RefundCreateFailedException)r.FailureOrDefault()!).Diagnostic.Should().Be("Airwallex rejected the refund (HTTP 502)");
+  }
+
   [Fact]
   public async Task A_refund_create_answer_that_cannot_be_parsed_logs_and_returns_only_the_exception_type()
   {

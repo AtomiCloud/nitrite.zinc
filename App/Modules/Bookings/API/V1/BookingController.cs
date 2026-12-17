@@ -435,7 +435,7 @@ public class BookingController(
     var x = await ktmbCheckResultValidator
       .ValidateAsyncResult(req, "Invalid BookingKtmbCheckResultReq")
       .ThenAwait(r => ktmbCheckService.Record(checkId, r.ToDomain()))
-      .Then(x => x?.ToRes(), Errors.MapAll);
+      .Then(x => x?.ToMachineRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("KTMB check not found", typeof(BookingKtmbCheck), checkId.ToString())
