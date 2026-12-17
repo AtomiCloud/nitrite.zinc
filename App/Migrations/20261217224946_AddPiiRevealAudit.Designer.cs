@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261217223232_AddPiiRevealAudit")]
+    [Migration("20261217224946_AddPiiRevealAudit")]
     partial class AddPiiRevealAudit
     {
         /// <inheritdoc />
@@ -1485,6 +1485,14 @@ namespace App.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("text[]")
                         .HasDefaultValueSql("'{}'::text[]");
+
+                    b.Property<bool>("MarketingConsent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("MarketingConsentAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string[]>("Roles")
                         .HasColumnType("text[]");
