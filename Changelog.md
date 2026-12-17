@@ -1,3 +1,10 @@
+## [1.82.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.81.0...v1.82.0) (2026-12-17)
+
+
+### ✨ Features ✨
+
+* user marketing consent (opt-in, DurianCloud network) ([#35](https://github.com/AtomiCloud/nitrite.zinc/issues/35)) ([8b8aa93](https://github.com/AtomiCloud/nitrite.zinc/commit/8b8aa93a2e3ae413f091210d3b9aa3e87c13a97f))
+
 ## [1.81.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.3...v1.81.0) (2026-12-17)
 
 
