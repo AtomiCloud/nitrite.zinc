@@ -35,7 +35,8 @@ public interface IWithdrawalExporter
 
 public class WithdrawalExporter(
   IWithdrawalExportRepository repository,
-  IWithdrawalStorage storage
+  IWithdrawalStorage storage,
+  App.Modules.Pii.IPiiViewer? viewer = null
 ) : IWithdrawalExporter
 {
   public const int PageSize = 100;
@@ -140,6 +141,9 @@ public class WithdrawalExporter(
   private Task<Result<string>> GetReceiptLink(Withdrawal withdrawal)
   {
     var receipt = withdrawal.Principal.Complete?.Receipt;
+    // a receipt can show who was paid: not even signed for other people's rows
+    if (viewer != null && !viewer.SeesRaw(withdrawal.User.Id))
+      return Task.FromResult<Result<string>>("");
     return receipt is null
       ? Task.FromResult<Result<string>>("")
       : storage.Get(receipt, ReceiptLinkExpiry);

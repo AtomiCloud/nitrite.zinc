@@ -14,6 +14,12 @@ public class PiiRevealServiceTests
   private readonly FakePiiAuditRepository audit;
   private readonly PiiRevealService service;
   private readonly IUserService users;
+  private readonly IPiiSubjectLookup lookup = StubProxy.Of<IPiiSubjectLookup>(s =>
+    s.On(
+      nameof(IPiiSubjectLookup.UsernameOf),
+      a => Done.Of((string?)Known((string)a[0]!)?.Principal.Record.Username)
+    )
+  );
 
   public PiiRevealServiceTests()
   {
@@ -40,7 +46,7 @@ public class PiiRevealServiceTests
         }
       )
     );
-    this.service = new PiiRevealService(this.users, passengers, bookings, this.audit, this.clock);
+    this.service = new PiiRevealService(this.lookup, this.users, passengers, bookings, this.audit, this.clock);
   }
 
   private int BookingCount { get; set; } = 2;
@@ -56,7 +62,8 @@ public class PiiRevealServiceTests
       ActorUserId = actor,
       SubjectUserId = subject,
       Username = username,
-      Reason = "  Customer emailed support about a booking  ",
+      Reason = "support_request",
+      Note = "  Customer emailed support about a booking  ",
       RequesterIp = "203.0.113.9",
     };
 
@@ -80,7 +87,8 @@ public class PiiRevealServiceTests
     row.ActorUserId.Should().Be(PiiKit.Staff);
     row.ActorUsername.Should().Be(PiiKit.Staff);
     row.SubjectUserId.Should().Be(PiiKit.Victim);
-    row.Reason.Should().Be("Customer emailed support about a booking", "the reason is stored trimmed");
+    row.Reason.Should().Be("support_request");
+    row.Note.Should().Be("Customer emailed support about a booking", "the note is stored trimmed");
     row.RequesterIp.Should().Be("203.0.113.9");
   }
 
@@ -99,17 +107,16 @@ public class PiiRevealServiceTests
     this.audit.Rows.Should().ContainSingle().Which.Record.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
   }
 
-  [Fact]
-  public async Task Only_the_ends_of_the_typed_username_are_trimmed()
+  [Theory]
+  [InlineData("  meiling ")]
+  [InlineData("meiling ")]
+  [InlineData(" meiling")]
+  [InlineData("meiling\t")]
+  public async Task The_typed_username_is_compared_untrimmed_so_padding_is_a_mismatch(string typed)
   {
-    var padded = await this.service.Reveal(this.Req("  meiling \t"));
+    var result = await this.service.Reveal(this.Req(typed));
 
-    padded.IsSuccess().Should().BeTrue();
-    this.audit.Rows.Clear();
-
-    var inner = await this.service.Reveal(this.Req("mei ling"));
-
-    inner.FailureOrDefault().Should().BeOfType<PiiRevealMismatchException>();
+    result.FailureOrDefault().Should().BeOfType<PiiRevealMismatchException>();
   }
 
   [Fact]
@@ -122,7 +129,10 @@ public class PiiRevealServiceTests
     wrong.FailureOrDefault().Should().BeOfType<PiiRevealMismatchException>();
     unknown.FailureOrDefault()!.Message.Should().Be(wrong.FailureOrDefault()!.Message);
     this.audit.Rows.Select(r => r.Record.Outcome).Should().AllBeEquivalentTo(PiiRevealOutcome.Mismatch);
-    this.audit.Rows.Select(r => r.Record.SubjectUserId).Should().Contain("ghost-9");
+    this.audit.Rows.Select(r => r.Record.SubjectUserId)
+      .Should()
+      .NotContain("ghost-9", "an unknown id is stored as a one-way reference, not as typed")
+      .And.Contain(r => r.StartsWith("ref:"));
   }
 
   [Fact]
@@ -167,14 +177,58 @@ public class PiiRevealServiceTests
   }
 
   [Fact]
-  public async Task Revealing_your_own_id_is_a_no_op_without_an_audit_row_or_username_check()
+  public async Task Naming_your_own_id_goes_through_the_same_exact_match_limit_and_audit()
   {
-    var own = this.Req(username: "anything", subject: PiiKit.Staff, actor: PiiKit.Staff);
+    var wrong = await this.service.Reveal(this.Req(username: "anything", subject: PiiKit.Staff, actor: PiiKit.Staff));
+    var right = await this.service.Reveal(this.Req(username: PiiKit.Staff, subject: PiiKit.Staff, actor: PiiKit.Staff));
 
-    var result = await this.service.Reveal(own);
+    wrong.FailureOrDefault().Should().BeOfType<PiiRevealMismatchException>();
+    right.SuccessOrDefault()!.SubjectUserId.Should().Be(PiiKit.Staff);
+    this.audit.Rows.Select(r => r.Record.Outcome)
+      .Should()
+      .Equal(PiiRevealOutcome.Mismatch, PiiRevealOutcome.Success);
+  }
 
-    result.SuccessOrDefault()!.SubjectUserId.Should().Be(PiiKit.Staff);
-    this.audit.Rows.Should().BeEmpty();
+  [Fact]
+  public async Task Self_targeted_attempts_count_toward_the_rate_limit()
+  {
+    for (var i = 0; i < PiiRevealPolicy.AttemptLimit; i++)
+      await this.service.Reveal(this.Req(username: "x", subject: PiiKit.Staff, actor: PiiKit.Staff));
+
+    var sixth = await this.service.Reveal(this.Req(username: PiiKit.Staff, subject: PiiKit.Staff, actor: PiiKit.Staff));
+
+    sixth.FailureOrDefault().Should().BeOfType<PiiRevealRateLimitedException>();
+  }
+
+  [Fact]
+  public async Task A_malformed_subject_id_is_stored_only_as_a_reference_never_as_typed()
+  {
+    var pasted = "someone.com";
+
+    var result = await this.service.Reveal(this.Req(subject: pasted));
+
+    result.FailureOrDefault().Should().BeOfType<PiiRevealMismatchException>();
+    var stored = this.audit.Rows.Single().Record.SubjectUserId;
+    stored.Should().StartWith("ref:").And.NotContain("example");
+  }
+
+  [Fact]
+  public async Task A_rejected_request_leaves_a_counted_audit_row()
+  {
+    await this.service.RecordRejected(PiiKit.Staff, PiiKit.Victim, "203.0.113.9");
+
+    var row = this.audit.Rows.Single().Record;
+    row.Reason.Should().Be(PiiScopes.InvalidRequest);
+    row.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
+  }
+
+  [Fact]
+  public void The_comparison_is_the_same_work_for_a_missing_user_and_a_wrong_name()
+  {
+    PiiRevealService.Matches("meiling", "meiling").Should().BeTrue();
+    PiiRevealService.Matches("meiling", "meilinG").Should().BeFalse();
+    PiiRevealService.Matches("meiling", null).Should().BeFalse();
+    PiiRevealService.Matches("pii-reveal-no-such-user", null).Should().BeFalse("the sentinel text cannot match a missing user");
   }
 
   [Fact]

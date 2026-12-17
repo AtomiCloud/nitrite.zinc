@@ -1,4 +1,6 @@
 using System.Text.Json;
+using App.Modules.Bookings.API.V1;
+using App.Modules.Pii;
 using CSharp_Result;
 using Domain.Booking;
 using Domain.Passenger;
@@ -18,6 +20,8 @@ public class PiiControllerHttpTests : IAsyncLifetime
   private PiiHost host = null!;
   private WithdrawStatus withdrawStatus = WithdrawStatus.Pending;
   private BookStatus bookStatus = BookStatus.RequireManualIntervention;
+  private readonly List<DateTime> linkExpiries = [];
+  private int attached;
 
   public PiiControllerHttpTests()
   {
@@ -39,6 +43,14 @@ public class PiiControllerHttpTests : IAsyncLifetime
     );
     var bookings = StubProxy.Of<IBookingService>(s =>
       s.On(nameof(IBookingService.Search), _ => Done.Of((IEnumerable<BookingPrincipal>)[PiiKit.BookingPrincipalOf()]))
+        .On(
+          nameof(IBookingService.AttachTicket),
+          _ =>
+          {
+            this.attached++;
+            return Done.Of((BookingPrincipal?)PiiKit.BookingPrincipalOf());
+          }
+        )
         .On(
           nameof(IBookingService.Get),
           _ =>
@@ -75,12 +87,29 @@ public class PiiControllerHttpTests : IAsyncLifetime
         )
       )
     );
-    var storage = StubProxy.Of<IBookingStorage>(s =>
-      s.On(nameof(IBookingStorage.Get), a => Done.Of($"https://files.test/{a[0]}?sig=1"))
+    var links = StubProxy.Of<IPiiTicketLinks>(s =>
+      s.On(
+        nameof(IPiiTicketLinks.Short),
+        a =>
+        {
+          this.linkExpiries.Add((DateTime)a[1]!);
+          return Done.Of($"https://files.test/{a[0]}?sig=1");
+        }
+      )
     );
-    var reveal = new PiiRevealService(users, passengers, bookings, this.audit, this.clock);
-    var scoped = new PiiScopedAccessService(users, withdrawals, bookings, this.audit, this.clock);
-    this.host = await PiiHost.Start(reveal, scoped, storage);
+    var lookup = StubProxy.Of<IPiiSubjectLookup>(s =>
+      s.On(
+        nameof(IPiiSubjectLookup.UsernameOf),
+        a => Done.Of(a[0] is PiiKit.Victim or PiiKit.Staff or PiiKit.Other ? (string?)PiiKit.UserOf((string)a[0]!).Record.Username : null)
+      )
+    );
+    var attach = bookings;
+    var enrich = StubProxy.Of<IBookingImageEnricher>(s =>
+      s.On(nameof(IBookingImageEnricher.Enrich), a => Done.Of((BookingPrincipalRes)a[0]!))
+    );
+    var reveal = new PiiRevealService(lookup, users, passengers, bookings, this.audit, this.clock);
+    var scoped = new PiiScopedAccessService(lookup, withdrawals, bookings, this.audit, this.clock);
+    this.host = await PiiHost.Start(reveal, scoped, links, attach, enrich);
   }
 
   public async Task DisposeAsync() => await this.host.DisposeAsync();
@@ -89,10 +118,10 @@ public class PiiControllerHttpTests : IAsyncLifetime
     string username,
     string? sub = PiiKit.Staff,
     string roles = "admin",
-    string reason = "Customer asked via support ticket 4411",
+    string reason = "support_request",
     string subject = PiiKit.Victim
   ) =>
-    this.host.Send(HttpMethod.Post, $"/api/v1.0/User/{subject}/pii/reveal", sub, roles, new { username, reason });
+    this.host.Send(HttpMethod.Post, $"/api/v1.0/User/{subject}/pii/reveal", sub, roles, new { username, reason, note = "ticket 4411" });
 
   [Fact]
   public async Task Reveal_returns_the_unmasked_bundle_of_that_user_only()
@@ -156,23 +185,64 @@ public class PiiControllerHttpTests : IAsyncLifetime
   }
 
   [Theory]
-  [InlineData("", "a good enough reason")]
+  [InlineData("", "support_request")]
   [InlineData("meiling", "tiny")]
   [InlineData("meiling", "")]
-  public async Task Reveal_with_a_bad_body_is_a_400_and_writes_no_audit_row(string username, string reason)
+  [InlineData("meiling", "Customer emailed support")]
+  public async Task Reveal_with_a_bad_body_is_a_400_and_leaves_a_counted_invalid_request_row(string username, string reason)
   {
     var (status, _, _, _) = await this.Reveal(username, reason: reason);
 
     status.Should().Be(400);
-    this.audit.Rows.Should().BeEmpty();
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Reason.Should().Be("invalid_request");
+    row.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
   }
 
   [Fact]
-  public async Task Reveal_reason_over_500_characters_is_rejected()
+  public async Task Reveal_note_over_200_characters_is_rejected()
   {
-    var (status, _, _, _) = await this.Reveal("meiling", reason: new string('x', 501));
+    var res = await this.host.Send(
+      HttpMethod.Post,
+      $"/api/v1.0/User/{PiiKit.Victim}/pii/reveal",
+      PiiKit.Staff,
+      "admin",
+      new { username = PiiKit.VictimUsername, reason = "support_request", note = new string('x', 201) }
+    );
 
-    status.Should().Be(400);
+    res.Status.Should().Be(400);
+  }
+
+  [Fact]
+  public async Task A_pasted_email_as_the_user_id_is_a_400_and_is_stored_only_as_a_reference()
+  {
+    var res = await this.host.Send(
+      HttpMethod.Post,
+      "/api/v1.0/User/someone%40example.com/pii/reveal",
+      PiiKit.Staff,
+      "admin",
+      new { username = "x", reason = "support_request" }
+    );
+
+    res.Status.Should().Be(400);
+    this.audit.Rows.Single().Record.SubjectUserId.Should().StartWith("ref:").And.NotContain("example");
+  }
+
+  [Fact]
+  public async Task A_padded_username_does_not_match_over_http()
+  {
+    var res = await this.Reveal(PiiKit.VictimUsername + " ");
+
+    res.Status.Should().Be(403);
+  }
+
+  [Fact]
+  public async Task Reveal_ticket_links_never_outlive_the_reveal()
+  {
+    var res = await this.Reveal(PiiKit.VictimUsername);
+
+    var expires = DateTime.Parse(res.Body.GetProperty("expiresAt").GetString()!).ToUniversalTime();
+    this.linkExpiries.Should().NotBeEmpty().And.OnlyContain(e => e <= expires);
   }
 
   [Theory]
@@ -204,13 +274,14 @@ public class PiiControllerHttpTests : IAsyncLifetime
   }
 
   [Fact]
-  public async Task Revealing_your_own_account_is_a_200_without_an_audit_row()
+  public async Task Revealing_your_own_account_needs_the_exact_username_and_is_audited_like_any_other()
   {
-    var (status, body, _, _) = await this.Reveal("whatever", subject: PiiKit.Staff);
+    var wrong = await this.Reveal("whatever", subject: PiiKit.Staff);
+    var right = await this.Reveal(PiiKit.Staff, subject: PiiKit.Staff);
 
-    status.Should().Be(200);
-    body.GetProperty("subjectUserId").GetString().Should().Be(PiiKit.Staff);
-    this.audit.Rows.Should().BeEmpty();
+    wrong.Status.Should().Be(403);
+    right.Status.Should().Be(200);
+    this.audit.Rows.Should().HaveCount(2);
   }
 
   // ---- audit list ----
@@ -222,7 +293,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.clock.Advance(TimeSpan.FromMinutes(1));
     await this.Reveal(PiiKit.VictimUsername);
 
-    var (status, body, raw, _) = await this.host.Get("/api/v1.0/Admin/pii-audit", PiiKit.Staff, "admin");
+    var (status, body, raw, res) = await this.host.Get("/api/v1.0/Admin/pii-audit", PiiKit.Staff, "admin");
 
     status.Should().Be(200);
     body.GetProperty("total").GetInt32().Should().Be(2);
@@ -234,7 +305,9 @@ public class PiiControllerHttpTests : IAsyncLifetime
     items[0].GetProperty("actorUserId").GetString().Should().Be(PiiKit.Staff);
     items[0].GetProperty("subjectUserId").GetString().Should().Be(PiiKit.Victim);
     items[0].GetProperty("kind").GetString().Should().Be("UsernameReveal");
-    items[0].GetProperty("reason").GetString().Should().Be("Customer asked via support ticket 4411");
+    items[0].GetProperty("reason").GetString().Should().Be("support_request");
+    raw.Should().NotContain("4411", "the optional note is never listed");
+    res.Headers.CacheControl!.NoStore.Should().BeTrue();
     raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport).And.NotContain(PiiKit.VictimEmail);
     raw.Should().NotContain("requesterIp").And.NotContain("203.");
   }
@@ -261,6 +334,8 @@ public class PiiControllerHttpTests : IAsyncLifetime
 
   [Theory]
   [InlineData("?page=0")]
+  [InlineData("?page=10001")]
+  [InlineData("?kind=7")]
   [InlineData("?kind=Nonsense")]
   [InlineData("?from=2026-12-18T00:00:00Z&to=2026-12-17T00:00:00Z")]
   public async Task Audit_list_rejects_bad_queries(string query)
@@ -296,7 +371,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     body.GetProperty("payNowNumber").GetString().Should().Be("91234567");
     body.GetProperty("userId").GetString().Should().Be(PiiKit.Victim);
     res.Headers.CacheControl!.NoStore.Should().BeTrue();
-    this.audit.Rows.Should().ContainSingle().Which.Record.Reason.Should().Be("manual payout");
+    this.audit.Rows.Should().ContainSingle().Which.Record.Reason.Should().Be("manual_payout");
   }
 
   [Fact]
@@ -337,7 +412,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     body.GetProperty("passenger").GetProperty("passportNumber").GetString().Should().Be(PiiKit.VictimPassport);
     body.GetProperty("ticketLink").GetString().Should().Be("https://files.test/tickets/a.pdf?sig=1");
     body.GetProperty("purpose").GetString().Should().Be("manual_intervention");
-    this.audit.Rows.Should().ContainSingle().Which.Record.Reason.Should().Be("manual intervention");
+    this.audit.Rows.Should().ContainSingle().Which.Record.Reason.Should().Be("manual_intervention");
   }
 
   [Fact]
@@ -375,5 +450,58 @@ public class PiiControllerHttpTests : IAsyncLifetime
 
     owner.Status.Should().Be(403);
     tin.Status.Should().Be(403);
+  }
+
+  // ---- Completed-ticket repair without the machine role ----
+
+  private Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> Repair(
+    string? sub,
+    string roles
+  ) => this.host.SendForm($"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair", sub, roles);
+
+  [Fact]
+  public async Task An_admin_can_repair_a_completed_ticket_without_tin_and_it_is_audited_as_ticket_repair()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var (status, body, raw, _) = await this.Repair(PiiKit.Staff, "admin");
+
+    status.Should().Be(200);
+    this.attached.Should().Be(1);
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Reason.Should().Be("ticket_repair");
+    row.Outcome.Should().Be(PiiRevealOutcome.Success);
+    row.ActorUserId.Should().Be(PiiKit.Staff);
+    raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport, "the booking comes back masked");
+    body.GetProperty("passenger").GetProperty("fullName").GetString().Should().Be("LIM M** L***");
+  }
+
+  [Fact]
+  public async Task Ticket_repair_refuses_a_booking_that_is_not_completed_and_does_not_touch_it()
+  {
+    this.bookStatus = BookStatus.RequireManualIntervention;
+
+    var (status, body, _, _) = await this.Repair(PiiKit.Staff, "admin");
+
+    status.Should().Be(409);
+    body.GetProperty("data").GetProperty("scope").GetString().Should().Be("ticket_repair");
+    this.attached.Should().Be(0);
+    this.audit.Rows.Should().ContainSingle().Which.Record.Outcome.Should().Be(PiiRevealOutcome.NotApplicable);
+  }
+
+  [Fact]
+  public async Task Ticket_repair_is_admin_only()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var owner = await this.Repair(PiiKit.Victim, "");
+    var tin = await this.Repair("tin-bot", "tin");
+    var anon = await this.Repair(null, "");
+
+    owner.Status.Should().Be(403);
+    tin.Status.Should().Be(403);
+    anon.Status.Should().BeOneOf(401, 403);
+    this.attached.Should().Be(0);
+    this.audit.Rows.Should().BeEmpty();
   }
 }

@@ -32,6 +32,7 @@ public class PassengerController(
   {
     logger.LogInformation("Searching for passengers, query: {@Query}", query);
     var x = await this.GuardOrAnyAsync(query.UserId, AuthRoles.Field, AuthRoles.Admin)
+      .ThenAwait(_ => Task.FromResult(this.GuardHiddenFields(query.UserId, (nameof(query.Name), !string.IsNullOrEmpty(query.Name)))))
       .ThenAwait(_ =>
         passengerSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchPassengerQuery")
       )

@@ -475,8 +475,19 @@ public static class BookingKtmbCheckApiMapper
       c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
-      c.Error
+      SafeCheckError(c.Error)
     );
+
+  // tin writes this free text and it can quote what KTMB said (names, numbers):
+  // staff get a short code (or our own known message), never the raw string
+  private static string? SafeCheckError(string? error) =>
+    error switch
+    {
+      null or "" => null,
+      "Could not queue the check for tin; try again" => error,
+      _ when global::System.Text.RegularExpressions.Regex.IsMatch(error, "^[a-z][a-z0-9_]{0,63}$") => error,
+      _ => "check_failed",
+    };
 
   public static BookingKtmbCheckResult ToDomain(this BookingKtmbCheckResultReq r) =>
     new()

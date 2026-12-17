@@ -1326,13 +1326,17 @@ namespace App.Migrations
                     b.Property<byte>("Kind")
                         .HasColumnType("smallint");
 
+                    b.Property<string>("Note")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<byte>("Outcome")
                         .HasColumnType("smallint");
 
                     b.Property<string>("Reason")
                         .IsRequired()
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("RequesterIp")
                         .HasMaxLength(64)

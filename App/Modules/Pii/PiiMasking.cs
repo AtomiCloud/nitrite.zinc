@@ -1,6 +1,8 @@
 using App.Modules.Announcements.API.V1;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Passengers.API.V1;
+using App.Modules.Payments.API.V1;
+using App.Modules.Transactions.API.V1;
 using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Modules.Withdrawals.API.V1;
@@ -37,8 +39,33 @@ public static class PiiMasking
   public static WithdrawalRecordRes Mask(this WithdrawalRecordRes r) =>
     r with { PayNowNumber = r.PayNowNumber == null ? null : PiiMask.Phone(r.PayNowNumber) };
 
+  // The payout number, the signed proof link and the operator note can all carry
+  // the recipient's details (a receipt shows who was paid; a note may quote
+  // them). Only the owner and the machine caller see them.
   public static WithdrawalPrincipalRes Mask(this WithdrawalPrincipalRes w) =>
-    w with { Record = w.Record.Mask() };
+    w with
+    {
+      Record = w.Record.Mask(),
+      Complete = w.Complete == null ? null : w.Complete with { Note = string.Empty, Receipt = null },
+    };
+
+  // Ledger text can quote the PayNow number or staff-typed notes
+  public static TransactionPrincipalRes Mask(this TransactionPrincipalRes t) =>
+    t with
+    {
+      Description = PiiText.SafeTransactionDescription(t.Description, t.TransactionType.ToTransactionType()),
+    };
+
+  public static TransactionPrincipalRes For(this TransactionPrincipalRes t, string? viewer) =>
+    SeesRaw(viewer, t.OwnerUserId) ? t : t.Mask();
+
+  public static TransactionRes For(this TransactionRes t, string? viewer) =>
+    SeesRaw(viewer, t.Wallet.UserId) ? t : t with { Principal = t.Principal.Mask() };
+
+  public static PaymentRes For(this PaymentRes p, string? viewer) =>
+    SeesRaw(viewer, p.Wallet.UserId) || p.Transaction == null
+      ? p
+      : p with { Transaction = p.Transaction.Mask() };
 
   public static PartnerUserRes Mask(this PartnerUserRes p) =>
     p with { Email = PiiMask.Email(p.Email) };
@@ -69,13 +96,10 @@ public static class PiiMasking
   public static WalletRes For(this WalletRes w, string? viewer) =>
     w with { User = w.User.For(viewer) };
 
-  // A withdrawal row has no user id of its own; `subject` is the user the
-  // request was scoped to (route/query userId), when there is one.
-  public static WithdrawalPrincipalRes For(
-    this WithdrawalPrincipalRes w,
-    string? viewer,
-    string? subject
-  ) => SeesRaw(viewer, subject) ? w : w.Mask();
+  // The owner is the PERSISTED wallet owner carried by the server; a row whose
+  // owner is unknown is masked. Nothing from the request is trusted.
+  public static WithdrawalPrincipalRes For(this WithdrawalPrincipalRes w, string? viewer) =>
+    SeesRaw(viewer, w.OwnerUserId) ? w : w.Mask();
 
   public static WithdrawalRes For(this WithdrawalRes w, string? viewer) =>
     w with
@@ -100,6 +124,10 @@ public static class PiiMasking
       {
         UserEmail = PiiMask.Email(r.UserEmail),
         PayNowNumber = PiiMask.Phone(r.PayNowNumber),
+        // proof and operator notes can name the recipient
+        ReceiptUrl = string.Empty,
+        ReceiptKey = string.Empty,
+        CompletionNote = string.Empty,
       };
 
   // THE list of response shapes that carry (or contain) personal data, each with
@@ -107,19 +135,22 @@ public static class PiiMasking
   // every controller action's return type against it, so a new endpoint that
   // returns one of these is masked, and a new PII-carrying shape that is not
   // listed here fails the build's tests.
-  private static readonly Dictionary<Type, Func<object, string?, string?, object>> Handlers = new()
+  private static readonly Dictionary<Type, Func<object, string?, object>> Handlers = new()
   {
-    [typeof(BookingPrincipalRes)] = (v, viewer, _) => ((BookingPrincipalRes)v).For(viewer),
-    [typeof(BookingRes)] = (v, viewer, _) => ((BookingRes)v).For(viewer),
-    [typeof(UserPrincipalRes)] = (v, viewer, _) => ((UserPrincipalRes)v).For(viewer),
-    [typeof(UserRes)] = (v, viewer, _) => ((UserRes)v).For(viewer),
-    [typeof(PassengerPrincipalRes)] = (v, viewer, _) => ((PassengerPrincipalRes)v).For(viewer),
-    [typeof(PassengerRes)] = (v, viewer, _) => ((PassengerRes)v).For(viewer),
-    [typeof(WalletRes)] = (v, viewer, _) => ((WalletRes)v).For(viewer),
-    [typeof(WithdrawalPrincipalRes)] = (v, viewer, hint) => ((WithdrawalPrincipalRes)v).For(viewer, hint),
-    [typeof(WithdrawalRes)] = (v, viewer, _) => ((WithdrawalRes)v).For(viewer),
-    [typeof(PartnerUserRes)] = (v, viewer, _) => ((PartnerUserRes)v).For(viewer),
-    [typeof(AnnouncementSentRes)] = (v, viewer, _) => ((AnnouncementSentRes)v).For(viewer),
+    [typeof(BookingPrincipalRes)] = (v, viewer) => ((BookingPrincipalRes)v).For(viewer),
+    [typeof(BookingRes)] = (v, viewer) => ((BookingRes)v).For(viewer),
+    [typeof(UserPrincipalRes)] = (v, viewer) => ((UserPrincipalRes)v).For(viewer),
+    [typeof(UserRes)] = (v, viewer) => ((UserRes)v).For(viewer),
+    [typeof(PassengerPrincipalRes)] = (v, viewer) => ((PassengerPrincipalRes)v).For(viewer),
+    [typeof(PassengerRes)] = (v, viewer) => ((PassengerRes)v).For(viewer),
+    [typeof(WalletRes)] = (v, viewer) => ((WalletRes)v).For(viewer),
+    [typeof(WithdrawalPrincipalRes)] = (v, viewer) => ((WithdrawalPrincipalRes)v).For(viewer),
+    [typeof(WithdrawalRes)] = (v, viewer) => ((WithdrawalRes)v).For(viewer),
+    [typeof(TransactionPrincipalRes)] = (v, viewer) => ((TransactionPrincipalRes)v).For(viewer),
+    [typeof(TransactionRes)] = (v, viewer) => ((TransactionRes)v).For(viewer),
+    [typeof(PaymentRes)] = (v, viewer) => ((PaymentRes)v).For(viewer),
+    [typeof(PartnerUserRes)] = (v, viewer) => ((PartnerUserRes)v).For(viewer),
+    [typeof(AnnouncementSentRes)] = (v, viewer) => ((AnnouncementSentRes)v).For(viewer),
   };
 
   // the shapes above; a list of any of them is handled too
@@ -127,16 +158,16 @@ public static class PiiMasking
 
   // Dispatch on the response body's runtime type. Anything not listed passes
   // through untouched (it carries no personal data — see PiiInventoryTests).
-  public static object Apply(object value, string? viewer, string? subjectHint)
+  public static object Apply(object value, string? viewer)
   {
     if (Handlers.TryGetValue(value.GetType(), out var one))
-      return one(value, viewer, subjectHint);
+      return one(value, viewer);
 
     var element = ElementTypeOf(value);
     if (element != null && Handlers.TryGetValue(element, out var each))
       return ((global::System.Collections.IEnumerable)value)
         .Cast<object>()
-        .Select(x => each(x, viewer, subjectHint))
+        .Select(x => each(x, viewer))
         .ToArrayOf(element);
 
     return value;

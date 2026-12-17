@@ -11,6 +11,7 @@ using App.Modules.Passengers.Data;
 using App.Modules.Payments;
 using App.Modules.Payments.Airwallex;
 using App.Modules.Payments.Data;
+using App.Modules.Pii;
 using App.Modules.Pii.Data;
 using App.Modules.Schedules.Data;
 using App.Modules.System;
@@ -139,6 +140,9 @@ public static class DomainServices
     s.AddScoped<IMilestoneRepository, MilestoneRepository>().AutoTrace<IMilestoneRepository>();
 
     // PII reveal + audit (staff see masked personal data; reveal is audited)
+    s.AddScoped<IPiiViewer, PiiViewer>();
+    s.AddScoped<IPiiTicketLinks, PiiTicketLinks>();
+    s.AddScoped<IPiiSubjectLookup, PiiSubjectLookup>();
     s.AddScoped<IPiiAuditRepository, PiiAuditRepository>().AutoTrace<IPiiAuditRepository>();
     s.AddScoped<IPiiRevealService, PiiRevealService>().AutoTrace<IPiiRevealService>();
     s.AddScoped<IPiiScopedAccessService, PiiScopedAccessService>()

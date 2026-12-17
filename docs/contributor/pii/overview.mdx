@@ -1,6 +1,6 @@
 ---
 title: 'PII masking and audited reveal'
-description: 'Staff see customers'' names, passports, emails and payout numbers masked; real values only through an audited door'
+description: "Staff see customers' names, passports, emails and payout numbers masked; real values only through an audited door"
 date: 2026-12-17
 status: stable
 tags: [pii, privacy, audit, auth]
@@ -16,43 +16,58 @@ Response **shapes are unchanged** (same fields). The username is never masked: i
 
 ## Mask formats (`Domain/Pii/PiiMask.cs`, pure and unicode-safe, never throws)
 
-| Field    | Rule                                                                    | Example                                |
-| -------- | ----------------------------------------------------------------------- | -------------------------------------- |
-| name     | first word whole, later words keep 1 character; single word 1 char + 3+ | `LIM MEI LING` -> `LIM M** L***`       |
-| passport | first 3 + last 2, middle starred; shorter than 6 keeps the first char   | `E7612341B` -> `E76****1B`             |
-| email    | first char of local + first char of domain + TLD                        | `john@example.com` -> `j***@e***.com`  |
-| phone    | leading `+`, up to 3 digits after it, last 2; no `+` keeps last 2 only | `+6591234567` -> `+659*****67`         |
+| Field    | Rule                                                                                   | Example                               |
+| -------- | -------------------------------------------------------------------------------------- | ------------------------------------- |
+| name     | first word whole, later words keep 1+ character, a single word keeps 1 char + 3+ stars | `LIM MEI LING` -> `LIM M** L***`      |
+| passport | first 3 + last 2, middle starred; shorter than 6 keeps the first char                  | `E7612341B` -> `E76****1B`            |
+| email    | first char of local + first char of domain + TLD                                       | `john@example.com` -> `j***@e***.com` |
+| phone    | leading `+`, up to 3 digits after it, last 2; no `+` keeps last 2 only                 | `+6591234567` -> `+659*****67`        |
 
 ## Endpoint inventory
 
-| Endpoint family                                                                                                                              | Fields masked                                                              |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Booking: search, `{id}`, `refund`, complete / complete-no-collect / revert / refund / prioritize / purchase responses (`BookingPrincipalRes`, `BookingRes`) | `passenger.fullName`, `passenger.passportNumber`, `ticketLink` (-> null), `user.email` |
-| User: search, `{id}`, `Me/All`, `username/{u}`, create / update / roles / email-notifications responses                                       | `email`                                                                    |
-| User `partners`                                                                                                                              | `email`                                                                    |
-| Passenger: search, `{userId}/{id}`, create / update                                                                                          | `fullName`, `passportNumber`, `user.email`                                 |
-| Withdrawal: search, `{id}`, create / cancel / reject / approve / reconcile / requeue / complete / delete                                     | `record.payNowNumber`, `user.email`, `completer.email`                     |
-| Withdrawal `export` (CSV)                                                                                                                    | `user_email`, `paynow_number` (rows of other users)                        |
-| Wallet `{id}`, `user/{userId}`                                                                                                               | `user.email`                                                               |
-| Announcement `fee/{userId}`                                                                                                                  | `email`                                                                    |
+The decision is made against the **persisted owner** the server projects (wallet owner of a withdrawal or ledger row, user id of a booking, passenger, user), never against anything the request says (a `userId` in the route or query is only a filter).
 
-Checked and not personal data: transactions / payments / cards / milestones / costs / invoices (no names; transaction text is generated without passenger details, tested), the KTMB check payload (booking numbers only), booking search filters (`passportNumber`, `passengerName` are query inputs, not responses). There is no phone or contact field in zinc; the PayNow number is the only phone-like value and is masked as a phone.
+| Endpoint family                                                                                                       | Masked or withheld for non-owner, non-tin                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Booking: search, `{id}`, `refund`, complete / complete-no-collect / revert / refund / prioritize / purchase responses | `passenger.fullName`, `passenger.passportNumber`, `ticketLink` (null, and never signed), `user.email`                            |
+| Booking KTMB check                                                                                                    | `error` is a short code, never KTMB's raw text                                                                                   |
+| User: search, `{id}`, `Me/All`, `username/{u}`, create / update / roles / email-notifications responses, `partners`   | `email`                                                                                                                          |
+| Passenger: search, `{userId}/{id}`, create / update                                                                   | `fullName`, `passportNumber`, `user.email`                                                                                       |
+| Withdrawal: search, `{id}`, create / cancel / reject / approve / reconcile / requeue / complete / delete              | `record.payNowNumber`, `complete.receipt` (null, never signed), `complete.note` (empty), `user.email`, `completer.email`         |
+| Withdrawal `export` (CSV)                                                                                             | `user_email`, `paynow_number`, `receipt_url`, `receipt_key`, `completion_note` (rows of other users; their links are not signed) |
+| Transaction (ledger): search, `{id}`, and the transaction inside a payment                                            | `description`: PayNow numbers, emails and long numbers masked; staff-typed Transfer / Promotional text replaced                  |
+| Wallet `{id}`, `user/{userId}`                                                                                        | `user.email`                                                                                                                     |
+| Announcement `fee/{userId}`                                                                                           | `email`                                                                                                                          |
+
+Staff **cannot search or sort on masked fields** (they would be an oracle): `Booking` search / count with `passportNumber`, `passengerName` or `sortBy=PassengerName|PassportNumber`, `Passenger` search by `name` and `User` search by `email` return 400 unless the caller is the data's owner or tin. The check runs before the count and the page. Search by username, user id, status, date, etc. is unchanged.
+
+Checked and not personal data: cards / milestones / costs / invoices. There is no phone or contact field in zinc; the PayNow number is the only phone-like value and is masked as a phone.
 
 Machine endpoints (`OnlyTin`) are unchanged: tin keeps real values to buy tickets.
 
-## Doors to the real values (all write an audit row first; a failed audit write fails the call)
+## Doors to the real values (all write an audit row; a failed audit write fails the call)
 
-| Door                                                       | Who                | Condition                                                                                               | Audit reason                                                |
-| ---------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `POST /api/v1/User/{userId}/pii/reveal` `{username,reason}` | admin              | username equals the user's username exactly (ordinal, case-sensitive, ends trimmed); 5 attempts / admin / 10 min | the typed reason (5..500 chars)                             |
-| `POST /api/v1/Withdrawal/{id}/payout-details`              | admin              | PayNow withdrawal in `Pending` or `RequireManualIntervention` (the states manual Complete accepts)       | `manual payout`                                             |
-| `POST /api/v1/Booking/{id}/pii/access` `{purpose}`         | admin              | `manual_intervention`: `RequireManualIntervention`; `ticket_repair`: `Completed`; `terminate_refund`: `Terminated` or `Refunded` | `manual intervention` / `ticket repair` / `terminate/refund` |
+| Door                                                              | Who   | Condition                                                                                                                                                    | Audit reason code                                                                                                          |
+| ----------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/v1/User/{userId}/pii/reveal` `{username,reason,note?}` | admin | username equals the user's username **exactly as typed** (ordinal, case-sensitive, nothing trimmed); 5 attempts / admin / 10 min; applies to your own id too | one of `support_request`, `refund_or_payout`, `ticket_issue`, `fraud_review`, `legal_request` (note: stored, never listed) |
+| `POST /api/v1/Withdrawal/{id}/payout-details`                     | admin | PayNow withdrawal in `Pending` or `RequireManualIntervention`                                                                                                | `manual_payout`                                                                                                            |
+| `POST /api/v1/Booking/{id}/pii/access` `{purpose}`                | admin | `manual_intervention`: `RequireManualIntervention`; `ticket_repair`: `Completed`; `terminate_refund`: `Terminated` or `Refunded`                             | `manual_intervention` / `ticket_repair` / `terminate_refund`                                                               |
+| `POST /api/v1/Admin/booking/{id}/ticket-repair` (multipart)       | admin | `Completed` booking only; same attach service as `Booking/ticket/{id}` (tin), without the machine role                                                       | `ticket_repair`                                                                                                            |
 
-A wrong username and an unknown user both give the same `403 reveal_username_mismatch`. Too many attempts give `429 reveal_rate_limited` (+ `Retry-After`). A scoped door refused by its status gate gives `409 pii_scope_not_applicable`. Nothing is cached server-side; every reveal is a fresh POST and carries `expiresAt` (5 minutes) for the client to re-mask.
+A wrong username and an unknown user both give the same `403 reveal_username_mismatch` (the comparison hashes both sides to a fixed size and compares in constant time; a missing user is compared against a sentinel). Too many attempts give `429 reveal_rate_limited` (+ `Retry-After`). A request that fails validation still leaves a counted `invalid_request` row. A scoped door refused by its status gate gives `409 pii_scope_not_applicable`.
+
+The scoped doors lock the target row (`SELECT ... FOR UPDATE`) in the same transaction that reads it and appends the audit row, so a concurrent state change waits for the commit and the audit row describes exactly what was returned. The username door reads the bundle inside its audit transaction too. Ticket links returned by any audited door expire within the reveal (`expiresAt`, 5 minutes). Nothing is cached server-side; every reveal is a fresh POST.
 
 ## Audit
 
-Table `PiiRevealAudits` (ids, staff username, reason, outcome `Success | Mismatch | RateLimited | NotApplicable`, kind, optional withdrawal / booking id, requester IP, time). Holds no customer personal data and never the typed username. A Postgres trigger rejects `UPDATE` and `DELETE`; there is no endpoint to change a row. `GET /api/v1/Admin/pii-audit?subjectUserId&actorUserId&kind&from&to&page` lists rows (50 per page, newest first, no IP).
+Table `PiiRevealAudits` (ids, staff username, reason **code**, optional note, outcome `Success | Mismatch | RateLimited | NotApplicable`, kind, optional withdrawal / booking id, requester IP, time). Holds no customer personal data and never the typed username. A subject id is stored as-is only when it is well formed and belongs to a real user; anything else is stored as a one-way reference `ref:<16 hex>`. A Postgres trigger rejects `UPDATE` and `DELETE`; there is no endpoint to change a row. `GET /api/v1/Admin/pii-audit?subjectUserId&actorUserId&kind&from&to&page` lists rows (50 per page, page 1..10000, newest first, no IP, no note, `Cache-Control: no-store`).
+
+The requester IP is the socket peer, or, when the peer is our own ingress (a private address), the right-most public hop of `X-Forwarded-For`.
+
+## Operations
+
+- The app's database user can insert audit rows and the trigger blocks edits, but a database owner can still drop the trigger. In production use separate roles (the migration role owns the table; the app role has INSERT and SELECT only).
+- `Down` drops the trigger, the function and the table, which destroys the audit history. Archive `PiiRevealAudits` before downgrading.
 
 ## Rollback
 

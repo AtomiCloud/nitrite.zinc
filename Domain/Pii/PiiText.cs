@@ -1,0 +1,36 @@
+using System.Text.RegularExpressions;
+using Domain.Transaction;
+
+namespace Domain.Pii;
+
+// Makes stored free text safe to show to someone who is not the data's owner.
+// Ledger descriptions are written for the customer ("...to the PayNow account
+// 91234567") and staff can also type free text into transfers; both can carry
+// personal details, including rows written long before masking existed. This
+// runs at READ time, so it covers history and anything typed later.
+public static partial class PiiText
+{
+  public const string AdjustmentText = "Administrative balance adjustment (details hidden)";
+
+  [GeneratedRegex(@"PayNow account\s+(\S+?)(?=[\s.,;:]|$)", RegexOptions.IgnoreCase)]
+  private static partial Regex PayNowAccount();
+
+  [GeneratedRegex(@"[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+")]
+  private static partial Regex EmailLike();
+
+  [GeneratedRegex(@"\+?\d[\d \-]{6,}\d")]
+  private static partial Regex LongNumber();
+
+  public static string SafeTransactionDescription(string? description, TransactionType type)
+  {
+    // staff-typed text: replaced outright, it cannot be scrubbed reliably
+    if (type is TransactionType.Transfer or TransactionType.Promotional)
+      return AdjustmentText;
+
+    var text = description ?? string.Empty;
+    text = PayNowAccount().Replace(text, m => m.Value[..(m.Groups[1].Index - m.Index)] + PiiMask.Phone(m.Groups[1].Value));
+    text = EmailLike().Replace(text, m => PiiMask.Email(m.Value));
+    text = LongNumber().Replace(text, m => PiiMask.Phone(m.Value));
+    return text;
+  }
+}

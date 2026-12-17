@@ -24,18 +24,9 @@ public class PiiMaskingFilter(IAuthHelper auth) : IResultFilter
       return;
 
     var viewer = user.Identity?.Name;
-    result.Value = PiiMasking.Apply(value, viewer, SubjectHint(context));
+    result.Value = PiiMasking.Apply(value, viewer);
   }
 
   public void OnResultExecuted(ResultExecutedContext context) { }
 
-  // for rows that carry no user id (withdrawals): the userId the request was
-  // scoped to, if any
-  private static string? SubjectHint(ResultExecutingContext context)
-  {
-    if (context.RouteData.Values.TryGetValue("userId", out var route) && route is string r)
-      return r;
-    var query = context.HttpContext.Request.Query["userId"].FirstOrDefault();
-    return string.IsNullOrEmpty(query) ? null : query;
-  }
 }

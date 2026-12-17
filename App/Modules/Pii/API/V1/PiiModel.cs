@@ -1,10 +1,13 @@
 namespace App.Modules.Pii.API.V1;
 
 // REQ
-public record RevealPiiReq(string Username, string Reason);
+// reason: one of support_request, refund_or_payout, ticket_issue, fraud_review,
+// legal_request. note is optional operator text: stored, never listed back.
+// username is compared EXACTLY as sent (nothing is trimmed or case-folded).
+public record RevealPiiReq(string Username, string Reason, string? Note);
 
 // from/to are ISO date-times (UTC when no offset is given); from inclusive,
-// to exclusive; page is 1-based
+// to exclusive; page is 1-based (at most 10000)
 public record PiiAuditQuery(
   string? SubjectUserId,
   string? ActorUserId,
@@ -28,6 +31,7 @@ public record RevealedBookingPassengerRes(
   string PassportExpiry
 );
 
+// TicketLink lives no longer than the reveal (ExpiresAt)
 public record RevealedBookingRes(
   Guid BookingId,
   IEnumerable<RevealedBookingPassengerRes> Passengers,
@@ -48,7 +52,9 @@ public record PiiRevealRes(
   bool BookingsTruncated
 );
 
-// ids and usernames only; no customer personal data, no IP
+// ids, usernames and a reason CODE only: no customer personal data, no free
+// text, no IP. Reason is one of the reveal codes, manual_payout,
+// manual_intervention, ticket_repair, terminate_refund or invalid_request.
 public record PiiAuditRowRes(
   Guid Id,
   string ActorUserId,

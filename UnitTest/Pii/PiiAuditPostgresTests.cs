@@ -66,10 +66,24 @@ public class PiiAuditPostgresTests
       ActorUserId = actor,
       ActorUsername = "staffer",
       SubjectUserId = subject,
-      Reason = "support request",
+      Reason = "support_request",
       Outcome = PiiRevealOutcome.Mismatch,
       RequesterIp = "203.0.113.1",
     };
+
+  private static Task<Result<PiiReveal>> Loaded() =>
+    Task.FromResult(
+      (Result<PiiReveal>)
+        new PiiReveal
+        {
+          SubjectUserId = "subject-1",
+          RevealedAt = DateTime.UtcNow,
+          ExpiresAt = DateTime.UtcNow.AddMinutes(5),
+          Passengers = [],
+          Bookings = [],
+          BookingsTruncated = false,
+        }
+    );
 
   private static string NewActor() => "actor_" + Guid.NewGuid().ToString("N");
 
@@ -84,7 +98,7 @@ public class PiiAuditPostgresTests
     var outcomes = new List<PiiRevealOutcome>();
     for (var i = 0; i < 7; i++)
     {
-      var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult((Result<bool>)(i % 2 == 0)));
+      var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(i % 2 == 0), Loaded);
       outcomes.Add(r.SuccessOrDefault()!.Audit.Record.Outcome);
     }
 
@@ -101,14 +115,14 @@ public class PiiAuditPostgresTests
     var repo = await Repo();
     var actor = NewActor();
     for (var i = 0; i < 5; i++)
-      await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult((Result<bool>)false));
+      await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(false), Loaded);
     var called = false;
 
     var limited = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () =>
     {
       called = true;
-      return Task.FromResult((Result<bool>)true);
-    });
+      return Task.FromResult(true);
+    }, Loaded);
 
     called.Should().BeFalse();
     var attempt = limited.SuccessOrDefault()!;
@@ -127,7 +141,7 @@ public class PiiAuditPostgresTests
       Enumerable.Range(0, 20).Select(async _ =>
       {
         var repo = await Repo();
-        var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult((Result<bool>)false));
+        var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(false), Loaded);
         return r.SuccessOrDefault()!.Audit.Record.Outcome;
       })
     );
@@ -137,15 +151,20 @@ public class PiiAuditPostgresTests
   }
 
   [Fact]
-  public async Task A_failing_username_check_writes_nothing_and_fails()
+  public async Task A_failing_payload_read_writes_nothing_and_fails()
   {
     if (Conn is null)
       return;
     var repo = await Repo();
     var actor = NewActor();
 
-    var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () =>
-      Task.FromResult((Result<bool>)new InvalidOperationException("db down")));
+    var r = await repo.RecordAttempt(
+      Draft(actor),
+      5,
+      TimeSpan.FromMinutes(10),
+      () => Task.FromResult(true),
+      () => Task.FromResult((Result<PiiReveal>)new InvalidOperationException("db down"))
+    );
 
     r.IsFailure().Should().BeTrue();
     var page = await repo.Search(new PiiAuditSearch { ActorUserId = actor });
@@ -167,7 +186,7 @@ public class PiiAuditPostgresTests
         WithdrawalId = Guid.NewGuid(),
       });
 
-    var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult((Result<bool>)true));
+    var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(true), Loaded);
 
     r.SuccessOrDefault()!.Audit.Record.Outcome.Should().Be(PiiRevealOutcome.Success);
   }
@@ -189,7 +208,7 @@ public class PiiAuditPostgresTests
     (await update.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("append-only");
     (await delete.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("append-only");
     var still = await repo.Search(new PiiAuditSearch { ActorUserId = row.Record.ActorUserId });
-    still.SuccessOrDefault()!.Items.Single().Record.Reason.Should().Be("support request");
+    still.SuccessOrDefault()!.Items.Single().Record.Reason.Should().Be("support_request");
   }
 
   [Fact]

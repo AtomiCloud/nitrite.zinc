@@ -41,10 +41,16 @@ public static class TransactionMapper
       transaction.Record.Amount,
       transaction.Record.From,
       transaction.Record.To
-    );
+    )
+    {
+      OwnerUserId = transaction.OwnerUserId,
+    };
 
   public static TransactionRes ToRes(this Transaction transaction) =>
-    new(transaction.Principal.ToRes(), transaction.Wallet.ToRes());
+    new(
+      transaction.Principal.ToRes() with { OwnerUserId = transaction.Wallet.UserId },
+      transaction.Wallet.ToRes()
+    );
 
   // REQ
   public static TransactionType ToTransactionType(this string type) =>

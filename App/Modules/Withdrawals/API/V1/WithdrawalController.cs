@@ -118,7 +118,7 @@ public class WithdrawalController(
       // other users' email / PayNow number are masked in the file; user_id stays
       prepared = preparedResult.SuccessOrDefault() with
       {
-        RowFilter = row => row.For(viewer),
+        RowFilter = this.CallerIsTin() ? null : row => row.For(viewer),
       };
     }
     catch (OperationCanceledException) when (this.HttpContext.RequestAborted.IsCancellationRequested)

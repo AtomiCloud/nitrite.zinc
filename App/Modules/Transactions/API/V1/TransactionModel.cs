@@ -26,6 +26,11 @@ public record TransactionPrincipalRes(
   decimal Amount,
   string From,
   string To
-);
+)
+{
+  // server-only: the persisted wallet owner the masking decision is made against
+  [global::System.Text.Json.Serialization.JsonIgnore]
+  public string? OwnerUserId { get; init; }
+}
 
 public record TransactionRes(TransactionPrincipalRes Principal, WalletPrincipalRes Wallet);

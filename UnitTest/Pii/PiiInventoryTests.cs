@@ -5,6 +5,7 @@ using App.Modules.Common;
 using App.Modules.Passengers.API.V1;
 using App.Modules.Pii;
 using App.Modules.Pii.API.V1;
+using App.Modules.Transactions.API.V1;
 using App.Modules.Users.API.V1;
 using App.Modules.Withdrawals.API.V1;
 using FluentAssertions;
@@ -19,7 +20,10 @@ public class PiiInventoryTests
 {
   // property names that hold a customer's personal data on the wire
   private static readonly string[] PiiProperties =
-    ["FullName", "PassportNumber", "PassengerName", "Email", "PayNowNumber", "TicketLink", "Phone", "Mobile", "Contact"];
+    ["FullName", "PassportNumber", "PassengerName", "Email", "PayNowNumber", "TicketLink", "Phone", "Mobile", "Contact", "Receipt", "Note", "ReceiptUrl", "ReceiptKey", "CompletionNote"];
+
+  // ledger text: free text that quotes the payout destination or staff notes
+  private static readonly string[] LedgerText = ["Description"];
 
   // response records that carry such a property and are masked by PiiMasking
   private static readonly Type[] Masked =
@@ -31,6 +35,8 @@ public class PiiInventoryTests
     typeof(WithdrawalRecordRes),
     typeof(PartnerUserRes),
     typeof(AnnouncementSentRes),
+    typeof(WithdrawalCompleteRes),
+    typeof(TransactionPrincipalRes),
   ];
 
   // carry real values ON PURPOSE: they only ever leave through an audited door
@@ -58,7 +64,8 @@ public class PiiInventoryTests
       .Where(t => t.Namespace is { } ns && ns.StartsWith("App.Modules.") && ns.Contains(".API.V1"));
 
   private static bool HasPiiProperty(Type t) =>
-    t.GetProperties().Any(p => PiiProperties.Contains(p.Name, StringComparer.OrdinalIgnoreCase));
+    t.GetProperties().Any(p => PiiProperties.Contains(p.Name, StringComparer.OrdinalIgnoreCase))
+    || (t.Name.StartsWith("Transaction") && t.GetProperties().Any(p => LedgerText.Contains(p.Name)));
 
   [Fact]
   public void Every_api_record_with_a_personal_data_property_is_masked_or_deliberately_raw()
@@ -125,9 +132,9 @@ public class PiiInventoryTests
     {
       WithdrawalId = "w", CreatedAt = "", CompletedAt = "", Status = "", Method = "PayNow", UserId = PiiKit.Victim,
       UserEmail = PiiKit.VictimEmail, GrossAmount = "", Fee = "", NetAmount = "", PayNowNumber = "91234567",
-      AirwallexConfirmation = "", PayoutAttempt = "", ReconcileAttempts = "", CompleterId = "", CompletionNote = "",
-      ReceiptUrl = "", RefundPaymentIntentIds = "", RefundAirwallexIds = "", RefundAmounts = "", RefundStatuses = "",
-      RefundSettledAts = "", ReceiptKey = "", RefundArns = "",
+      AirwallexConfirmation = "", PayoutAttempt = "", ReconcileAttempts = "", CompleterId = "", CompletionNote = "paid to LIM MEI LING",
+      ReceiptUrl = "https://files.test/r.png", RefundPaymentIntentIds = "", RefundAirwallexIds = "", RefundAmounts = "", RefundStatuses = "",
+      RefundSettledAts = "", ReceiptKey = "receipts/r.png", RefundArns = "",
     };
 
     var forStaff = row.For(PiiKit.Staff);
@@ -136,6 +143,9 @@ public class PiiInventoryTests
     forStaff.UserEmail.Should().Be("m***@e***.com");
     forStaff.PayNowNumber.Should().Be("******67");
     forStaff.UserId.Should().Be(PiiKit.Victim);
+    forStaff.ReceiptUrl.Should().BeEmpty();
+    forStaff.ReceiptKey.Should().BeEmpty();
+    forStaff.CompletionNote.Should().BeEmpty();
     forOwner.Should().Be(row);
   }
 

@@ -262,6 +262,29 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
     return Task.FromResult(this.GuardRoleIgnoreCase(role));
   }
 
+  // the machine caller class: it keeps real personal data (it buys the tickets)
+  protected bool CallerIsTin() =>
+    h.FieldToScope(this.HttpContext.User, AuthRoles.Field).Contains(AuthRoles.Tin);
+
+  // Staff may not search or sort on values they are not allowed to read: a
+  // filter that matches a hidden name, passport or email (or a sort on one) is
+  // an oracle for it even when every printed value is masked. Only the data's
+  // owner and the machine caller may use those fields; everyone else uses the
+  // username / user id. Decided BEFORE the query, so count and paging never see it.
+  protected Result<Unit> GuardHiddenFields(string? targetUserId, params (string Field, bool Used)[] fields)
+  {
+    var used = fields.Where(f => f.Used).Select(f => f.Field).ToArray();
+    if (used.Length == 0 || this.CallerIsTin() || (targetUserId != null && this.Sub() == targetUserId))
+      return new Unit().ToResult();
+    return new ValidationError(
+      "These fields are masked for staff, so they cannot be searched or sorted on. Use the username instead.",
+      used.ToDictionary(
+        f => f,
+        _ => new[] { "Not available for masked personal data; search by username or user id" }
+      )
+    ).ToException();
+  }
+
   protected string? Sub() => this.HttpContext.User?.Identity?.Name;
 
   // case-insensitive JWT role probe (legacy/manual Logto role casing is

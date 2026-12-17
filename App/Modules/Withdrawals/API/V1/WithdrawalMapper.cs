@@ -71,7 +71,10 @@ public static class WithdrawalMapper
       w.Record.ToRes(),
       w.Complete?.ToRes(),
       w.Payout?.ToRes()
-    );
+    )
+    {
+      OwnerUserId = w.OwnerUserId,
+    };
 
   public static WithdrawalRes ToRes(this Withdrawal w) =>
     new(

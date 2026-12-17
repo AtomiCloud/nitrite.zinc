@@ -15,7 +15,8 @@ public class PiiAuditRepository(
     PiiRevealAuditRecord draft,
     int limit,
     TimeSpan window,
-    Func<Task<Result<bool>>> isMatch
+    Func<Task<bool>> isMatch,
+    Func<Task<Result<PiiReveal>>> load
   )
   {
     try
@@ -43,6 +44,7 @@ public class PiiAuditRepository(
 
       PiiRevealOutcome outcome;
       TimeSpan? retryAfter = null;
+      PiiReveal? revealed = null;
       if (used >= limit)
       {
         outcome = PiiRevealOutcome.RateLimited;
@@ -52,10 +54,18 @@ public class PiiAuditRepository(
       }
       else
       {
-        var matched = await isMatch();
-        if (matched.IsFailure())
-          return matched.FailureOrDefault()!;
-        outcome = matched.SuccessOrDefault() ? PiiRevealOutcome.Success : PiiRevealOutcome.Mismatch;
+        if (await isMatch())
+        {
+          // read the payload in THIS transaction, before the audit row commits:
+          // a failed read rolls the row back and nothing is revealed
+          var loaded = await load();
+          if (loaded.IsFailure())
+            return loaded.FailureOrDefault()!;
+          revealed = loaded.SuccessOrDefault();
+          outcome = PiiRevealOutcome.Success;
+        }
+        else
+          outcome = PiiRevealOutcome.Mismatch;
       }
 
       var row = new PiiRevealAuditData
@@ -66,6 +76,7 @@ public class PiiAuditRepository(
         ActorUsername = draft.ActorUsername,
         SubjectUserId = draft.SubjectUserId,
         Reason = draft.Reason,
+        Note = draft.Note,
         Outcome = (byte)outcome,
         RequesterIp = draft.RequesterIp,
         Kind = (byte)PiiAccessKind.UsernameReveal,
@@ -74,7 +85,12 @@ public class PiiAuditRepository(
       await db.SaveChangesAsync();
       await tx.CommitAsync();
 
-      return new PiiRevealAttempt { Audit = row.ToDomain(), RetryAfter = retryAfter };
+      return new PiiRevealAttempt
+      {
+        Audit = row.ToDomain(),
+        RetryAfter = retryAfter,
+        Reveal = revealed,
+      };
     }
     catch (Exception e)
     {
@@ -85,6 +101,71 @@ public class PiiAuditRepository(
         draft.ActorUserId,
         draft.SubjectUserId
       );
+      return e;
+    }
+  }
+
+  public async Task<Result<PiiScopedAttempt<T>>> RecordScoped<T>(
+    PiiRevealAuditRecord draft,
+    PiiLockTarget target,
+    Guid targetId,
+    Func<Task<Result<T?>>> read,
+    Func<T, PiiScopeVerdict> judge
+  )
+    where T : class
+  {
+    try
+    {
+      await using var tx = await db.Database.BeginTransactionAsync();
+      // the row lock makes a concurrent state change wait for this commit
+      if (target == PiiLockTarget.Withdrawal)
+        await db.Database.ExecuteSqlRawAsync(
+          "SELECT 1 FROM \"Withdrawals\" WHERE \"Id\" = {0} FOR UPDATE",
+          targetId
+        );
+      else
+        await db.Database.ExecuteSqlRawAsync(
+          "SELECT 1 FROM \"Bookings\" WHERE \"Id\" = {0} FOR UPDATE",
+          targetId
+        );
+
+      var read1 = await read();
+      if (read1.IsFailure())
+        return read1.FailureOrDefault()!;
+      var snapshot = read1.SuccessOrDefault();
+
+      var verdict = snapshot == null ? null : judge(snapshot);
+      var applies = verdict?.Applies == true;
+      var row = new PiiRevealAuditData
+      {
+        Id = Guid.NewGuid(),
+        CreatedAt = clock.GetUtcNow().UtcDateTime,
+        ActorUserId = draft.ActorUserId,
+        ActorUsername = draft.ActorUsername,
+        SubjectUserId = verdict == null
+          ? PiiSubject.Reference(targetId.ToString())
+          : PiiSubject.Stored(verdict.OwnerUserId, true),
+        Reason = draft.Reason,
+        Note = draft.Note,
+        Outcome = (byte)(applies ? PiiRevealOutcome.Success : PiiRevealOutcome.NotApplicable),
+        RequesterIp = draft.RequesterIp,
+        Kind = (byte)draft.Kind,
+        WithdrawalId = draft.WithdrawalId,
+        BookingId = draft.BookingId,
+      };
+      db.PiiRevealAudits.Add(row);
+      await db.SaveChangesAsync();
+      await tx.CommitAsync();
+      return new PiiScopedAttempt<T>
+      {
+        Snapshot = snapshot,
+        Applies = applies,
+        Audit = row.ToDomain(),
+      };
+    }
+    catch (Exception e)
+    {
+      logger.LogError(e, "Failed to record scoped PII access: actor {Actor}, kind {Kind}", draft.ActorUserId, draft.Kind);
       return e;
     }
   }
@@ -101,6 +182,7 @@ public class PiiAuditRepository(
         ActorUsername = record.ActorUsername,
         SubjectUserId = record.SubjectUserId,
         Reason = record.Reason,
+        Note = record.Note,
         Outcome = (byte)record.Outcome,
         RequesterIp = record.RequesterIp,
         Kind = (byte)record.Kind,
@@ -174,6 +256,7 @@ public static class PiiAuditDataMapper
         ActorUsername = d.ActorUsername,
         SubjectUserId = d.SubjectUserId,
         Reason = d.Reason,
+        Note = d.Note,
         Outcome = (PiiRevealOutcome)d.Outcome,
         RequesterIp = d.RequesterIp,
         Kind = (PiiAccessKind)d.Kind,

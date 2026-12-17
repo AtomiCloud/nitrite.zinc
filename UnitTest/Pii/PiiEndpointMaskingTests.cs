@@ -48,7 +48,7 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
         )
     );
     var withdrawals = StubProxy.Of<IWithdrawalService>(s =>
-      s.On(nameof(IWithdrawalService.Search), _ => Done.Of((IEnumerable<WithdrawalPrincipal>)[WithdrawalPrincipalOf()]))
+      s.On(nameof(IWithdrawalService.Search), _ => Done.Of((IEnumerable<WithdrawalPrincipal>)[WithdrawalPrincipalOf(), WithdrawalPrincipalOf(PiiKit.Staff)]))
         .On(nameof(IWithdrawalService.Get), _ => Done.Of((Domain.Withdrawal.Withdrawal?)WithdrawalOf()))
     );
     var wallets = StubProxy.Of<IWalletService>(s =>
@@ -83,14 +83,25 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
 
   public async Task DisposeAsync() => await this.host.DisposeAsync();
 
-  private static WithdrawalPrincipal WithdrawalPrincipalOf() =>
+  // OwnerUserId is the PERSISTED wallet owner the repository projects; the
+  // filter trusts nothing from the request.
+  private static WithdrawalPrincipal WithdrawalPrincipalOf(string owner = PiiKit.Victim, bool completed = false) =>
     new()
     {
+      OwnerUserId = owner,
       Id = Guid.NewGuid(),
       CreatedAt = DateTime.UtcNow,
       Status = new WithdrawalStatus { Status = WithdrawStatus.Pending },
       Record = new WithdrawalRecord { Amount = 50m, Method = WithdrawalMethod.PayNow, PayNowNumber = "91234567" },
-      Complete = null,
+      Complete = completed
+        ? new WithdrawalComplete
+        {
+          CompletedAt = DateTime.UtcNow,
+          CompleterId = PiiKit.Staff,
+          Note = "paid to LIM MEI LING 91234567",
+          Receipt = "receipts/lim-mei-ling.png",
+        }
+        : null,
       Payout = null,
     };
 
@@ -105,7 +116,7 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   private static Domain.Withdrawal.Withdrawal WithdrawalOf() =>
     new()
     {
-      Principal = WithdrawalPrincipalOf(),
+      Principal = WithdrawalPrincipalOf(completed: true),
       Wallet = WalletOf(),
       User = PiiKit.UserOf(PiiKit.Victim),
       Completer = PiiKit.UserOf(PiiKit.Staff, "staffer", "staff.member@example.com"),
@@ -277,15 +288,40 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
 
     admin.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("******67");
     owner.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
+    owner.Body[1].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("******67", "a row owned by someone else is masked even in the owner's own list");
     machine.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
+    machine.Body[1].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
+  }
+
+  [Theory]
+  [InlineData("userId=" + PiiKit.Staff)]
+  [InlineData("userId=" + PiiKit.Victim)]
+  [InlineData("userId=somebody-else")]
+  [InlineData("")]
+  public async Task Masking_follows_the_persisted_owner_whatever_userId_the_request_carries(string query)
+  {
+    var path = "/api/v1.0/Withdrawal" + (query.Length == 0 ? "" : "?" + query);
+
+    var (_, body, raw, _) = await this.host.Get(path, PiiKit.Staff, Admin);
+
+    body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("******67", "the row belongs to the victim");
+    body[1].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567", "the row belongs to the viewer");
+    raw.Split("91234567").Length.Should().Be(2, "exactly one real number is in the response");
   }
 
   [Fact]
-  public async Task An_admin_listing_their_own_withdrawals_sees_their_own_number()
+  public async Task Withdrawal_receipt_and_note_are_withheld_from_everyone_but_the_owner_and_tin()
   {
-    var (_, body, _, _) = await this.host.Get($"/api/v1.0/Withdrawal?userId={PiiKit.Staff}", PiiKit.Staff, Admin);
+    var path = $"/api/v1.0/Withdrawal/{Guid.NewGuid()}?userId={PiiKit.Victim}";
 
-    body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
+    var admin = await this.host.Get(path, PiiKit.Other, Admin);
+    var owner = await this.host.Get(path, PiiKit.Victim, NoRole);
+
+    var complete = admin.Body.GetProperty("principal").GetProperty("complete");
+    complete.GetProperty("receipt").ValueKind.Should().Be(JsonValueKind.Null);
+    complete.GetProperty("note").GetString().Should().BeEmpty();
+    admin.Raw.Should().NotContain("lim-mei-ling").And.NotContain("LIM MEI LING");
+    owner.Body.GetProperty("principal").GetProperty("complete").GetProperty("receipt").GetString().Should().Be("receipts/lim-mei-ling.png");
   }
 
   [Fact]

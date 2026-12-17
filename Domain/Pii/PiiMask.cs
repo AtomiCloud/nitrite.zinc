@@ -35,7 +35,8 @@ public static class PiiMask
     foreach (var word in words.Skip(1))
     {
       var chars = Elements(word);
-      sb.Append(' ').Append(chars[0]).Append(Stars(chars.Length - 1));
+      // at least one star per later word, so a one-letter word is never shown whole
+      sb.Append(' ').Append(chars[0]).Append(Stars(Math.Max(chars.Length - 1, 1)));
     }
     return sb.ToString();
   }
@@ -55,7 +56,8 @@ public static class PiiMask
   // 'john@example.com' -> 'j***@e***.com': first character of the local part,
   // first character of the domain and the last domain label (the TLD) stay.
   // Input that is not shaped like an email keeps only its first character
-  // followed by '***'.
+  // followed by '***'; a malformed domain (empty, leading dot, no letter or
+  // digit to keep) shows only the first character of the local part.
   public static string Email(string? value)
   {
     var text = value?.Trim();
@@ -70,6 +72,8 @@ public static class PiiMask
     var domain = text[(at + 1)..];
     var dot = domain.LastIndexOf('.');
     var host = Elements(dot > 0 ? domain[..dot] : domain);
+    if (host.Length == 0 || !host[0].All(char.IsLetterOrDigit))
+      return local[0] + "***@***";
     var tld = dot > 0 && dot < domain.Length - 1 ? domain[dot..] : string.Empty;
     return local[0] + "***@" + host[0] + "***" + tld;
   }

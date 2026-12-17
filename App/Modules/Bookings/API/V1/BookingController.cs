@@ -55,6 +55,14 @@ public class BookingController(
   IAuthHelper helper
 ) : AtomiControllerBase(helper)
 {
+  // the booking filters / sorts that read masked passenger data
+  private static (string Field, bool Used)[] HiddenBookingFields(SearchBookingQuery q) =>
+  [
+    (nameof(q.PassportNumber), !string.IsNullOrEmpty(q.PassportNumber)),
+    (nameof(q.PassengerName), !string.IsNullOrEmpty(q.PassengerName)),
+    (nameof(q.SortBy), q.SortBy is "PassengerName" or "PassportNumber"),
+  ];
+
   [Authorize, HttpGet]
   public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> Search(
     [FromQuery] SearchBookingQuery query
@@ -66,6 +74,7 @@ public class BookingController(
         AuthRoles.Admin,
         AuthRoles.Tin
       )
+      .ThenAwait(_ => Task.FromResult(this.GuardHiddenFields(query.UserId, HiddenBookingFields(query))))
       .ThenAwait(_ =>
         bookingSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchBookingQuery")
       )
@@ -88,6 +97,7 @@ public class BookingController(
         AuthRoles.Admin,
         AuthRoles.Tin
       )
+      .ThenAwait(_ => Task.FromResult(this.GuardHiddenFields(query.UserId, HiddenBookingFields(query))))
       .ThenAwait(_ =>
         bookingSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchBookingQuery")
       )

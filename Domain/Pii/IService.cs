@@ -5,9 +5,12 @@ namespace Domain.Pii;
 public interface IPiiRevealService
 {
   // Fails with PiiRevealMismatchException (wrong username OR unknown user) or
-  // PiiRevealRateLimitedException. Revealing your own id is a no-op: no audit
-  // row, no username check.
+  // PiiRevealRateLimitedException. Every call, including one naming your own
+  // id, is rate limited, compared exactly and audited.
   Task<Result<PiiReveal>> Reveal(PiiRevealRequest request);
+
+  // audits a request that failed validation (counts toward the limit too)
+  Task<Result<Unit>> RecordRejected(string actorUserId, string subjectUserId, string? requesterIp);
 
   Task<Result<PiiAuditPage>> SearchAudit(PiiAuditSearch search);
 }

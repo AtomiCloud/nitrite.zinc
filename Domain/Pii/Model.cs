@@ -22,13 +22,51 @@ public enum PiiAccessKind
   BookingAccess = 2,
 }
 
-// the audited reason text of each scoped door
+// Reasons are a FIXED set of codes (never free text) so the audit list can be
+// read by staff without leaking whatever someone typed. Optional free text goes
+// to `Note`, which is stored but never listed.
 public static class PiiScopes
 {
-  public const string ManualPayout = "manual payout";
-  public const string ManualIntervention = "manual intervention";
-  public const string TicketRepair = "ticket repair";
-  public const string TerminateRefund = "terminate/refund";
+  public const string ManualPayout = "manual_payout";
+  public const string ManualIntervention = "manual_intervention";
+  public const string TicketRepair = "ticket_repair";
+  public const string TerminateRefund = "terminate_refund";
+
+  // a rejected / malformed request, audited so probing leaves a trace
+  public const string InvalidRequest = "invalid_request";
+
+  // what staff may pick on the username door
+  public static readonly string[] RevealReasons =
+  [
+    "support_request",
+    "refund_or_payout",
+    "ticket_issue",
+    "fraud_review",
+    "legal_request",
+  ];
+}
+
+// How a subject id is stored in the audit table: only well-formed ids of users
+// that exist are kept as-is; anything else (typos, pasted emails or phone
+// numbers, unknown ids) becomes a one-way reference, so the table never holds
+// text a person typed.
+public static partial class PiiSubject
+{
+  [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z0-9_\-:|.]{1,128}$")]
+  private static partial System.Text.RegularExpressions.Regex WellFormed();
+
+  public static bool IsWellFormed(string? id) => id != null && WellFormed().IsMatch(id);
+
+  public static string Reference(string? raw)
+  {
+    var bytes = System.Security.Cryptography.SHA256.HashData(
+      System.Text.Encoding.UTF8.GetBytes(raw ?? string.Empty)
+    );
+    return "ref:" + Convert.ToHexString(bytes)[..16].ToLowerInvariant();
+  }
+
+  public static string Stored(string? id, bool exists) =>
+    exists && IsWellFormed(id) ? id! : Reference(id);
 }
 
 // the knobs of the reveal flow, in one place so tests and docs agree
@@ -57,7 +95,9 @@ public record PiiRevealRequest
   public required string ActorUserId { get; init; }
   public required string SubjectUserId { get; init; }
   public required string Username { get; init; }
+  // one of PiiScopes.RevealReasons
   public required string Reason { get; init; }
+  public string? Note { get; init; }
   public string? RequesterIp { get; init; }
 }
 
@@ -68,7 +108,11 @@ public record PiiRevealAuditRecord
   public required string ActorUserId { get; init; }
   public required string ActorUsername { get; init; }
   public required string SubjectUserId { get; init; }
+  // a reason CODE (PiiScopes), never free text
   public required string Reason { get; init; }
+
+  // optional operator text; stored, never listed back
+  public string? Note { get; init; }
   public required PiiRevealOutcome Outcome { get; init; }
   public string? RequesterIp { get; init; }
   public PiiAccessKind Kind { get; init; } = PiiAccessKind.UsernameReveal;
@@ -89,6 +133,9 @@ public record PiiRevealAudit
 public record PiiRevealAttempt
 {
   public required PiiRevealAudit Audit { get; init; }
+
+  // the payload, read in the audit transaction; set only on Success
+  public PiiReveal? Reveal { get; init; }
   public TimeSpan? RetryAfter { get; init; }
 }
 

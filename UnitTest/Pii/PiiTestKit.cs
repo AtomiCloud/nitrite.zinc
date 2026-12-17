@@ -127,7 +127,8 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
     PiiRevealAuditRecord draft,
     int limit,
     TimeSpan window,
-    Func<Task<Result<bool>>> isMatch
+    Func<Task<bool>> isMatch,
+    Func<Task<Result<PiiReveal>>> load
   )
   {
     var now = clock.GetUtcNow().UtcDateTime;
@@ -139,6 +140,7 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
 
     PiiRevealOutcome outcome;
     TimeSpan? retry = null;
+    PiiReveal? payload = null;
     if (recent.Length >= limit)
     {
       outcome = PiiRevealOutcome.RateLimited;
@@ -146,10 +148,16 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
     }
     else
     {
-      var matched = await isMatch();
-      if (matched.IsFailure())
-        return matched.FailureOrDefault()!;
-      outcome = matched.SuccessOrDefault() ? PiiRevealOutcome.Success : PiiRevealOutcome.Mismatch;
+      if (await isMatch())
+      {
+        var loaded = await load();
+        if (loaded.IsFailure())
+          return loaded.FailureOrDefault()!;
+        payload = loaded.SuccessOrDefault();
+        outcome = PiiRevealOutcome.Success;
+      }
+      else
+        outcome = PiiRevealOutcome.Mismatch;
     }
 
     if (this.FailWrites)
@@ -162,7 +170,48 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
       Record = draft with { Outcome = outcome },
     };
     this.Rows.Add(row);
-    return new PiiRevealAttempt { Audit = row, RetryAfter = retry };
+    return new PiiRevealAttempt
+    {
+      Audit = row,
+      RetryAfter = retry,
+      Reveal = payload,
+    };
+  }
+
+  public async Task<Result<PiiScopedAttempt<T>>> RecordScoped<T>(
+    PiiRevealAuditRecord draft,
+    PiiLockTarget target,
+    Guid targetId,
+    Func<Task<Result<T?>>> read,
+    Func<T, PiiScopeVerdict> judge
+  )
+    where T : class
+  {
+    var snapshot = await read();
+    if (snapshot.IsFailure())
+      return snapshot.FailureOrDefault()!;
+    var value = snapshot.SuccessOrDefault();
+    var verdict = value == null ? null : judge(value);
+    var applies = verdict?.Applies == true;
+    if (this.FailWrites)
+      return new InvalidOperationException("audit table unavailable");
+    var row = new PiiRevealAudit
+    {
+      Id = Guid.NewGuid(),
+      CreatedAt = clock.GetUtcNow().UtcDateTime,
+      Record = draft with
+      {
+        SubjectUserId = verdict == null ? PiiSubject.Reference(targetId.ToString()) : verdict.OwnerUserId,
+        Outcome = applies ? PiiRevealOutcome.Success : PiiRevealOutcome.NotApplicable,
+      },
+    };
+    this.Rows.Add(row);
+    return new PiiScopedAttempt<T>
+    {
+      Snapshot = value,
+      Applies = applies,
+      Audit = row,
+    };
   }
 
   public Task<Result<PiiRevealAudit>> Add(PiiRevealAuditRecord record)

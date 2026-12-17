@@ -1,4 +1,5 @@
 using App.Modules.Bookings.API.V1;
+using App.Modules.Pii;
 using CSharp_Result;
 using Domain.Booking;
 using Domain.Withdrawal;
@@ -14,12 +15,17 @@ public interface IWithdrawalImageEnricher
   Task<Result<WithdrawalRes>> Enrich(WithdrawalRes booking);
 }
 
-public class WithdrawalImageEnricher(IWithdrawalStorage storage) : IWithdrawalImageEnricher
+public class WithdrawalImageEnricher(IWithdrawalStorage storage, IPiiViewer? viewer = null)
+  : IWithdrawalImageEnricher
 {
   public async Task<Result<WithdrawalPrincipalRes>> Enrich(WithdrawalPrincipalRes booking)
   {
     if (booking.Complete?.Receipt == null)
       return booking;
+
+    // a receipt can show who was paid: it is not even signed for other people's rows
+    if (viewer != null && !viewer.SeesRaw(booking.OwnerUserId))
+      return booking.Mask();
 
     return await storage
       .Get(booking.Complete.Receipt)

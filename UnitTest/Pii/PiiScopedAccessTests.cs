@@ -21,8 +21,8 @@ public class PiiScopedAccessTests
   public PiiScopedAccessTests()
   {
     this.audit = new FakePiiAuditRepository(this.clock);
-    var users = StubProxy.Of<IUserService>(s =>
-      s.On(nameof(IUserService.GetById), a => Done.Of((User?)new User { Principal = PiiKit.UserOf((string)a[0]!), Wallet = null! }))
+    var users = StubProxy.Of<IPiiSubjectLookup>(s =>
+      s.On(nameof(IPiiSubjectLookup.UsernameOf), a => Done.Of((string?)PiiKit.UserOf((string)a[0]!).Record.Username))
     );
     var withdrawals = StubProxy.Of<IWithdrawalService>(s =>
       s.On(nameof(IWithdrawalService.Get), _ => Done.Of((Domain.Withdrawal.Withdrawal?)this.Withdrawal()))
@@ -83,7 +83,7 @@ public class PiiScopedAccessTests
     var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
     row.Kind.Should().Be(PiiAccessKind.ManualPayout);
     row.Outcome.Should().Be(PiiRevealOutcome.Success);
-    row.Reason.Should().Be("manual payout");
+    row.Reason.Should().Be("manual_payout");
     row.ActorUserId.Should().Be(PiiKit.Staff);
     row.SubjectUserId.Should().Be(PiiKit.Victim);
     row.WithdrawalId.Should().NotBeNull();
@@ -117,10 +117,10 @@ public class PiiScopedAccessTests
   }
 
   [Theory]
-  [InlineData(PiiBookingPurpose.ManualIntervention, BookStatus.RequireManualIntervention, "manual intervention")]
-  [InlineData(PiiBookingPurpose.TicketRepair, BookStatus.Completed, "ticket repair")]
-  [InlineData(PiiBookingPurpose.TerminateRefund, BookStatus.Terminated, "terminate/refund")]
-  [InlineData(PiiBookingPurpose.TerminateRefund, BookStatus.Refunded, "terminate/refund")]
+  [InlineData(PiiBookingPurpose.ManualIntervention, BookStatus.RequireManualIntervention, "manual_intervention")]
+  [InlineData(PiiBookingPurpose.TicketRepair, BookStatus.Completed, "ticket_repair")]
+  [InlineData(PiiBookingPurpose.TerminateRefund, BookStatus.Terminated, "terminate_refund")]
+  [InlineData(PiiBookingPurpose.TerminateRefund, BookStatus.Refunded, "terminate_refund")]
   public async Task Booking_access_is_granted_only_in_the_status_its_purpose_names(
     PiiBookingPurpose purpose,
     BookStatus s,

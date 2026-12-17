@@ -17,7 +17,7 @@ public class TransactionRepository(MainDbContext db, ILogger<TransactionReposito
       var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Singapore");
       logger.LogInformation("Searching for Transaction with '{@Search}'", search.ToJson());
 
-      var query = db.Transactions.AsQueryable();
+      var query = db.Transactions.Include(x => x.Wallet).AsQueryable();
       if (!string.IsNullOrWhiteSpace(search.Search))
         query = query.Where(x => EF.Functions.ILike(x.Name, $"%{search.Search}%"));
       if (search.Id is not null)
@@ -25,7 +25,7 @@ public class TransactionRepository(MainDbContext db, ILogger<TransactionReposito
       if (search.TransactionType is not null)
         query = query.Where(x => (int)search.TransactionType == x.TransactionType);
       if (!string.IsNullOrWhiteSpace(search.userId))
-        query = query.Include(x => x.Wallet).Where(x => x.Wallet.UserId == search.userId);
+        query = query.Where(x => x.Wallet.UserId == search.userId);
       if (search.WalletId is not null)
         query = query.Where(x => x.WalletId == search.WalletId);
       if (search.Before is not null)

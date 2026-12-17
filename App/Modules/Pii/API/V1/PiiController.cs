@@ -1,4 +1,7 @@
+using System.Net;
 using System.Net.Mime;
+using App.Error.V1;
+using App.Modules.Bookings.API.V1;
 using App.Modules.Common;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
@@ -23,7 +26,9 @@ namespace App.Modules.Pii.API.V1;
 public class PiiController(
   IPiiRevealService service,
   IPiiScopedAccessService scoped,
-  IBookingStorage storage,
+  IPiiTicketLinks links,
+  IBookingService bookings,
+  IBookingImageEnricher enrich,
   RevealPiiReqValidator revealValidator,
   BookingPiiAccessReqValidator accessValidator,
   PiiAuditQueryValidator auditValidator,
@@ -33,43 +38,56 @@ public class PiiController(
 {
   // 200: the unmasked bundle of that user only. 403 reveal_username_mismatch
   // (wrong username OR unknown user, same body). 429 reveal_rate_limited.
-  // Revealing your own id is a no-op (200, nothing audited).
+  // The same gates apply when the target is the caller's own id.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("User/{userId}/pii/reveal")]
   public async Task<ActionResult<PiiRevealRes>> Reveal(string userId, [FromBody] RevealPiiReq req)
   {
     var actor = this.Sub();
     if (actor == null)
       return this.ReturnResult(
-        (Result<PiiRevealRes>)new App.Error.V1.Unauthenticated("You are not authenticated").ToException()
+        (Result<PiiRevealRes>)new Unauthenticated("You are not authenticated").ToException()
       );
 
-    var revealed = await revealValidator
-      .ValidateAsyncResult(req, "Invalid RevealPiiReq")
-      .ThenAwait(r =>
-        service.Reveal(
-          new PiiRevealRequest
-          {
-            ActorUserId = actor,
-            SubjectUserId = userId,
-            Username = r.Username,
-            Reason = r.Reason,
-            RequesterIp = this.RequesterIp(),
-          }
-        )
-      );
+    var ip = this.RequesterIp();
+    var validated = PiiSubject.IsWellFormed(userId)
+      ? await revealValidator.ValidateAsyncResult(req, "Invalid RevealPiiReq")
+      : (Result<RevealPiiReq>)
+        new ValidationError(
+          "Invalid RevealPiiReq",
+          new Dictionary<string, string[]> { ["userId"] = ["Not a valid user id"] }
+        ).ToException();
+    if (validated.IsFailure())
+    {
+      // a rejected request still leaves a (counted) audit row
+      await service.RecordRejected(actor, userId, ip);
+      return this.ReturnResult((Result<PiiRevealRes>)validated.FailureOrDefault()!);
+    }
 
+    var r = validated.SuccessOrDefault()!;
+    var revealed = await service.Reveal(
+      new PiiRevealRequest
+      {
+        ActorUserId = actor,
+        SubjectUserId = userId,
+        Username = r.Username,
+        Reason = r.Reason,
+        Note = r.Note,
+        RequesterIp = ip,
+      }
+    );
+
+    this.Response.Headers.CacheControl = "no-store";
     if (revealed.IsFailure())
       return this.ReturnResult((Result<PiiRevealRes>)revealed.FailureOrDefault()!);
 
     var bundle = revealed.SuccessOrDefault()!;
-    var links = await this.TicketLinks(bundle);
-    this.Response.Headers.CacheControl = "no-store";
-    return this.Ok(bundle.ToRes(links));
+    var urls = await this.TicketLinks(bundle);
+    return this.Ok(bundle.ToRes(urls));
   }
 
   // The payout number of ONE PayNow withdrawal that needs a manual payout
   // (Pending / RequireManualIntervention): staff must pay the real number and
-  // have no username to type. Audited as reason "manual payout". 409
+  // have no username to type. Audited with reason manual_payout. 409
   // pii_scope_not_applicable for any other state (that attempt is audited too).
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("Withdrawal/{id:guid}/payout-details")]
   public async Task<ActionResult<PayoutDetailsRes>> PayoutDetails(Guid id)
@@ -77,7 +95,7 @@ public class PiiController(
     var actor = this.Sub();
     if (actor == null)
       return this.ReturnResult(
-        (Result<PayoutDetailsRes>)new App.Error.V1.Unauthenticated("You are not authenticated").ToException()
+        (Result<PayoutDetailsRes>)new Unauthenticated("You are not authenticated").ToException()
       );
     var x = await scoped
       .PayoutDetails(actor, id, this.RequesterIp())
@@ -89,7 +107,8 @@ public class PiiController(
   // A booking's passenger + ticket for staff work that cannot wait for a
   // username, gated by the booking's status per purpose (manual_intervention:
   // RequireManualIntervention; ticket_repair: Completed; terminate_refund:
-  // Terminated / Refunded). Audited with the purpose as the reason.
+  // Terminated / Refunded). Audited with the purpose as the reason. The ticket
+  // link lives no longer than ExpiresAt.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("Booking/{id:guid}/pii/access")]
   public async Task<ActionResult<BookingPiiAccessRes>> BookingAccess(
     Guid id,
@@ -99,11 +118,12 @@ public class PiiController(
     var actor = this.Sub();
     if (actor == null)
       return this.ReturnResult(
-        (Result<BookingPiiAccessRes>)new App.Error.V1.Unauthenticated("You are not authenticated").ToException()
+        (Result<BookingPiiAccessRes>)new Unauthenticated("You are not authenticated").ToException()
       );
     var granted = await accessValidator
       .ValidateAsyncResult(req, "Invalid BookingPiiAccessReq")
       .ThenAwait(r => scoped.BookingAccess(actor, id, r.Purpose.ToPurpose(), this.RequesterIp()));
+    this.Response.Headers.CacheControl = "no-store";
     if (granted.IsFailure())
       return this.ReturnResult((Result<BookingPiiAccessRes>)granted.FailureOrDefault()!);
 
@@ -111,14 +131,50 @@ public class PiiController(
     string? link = null;
     if (access.TicketKey != null)
     {
-      var resolved = await storage.Get(access.TicketKey);
+      var resolved = await links.Short(access.TicketKey, access.ExpiresAt);
       if (resolved.IsSuccess())
         link = resolved.SuccessOrDefault();
       else
-        logger.LogWarning(resolved.FailureOrDefault(), "Failed to resolve ticket link for booking {Booking}", id);
+        logger.LogWarning("Failed to resolve ticket link for booking {Booking}", id);
     }
-    this.Response.Headers.CacheControl = "no-store";
     return this.Ok(access.ToRes(link));
+  }
+
+  // Staff repair of a COMPLETED booking's ticket (replace a dangling file
+  // reference, backfill the booking / ticket numbers) without the machine
+  // role. Same service as Booking/ticket/{id}; first writes an audit row with
+  // reason ticket_repair and refuses anything that is not Completed. The
+  // booking comes back masked like every other staff view.
+  [Authorize(Policy = AuthPolicies.OnlyAdmin)]
+  [HttpPost("Admin/booking/{id:guid}/ticket-repair")]
+  [Consumes(MediaTypeNames.Multipart.FormData)]
+  public async Task<ActionResult<BookingPrincipalRes>> RepairTicket(
+    Guid id,
+    IFormFile file,
+    string? bookingNo = null,
+    string? ticketNo = null
+  )
+  {
+    var actor = this.Sub();
+    if (actor == null)
+      return this.ReturnResult(
+        (Result<BookingPrincipalRes>)new Unauthenticated("You are not authenticated").ToException()
+      );
+
+    var gate = await scoped.BookingAccess(actor, id, PiiBookingPurpose.TicketRepair, this.RequesterIp());
+    if (gate.IsFailure())
+      return this.ReturnResult((Result<BookingPrincipalRes>)gate.FailureOrDefault()!);
+
+    using var stream = new MemoryStream();
+    await file.CopyToAsync(stream);
+    var x = await bookings
+      .AttachTicket(id, bookingNo, ticketNo, stream)
+      .Then(b => b?.ToRes(), Errors.MapAll)
+      .ThenAwait(b => App.Utility.Utils.ToNullableTaskResultOr(b, r => enrich.Enrich(r)));
+    return this.ReturnNullableResult(
+      x,
+      new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
+    );
   }
 
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("Admin/pii-audit")]
@@ -136,32 +192,66 @@ public class PiiController(
         ),
         Errors.MapAll
       );
+    // the list names staff and subjects: never cached by a proxy or the browser
+    this.Response.Headers.CacheControl = "no-store";
     return this.ReturnResult(x);
   }
 
-  // a ticket that cannot be resolved degrades to no link, never a failed reveal
+  // a ticket that cannot be resolved degrades to no link, never a failed reveal;
+  // each link lives no longer than the reveal
   private async Task<IReadOnlyDictionary<Guid, string?>> TicketLinks(PiiReveal bundle)
   {
     var withTicket = bundle.Bookings.Where(b => b.TicketKey != null).ToArray();
     var resolved = await Task.WhenAll(
       withTicket.Select(async b =>
       {
-        var link = await storage.Get(b.TicketKey!);
+        var link = await links.Short(b.TicketKey!, bundle.ExpiresAt);
         if (link.IsFailure())
-          logger.LogWarning(link.FailureOrDefault(), "Failed to resolve ticket link for revealed booking {Booking}", b.BookingId);
+          logger.LogWarning("Failed to resolve ticket link for revealed booking {Booking}", b.BookingId);
         return (b.BookingId, Link: link.IsSuccess() ? link.SuccessOrDefault() : null);
       })
     );
     return resolved.ToDictionary(x => x.BookingId, x => x.Link);
   }
 
-  // best effort: first hop of X-Forwarded-For (set by the ingress), else the socket peer
+  // The socket peer, unless that peer is our own ingress (a private / loopback
+  // address): then the client is the right-most public hop of X-Forwarded-For
+  // (the one the ingress appended; anything a caller prepended sits to the left).
+  // Only a well-formed IP is stored.
   private string? RequesterIp()
   {
-    var forwarded = this.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim();
-    var ip = string.IsNullOrEmpty(forwarded)
-      ? this.HttpContext.Connection.RemoteIpAddress?.ToString()
-      : forwarded;
+    var peer = this.HttpContext.Connection.RemoteIpAddress;
+    var chosen = peer;
+    if (peer != null && IsInternal(peer))
+    {
+      var hops = (this.Request.Headers["X-Forwarded-For"].FirstOrDefault() ?? string.Empty)
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+      for (var i = hops.Length - 1; i >= 0; i--)
+      {
+        if (IPAddress.TryParse(hops[i], out var hop) && !IsInternal(hop))
+        {
+          chosen = hop;
+          break;
+        }
+      }
+    }
+    var ip = chosen?.ToString();
     return ip is { Length: > 64 } ? ip[..64] : ip;
+  }
+
+  private static bool IsInternal(IPAddress a)
+  {
+    if (a.IsIPv4MappedToIPv6)
+      a = a.MapToIPv4();
+    if (IPAddress.IsLoopback(a))
+      return true;
+    if (a.AddressFamily == global::System.Net.Sockets.AddressFamily.InterNetworkV6)
+      return a.IsIPv6LinkLocal || a.IsIPv6SiteLocal || (a.GetAddressBytes()[0] & 0xFE) == 0xFC;
+    var b = a.GetAddressBytes();
+    return b[0] == 10
+      || (b[0] == 172 && b[1] is >= 16 and <= 31)
+      || (b[0] == 192 && b[1] == 168)
+      || (b[0] == 169 && b[1] == 254)
+      || (b[0] == 100 && b[1] is >= 64 and <= 127);
   }
 }

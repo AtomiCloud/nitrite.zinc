@@ -88,6 +88,7 @@ internal sealed class PiiHost : IAsyncDisposable
             s.AddControllers(o => o.Filters.Add<PiiMaskingFilter>())
               .AddApplicationPart(typeof(BookingController).Assembly);
             s.AddValidatorsFromAssembly(typeof(BookingController).Assembly);
+            s.AddScoped<IPiiViewer, PiiViewer>();
             s.AddSingleton<IControllerActivator>(sp => new StubActivator(sp, services));
           })
           .Configure(a =>
@@ -119,6 +120,30 @@ internal sealed class PiiHost : IAsyncDisposable
       req.Headers.Add("X-Fixture-Roles", roles);
     if (json != null)
       req.Content = JsonContent.Create(json);
+    var res = await this.http.SendAsync(req);
+    var raw = await res.Content.ReadAsStringAsync();
+    JsonElement body = default;
+    if (raw.StartsWith('{') || raw.StartsWith('['))
+      body = JsonDocument.Parse(raw).RootElement.Clone();
+    return ((int)res.StatusCode, body, raw, res);
+  }
+
+  // multipart upload of a tiny file (ticket repair)
+  public async Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> SendForm(
+    string path,
+    string? sub,
+    string roles
+  )
+  {
+    var req = new HttpRequestMessage(HttpMethod.Post, path);
+    if (sub != null)
+    {
+      req.Headers.Add("X-Fixture-Sub", sub);
+      req.Headers.Add("X-Fixture-Roles", roles);
+    }
+    var form = new MultipartFormDataContent();
+    form.Add(new ByteArrayContent([1, 2, 3]), "file", "ticket.pdf");
+    req.Content = form;
     var res = await this.http.SendAsync(req);
     var raw = await res.Content.ReadAsStringAsync();
     JsonElement body = default;
@@ -170,11 +195,15 @@ internal sealed class PiiHost : IAsyncDisposable
     {
       var type = context.ActionDescriptor.ControllerTypeInfo.AsType();
       var ctor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
+      // a stub may be a factory (sp => object) so tests can build REAL
+      // services (enrichers, exporter) on top of the per-request viewer
+      var scope = context.HttpContext.RequestServices;
+      var built = stubs.Select(s => s is Func<IServiceProvider, object> f ? f(scope) : s).ToArray();
       var args = ctor
         .GetParameters()
         .Select(p =>
-          stubs.FirstOrDefault(s => p.ParameterType.IsInstanceOfType(s))
-          ?? sp.GetService(p.ParameterType)
+          built.FirstOrDefault(s => p.ParameterType.IsInstanceOfType(s))
+          ?? scope.GetService(p.ParameterType)
         )
         .ToArray();
       return ctor.Invoke(args);

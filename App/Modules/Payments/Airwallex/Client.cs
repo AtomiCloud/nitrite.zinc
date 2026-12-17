@@ -38,8 +38,8 @@ public partial class AirWallexClient(
         {
           logger.LogError(
             e,
-            "Failed to authenticate with Airwallex (HTTP Error), Response: {Body}",
-            body
+            "Failed to authenticate with Airwallex (HTTP Error), Error code: {ErrorCode}",
+            SafeErrorCode(body)
           );
           return e;
         }
@@ -75,18 +75,18 @@ public partial class AirWallexClient(
             return body.ToObj<AirwallexTransferRes>().ToResult();
 
           logger.LogError(
-            "Failed to create transfer with Airwallex, Status: {Status}, Response: {Body}",
+            "Failed to create transfer with Airwallex, Status: {Status}, Error code: {ErrorCode}",
             (int)response.StatusCode,
-            body
+            SafeErrorCode(body)
           );
           // a definitive validation rejection proves no transfer was created;
           // 408/429 give no such proof and stay ambiguous, like 5xx/network
           var status = (int)response.StatusCode;
           if (status is >= 400 and < 500 and not 408 and not 429)
             return (Result<AirwallexTransferRes>)
-              new PayoutRejectedException($"Airwallex rejected the transfer ({status}): {body}");
+              new PayoutRejectedException($"Airwallex rejected the transfer ({status}): {SafeErrorCode(body)}");
           return (Result<AirwallexTransferRes>)
-            new HttpRequestException($"Airwallex transfer creation failed ({status}): {body}");
+            new HttpRequestException($"Airwallex transfer creation failed ({status}): {SafeErrorCode(body)}");
         }
         catch (Exception e)
         {
@@ -278,15 +278,15 @@ public partial class AirWallexClient(
             {
               logger.LogError(
                 "Failed to list Airwallex refunds in [{From}, {To}), "
-                  + "Status: {Status}, Response: {Body}",
+                  + "Status: {Status}, Error code: {ErrorCode}",
                 fromUtc,
                 toUtc,
                 (int)response.StatusCode,
-                body
+                SafeErrorCode(body)
               );
               return (Result<AirwallexRefundRes[]>)
                 new HttpRequestException(
-                  $"Airwallex refund listing failed ({(int)response.StatusCode}): {body}"
+                  $"Airwallex refund listing failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
                 );
             }
 
@@ -405,13 +405,13 @@ public partial class AirWallexClient(
           if (!response.IsSuccessStatusCode)
           {
             logger.LogError(
-              "Failed to look up Airwallex payment intent, Status: {Status}, Response: {Body}",
+              "Failed to look up Airwallex payment intent, Status: {Status}, Error code: {ErrorCode}",
               (int)response.StatusCode,
-              body
+              SafeErrorCode(body)
             );
             return (Result<AirwallexPaymentIntentRes?>)
               new HttpRequestException(
-                $"Airwallex payment intent lookup failed ({(int)response.StatusCode}): {body}"
+                $"Airwallex payment intent lookup failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
               );
           }
           return body.ToObj<AirwallexPaymentIntentRes>()
@@ -463,14 +463,14 @@ public partial class AirWallexClient(
             {
               logger.LogError(
                 "Failed to list Airwallex financial transactions for '{SourceId}', "
-                  + "Status: {Status}, Response: {Body}",
+                  + "Status: {Status}, Error code: {ErrorCode}",
                 sourceId,
                 (int)response.StatusCode,
-                body
+                SafeErrorCode(body)
               );
               return (Result<AirwallexFinancialTransactionRes[]>)
                 new HttpRequestException(
-                  $"Airwallex financial transaction listing failed ({(int)response.StatusCode}): {body}"
+                  $"Airwallex financial transaction listing failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
                 );
             }
 
@@ -537,14 +537,14 @@ public partial class AirWallexClient(
             {
               logger.LogError(
                 "Failed to list Airwallex financial transactions of type '{Type}', "
-                  + "Status: {Status}, Response: {Body}",
+                  + "Status: {Status}, Error code: {ErrorCode}",
                 transactionType,
                 (int)response.StatusCode,
-                body
+                SafeErrorCode(body)
               );
               return (Result<AirwallexFinancialTransactionRes[]>)
                 new HttpRequestException(
-                  $"Airwallex financial transaction listing failed ({(int)response.StatusCode}): {body}"
+                  $"Airwallex financial transaction listing failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
                 );
             }
 
@@ -603,13 +603,13 @@ public partial class AirWallexClient(
           if (!response.IsSuccessStatusCode)
           {
             logger.LogError(
-              "Failed to look up Airwallex transfer, Status: {Status}, Response: {Body}",
+              "Failed to look up Airwallex transfer, Status: {Status}, Error code: {ErrorCode}",
               (int)response.StatusCode,
-              body
+              SafeErrorCode(body)
             );
             return (Result<AirwallexTransferRes?>)
               new HttpRequestException(
-                $"Airwallex transfer lookup failed ({(int)response.StatusCode}): {body}"
+                $"Airwallex transfer lookup failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
               );
           }
           if (!isList)
@@ -685,13 +685,13 @@ public partial class AirWallexClient(
             {
               logger.LogError(
                 "Failed to list Airwallex issuing transactions, Status: {Status}, "
-                  + "Response: {Body}",
+                  + "Error code: {ErrorCode}",
                 (int)response.StatusCode,
-                body
+                SafeErrorCode(body)
               );
               return (Result<AirwallexIssuingTransactionRes[]>)
                 new HttpRequestException(
-                  $"Airwallex issuing transaction listing failed ({(int)response.StatusCode}): {body}"
+                  $"Airwallex issuing transaction listing failed ({(int)response.StatusCode}): {SafeErrorCode(body)}"
                 );
             }
 

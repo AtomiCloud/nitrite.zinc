@@ -16,7 +16,12 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   {
     try
     {
-      logger.LogInformation("Searching for User with '{@Search}'", search);
+      logger.LogInformation(
+        "Searching for User (id filter: {HasId}, username filter: {HasUsername}, email filter: {HasEmail})",
+        !string.IsNullOrWhiteSpace(search.Id),
+        !string.IsNullOrWhiteSpace(search.Username),
+        !string.IsNullOrEmpty(search.Email)
+      );
 
       var query = db.Users.AsQueryable();
       if (!string.IsNullOrWhiteSpace(search.Username))
@@ -32,7 +37,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed search for User with {@Search}", search);
+      logger.LogError(e, "Failed search for User");
       return e;
     }
   }
@@ -56,7 +61,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   {
     try
     {
-      logger.LogInformation("Retrieving User by Username: {Username}", username);
+      logger.LogInformation("Retrieving User by username");
       var user = await db
         .Users.Include(x => x.Wallet)
         .Where(x => x.Username == username)
@@ -65,7 +70,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed retrieving User by Username: {Username}", username);
+      logger.LogError(e, "Failed retrieving User by username");
       throw;
     }
   }
@@ -78,7 +83,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed to check username exist {Username}", username);
+      logger.LogError(e, "Failed to check username exist");
       throw;
     }
   }
@@ -94,7 +99,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       );
 
       // Creating user
-      logger.LogInformation("Creating User: {@Record}", record.ToJson());
+      logger.LogInformation("Creating User '{Id}'", id);
       var data = record.ToData();
       data.Id = id;
       var r = db.Users.Add(data);
@@ -120,9 +125,8 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     {
       logger.LogError(
         e,
-        "Failed to create User due to conflicting with existing record for JWT sub '{Sub}': {@Record}",
-        id,
-        record.ToJson()
+        "Failed to create User due to conflicting with existing record for JWT sub '{Sub}'",
+        id
       );
 
       return new EntityConflict(
@@ -134,9 +138,8 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     {
       logger.LogError(
         e,
-        "Failed to create User for JWT sub '{Sub}': {@Record}",
-        id,
-        record.ToJson()
+        "Failed to create User for JWT sub '{Sub}'",
+        id
       );
       throw;
     }
@@ -146,7 +149,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   {
     try
     {
-      logger.LogInformation("Updating User '{Id}' with: {@Record}", id, v2.ToJson());
+      logger.LogInformation("Updating User '{Id}'", id);
       var v1 = await db.Users.Where(x => x.Id == id).FirstOrDefaultAsync();
       if (v1 == null)
         return (UserPrincipal?)null;
@@ -171,9 +174,8 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     {
       logger.LogError(
         e,
-        "Failed to update User due to conflicting with existing record for JWT sub '{Sub}': {@Record}",
-        id,
-        v2.ToJson()
+        "Failed to update User due to conflicting with existing record for JWT sub '{Sub}'",
+        id
       );
       return new EntityConflict(
         "Failed to update User due to conflicting with existing record",
@@ -182,7 +184,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed to update User for JWT sub '{Sub}': {@Record}", id, v2.ToJson());
+      logger.LogError(e, "Failed to update User for JWT sub '{Sub}'", id);
       throw;
     }
   }

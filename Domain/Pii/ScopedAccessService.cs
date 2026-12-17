@@ -1,13 +1,12 @@
 using CSharp_Result;
 using Domain.Booking;
 using Domain.Exceptions;
-using Domain.User;
 using Domain.Withdrawal;
 
 namespace Domain.Pii;
 
 public class PiiScopedAccessService(
-  IUserService users,
+  IPiiSubjectLookup lookup,
   IWithdrawalService withdrawals,
   IBookingService bookings,
   IPiiAuditRepository audit,
@@ -20,29 +19,32 @@ public class PiiScopedAccessService(
     string? requesterIp
   )
   {
-    var read = await withdrawals.Get(withdrawalId, null).NullToError(withdrawalId.ToString());
-    if (read.IsFailure())
-      return read.FailureOrDefault()!;
-    var w = read.SuccessOrDefault()!;
+    var draft = await this.Draft(actorUserId, PiiScopes.ManualPayout, PiiAccessKind.ManualPayout, requesterIp);
+    if (draft.IsFailure())
+      return draft.FailureOrDefault()!;
 
-    var status = w.Principal.Status.Status;
-    var applies =
-      w.Principal.Record.Method == WithdrawalMethod.PayNow
-      && w.Principal.Record.PayNowNumber is { Length: > 0 }
-      && status is WithdrawStatus.Pending or WithdrawStatus.RequireManualIntervention;
-
-    var written = await this.Audit(
-      actorUserId,
-      w.User.Id,
-      PiiScopes.ManualPayout,
-      applies ? PiiRevealOutcome.Success : PiiRevealOutcome.NotApplicable,
-      PiiAccessKind.ManualPayout,
-      requesterIp,
-      withdrawalId: withdrawalId
+    // lock + read + judge + audit + commit in ONE transaction: the status, the
+    // number and the audit row describe the same moment
+    var attempt = await audit.RecordScoped<Domain.Withdrawal.Withdrawal>(
+      draft.SuccessOrDefault()! with { WithdrawalId = withdrawalId },
+      PiiLockTarget.Withdrawal,
+      withdrawalId,
+      () => withdrawals.Get(withdrawalId, null),
+      w => new PiiScopeVerdict(
+        w.Principal.Record.Method == WithdrawalMethod.PayNow
+          && w.Principal.Record.PayNowNumber is { Length: > 0 }
+          && w.Principal.Status.Status is WithdrawStatus.Pending or WithdrawStatus.RequireManualIntervention,
+        w.User.Id
+      )
     );
-    if (written.IsFailure())
-      return written.FailureOrDefault()!;
-    if (!applies)
+    if (attempt.IsFailure())
+      return attempt.FailureOrDefault()!;
+    var done = attempt.SuccessOrDefault()!;
+    var w = done.Snapshot;
+    if (w == null)
+      return new NotFoundException(typeof(WithdrawalPrincipal), withdrawalId.ToString());
+    var status = w.Principal.Status.Status;
+    if (!done.Applies)
       return new PiiScopeNotApplicableException("manual_payout", status.ToString());
 
     var now = clock.GetUtcNow().UtcDateTime;
@@ -64,46 +66,32 @@ public class PiiScopedAccessService(
     string? requesterIp
   )
   {
-    var read = await bookings.Get(null, bookingId).NullToError(bookingId.ToString());
-    if (read.IsFailure())
-      return read.FailureOrDefault()!;
-    var b = read.SuccessOrDefault()!.Principal;
+    var draft = await this.Draft(actorUserId, Reason(purpose), PiiAccessKind.BookingAccess, requesterIp);
+    if (draft.IsFailure())
+      return draft.FailureOrDefault()!;
 
-    var status = b.Status.Status;
-    var applies = purpose switch
-    {
-      PiiBookingPurpose.ManualIntervention => status == BookStatus.RequireManualIntervention,
-      PiiBookingPurpose.TicketRepair => status == BookStatus.Completed,
-      PiiBookingPurpose.TerminateRefund => status is BookStatus.Terminated or BookStatus.Refunded,
-      _ => false,
-    };
-    var reason = purpose switch
-    {
-      PiiBookingPurpose.ManualIntervention => PiiScopes.ManualIntervention,
-      PiiBookingPurpose.TicketRepair => PiiScopes.TicketRepair,
-      _ => PiiScopes.TerminateRefund,
-    };
-
-    var written = await this.Audit(
-      actorUserId,
-      b.UserId,
-      reason,
-      applies ? PiiRevealOutcome.Success : PiiRevealOutcome.NotApplicable,
-      PiiAccessKind.BookingAccess,
-      requesterIp,
-      bookingId: bookingId
+    var attempt = await audit.RecordScoped<Domain.Booking.Booking>(
+      draft.SuccessOrDefault()! with { BookingId = bookingId },
+      PiiLockTarget.Booking,
+      bookingId,
+      () => bookings.Get(null, bookingId),
+      b => new PiiScopeVerdict(Applies(purpose, b.Principal.Status.Status), b.Principal.UserId)
     );
-    if (written.IsFailure())
-      return written.FailureOrDefault()!;
-    if (!applies)
-      return new PiiScopeNotApplicableException(Snake(purpose), status.ToString());
+    if (attempt.IsFailure())
+      return attempt.FailureOrDefault()!;
+    var done = attempt.SuccessOrDefault()!;
+    var b = done.Snapshot?.Principal;
+    if (b == null)
+      return new NotFoundException(typeof(BookingPrincipal), bookingId.ToString());
+    if (!done.Applies)
+      return new PiiScopeNotApplicableException(Snake(purpose), b.Status.Status.ToString());
 
     var now = clock.GetUtcNow().UtcDateTime;
     return new PiiBookingAccess
     {
       BookingId = bookingId,
       UserId = b.UserId,
-      Status = status.ToString(),
+      Status = b.Status.Status.ToString(),
       Purpose = purpose,
       Passenger = b.Record.Passenger,
       TicketKey = b.Complete.Ticket,
@@ -112,41 +100,44 @@ public class PiiScopedAccessService(
     };
   }
 
-  public static string Snake(PiiBookingPurpose p) =>
-    p switch
+  private static bool Applies(PiiBookingPurpose purpose, BookStatus status) =>
+    purpose switch
     {
-      PiiBookingPurpose.ManualIntervention => "manual_intervention",
-      PiiBookingPurpose.TicketRepair => "ticket_repair",
-      _ => "terminate_refund",
+      PiiBookingPurpose.ManualIntervention => status == BookStatus.RequireManualIntervention,
+      PiiBookingPurpose.TicketRepair => status == BookStatus.Completed,
+      PiiBookingPurpose.TerminateRefund => status is BookStatus.Terminated or BookStatus.Refunded,
+      _ => false,
     };
 
-  private async Task<Result<PiiRevealAudit>> Audit(
+  private static string Reason(PiiBookingPurpose p) =>
+    p switch
+    {
+      PiiBookingPurpose.ManualIntervention => PiiScopes.ManualIntervention,
+      PiiBookingPurpose.TicketRepair => PiiScopes.TicketRepair,
+      _ => PiiScopes.TerminateRefund,
+    };
+
+  public static string Snake(PiiBookingPurpose p) => Reason(p);
+
+  private async Task<Result<PiiRevealAuditRecord>> Draft(
     string actorUserId,
-    string subjectUserId,
     string reason,
-    PiiRevealOutcome outcome,
     PiiAccessKind kind,
-    string? ip,
-    Guid? withdrawalId = null,
-    Guid? bookingId = null
+    string? ip
   )
   {
-    var actor = await users.GetById(actorUserId);
+    var actor = await lookup.UsernameOf(actorUserId);
     if (actor.IsFailure())
       return actor.FailureOrDefault()!;
-    return await audit.Add(
-      new PiiRevealAuditRecord
-      {
-        ActorUserId = actorUserId,
-        ActorUsername = actor.SuccessOrDefault()?.Principal.Record.Username ?? string.Empty,
-        SubjectUserId = subjectUserId,
-        Reason = reason,
-        Outcome = outcome,
-        RequesterIp = ip,
-        Kind = kind,
-        WithdrawalId = withdrawalId,
-        BookingId = bookingId,
-      }
-    );
+    return new PiiRevealAuditRecord
+    {
+      ActorUserId = actorUserId,
+      ActorUsername = actor.SuccessOrDefault() ?? string.Empty,
+      SubjectUserId = string.Empty,
+      Reason = reason,
+      Outcome = PiiRevealOutcome.NotApplicable,
+      RequesterIp = ip,
+      Kind = kind,
+    };
   }
 }
