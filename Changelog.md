@@ -1,3 +1,10 @@
+## [1.81.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.3...v1.81.0) (2026-12-17)
+
+
+### ✨ Features ✨
+
+* **card:** save a card on Airwallex's hosted page (amount-0 intent, forced 3DS) ([#33](https://github.com/AtomiCloud/nitrite.zinc/issues/33)) ([646a879](https://github.com/AtomiCloud/nitrite.zinc/commit/646a8798cbd7bda83b533bdb1622947c1d2d71a1))
+
 ## [1.80.3](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.2...v1.80.3) (2026-12-17)
 
 
