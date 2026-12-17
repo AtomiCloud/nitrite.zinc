@@ -211,7 +211,7 @@ public class AirwallexCardPaymentGateway(
     new()
     {
       IntentId = i.Id,
-      Amount = i.Amount,
+      Amount = i.Amount ?? 0m,
       CapturedAmount = i.CapturedAmount,
       Currency = i.Currency ?? string.Empty,
       State = i.Status switch

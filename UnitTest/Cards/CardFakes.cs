@@ -114,14 +114,14 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       this.Jobs.Add((Guid.NewGuid(), id, c.Id, false, 0));
   }
 
-  public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef)
+  public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
     if (this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since) >= max)
       return Task.FromResult(((SavedCard?)null).ToResult());
     foreach (var p in this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList())
       this.Put(p with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });
     var made = this.Seed(userId, SavedCardStatus.Pending);
-    this.Put(made with { SetupRef = setupRef });
+    this.Put(made with { SetupRef = setupRef, IntentId = intentId });
     return Task.FromResult(((SavedCard?)this.Cards.First(x => x.Id == made.Id)).ToResult());
   }
 
@@ -346,8 +346,27 @@ public sealed class FakeCardGateway : ICardGateway
     return Task.FromResult($"cus_{userId}".ToResult());
   }
 
-  public Task<Result<string>> CreateClientSecret(string customerId) =>
-    Task.FromResult(this.Down ? this.Unavailable<string>() : $"secret_{customerId}".ToResult());
+  public readonly Dictionary<string, SetupIntentView> SetupIntents = [];
+
+  // amount-0 setup intents created so far: (customer, setup ref, intent id)
+  public readonly List<(string Customer, string SetupRef, string IntentId)> SetupIntentsCreated = [];
+
+  public Task<Result<SetupIntent>> CreateSetupIntent(string customerId, string setupRef, string currency)
+  {
+    if (this.Down)
+      return Task.FromResult(this.Unavailable<SetupIntent>());
+    var id = $"int_{setupRef}";
+    this.SetupIntentsCreated.Add((customerId, setupRef, id));
+    this.SetupIntents[id] = new SetupIntentView { Id = id, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = customerId, SetupRef = setupRef };
+    return Task.FromResult(new SetupIntent { Id = id, ClientSecret = $"secret_{id}" }.ToResult());
+  }
+
+  public Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId) =>
+    Task.FromResult(this.Down ? this.Unavailable<SetupIntentView?>() : this.SetupIntents.GetValueOrDefault(intentId).ToResult());
+
+  // the customer finished the hosted page: the intent succeeded and created this consent
+  public void Succeed(string intentId, string? consentId) =>
+    this.SetupIntents[intentId] = this.SetupIntents[intentId] with { Status = "SUCCEEDED", ConsentId = consentId };
 
   public bool? LastRead3ds;
 
@@ -372,7 +391,7 @@ public sealed class FakeCardGateway : ICardGateway
     return Task.FromResult(new Unit().ToResult());
   }
 
-  public ConsentView Verified(string customerId, string id, string last4 = "4242", string? threeDs = "Y", string? setupRef = null)
+  public ConsentView Verified(string customerId, string id, string last4 = "4242", string? threeDs = "Y", string? setupRef = null, string? intentId = null)
   {
     var v = new ConsentView
     {
@@ -388,6 +407,7 @@ public sealed class FakeCardGateway : ICardGateway
       NextTriggeredBy = "merchant",
       MerchantTriggerReason = "unscheduled",
       SetupRef = setupRef,
+      InitialPaymentIntentId = intentId,
       CreatedAt = new DateTime(2026, 12, 14, 3, 30, 0, DateTimeKind.Utc),
     };
     this.Consents[id] = v;
@@ -427,15 +447,38 @@ public sealed class CardHarness
     this.Repo.Customers[user] = $"cus_{user}";
     var setup = this.Repo.Seed(user, SavedCardStatus.Pending);
     var reference = "ref_" + setup.Id.ToString("N");
-    this.Repo.Put(setup with { SetupRef = reference });
-    return (this.Repo.Cards.First(x => x.Id == setup.Id), this.Gateway.Verified($"cus_{user}", consent, setupRef: reference));
+    this.Repo.Put(setup with { SetupRef = reference, IntentId = "int_" + reference });
+    return (this.Repo.Cards.First(x => x.Id == setup.Id), this.Gateway.Verified($"cus_{user}", consent, setupRef: reference, intentId: "int_" + reference));
+  }
+
+  // The customer came back from the hosted page having made this consent: the setup's own intent succeeded and
+  // created it (the consent is stamped with the intent unless the test already did). Then Complete.
+  public Task<Result<SavedCard>> Complete(string user, Guid setupId, string? consentId)
+  {
+    this.Confirmed(setupId, user, consentId);
+    return this.Service.Complete(user, setupId);
+  }
+
+  // the hosted page finished for this setup (see Complete), without calling Complete
+  public void Confirmed(Guid setupId, string user, string? consentId)
+  {
+    var card = this.Repo.Cards.First(x => x.Id == setupId);
+    var intent = card.IntentId ?? "int_" + (card.SetupRef ?? card.Id.ToString("N"));
+    if (card.IntentId == null)
+      this.Repo.Put(card with { IntentId = intent });
+    this.Gateway.SetupIntents[intent] = new SetupIntentView
+    {
+      Id = intent, Status = "SUCCEEDED", Amount = 0m, CustomerId = $"cus_{user}", SetupRef = card.SetupRef, ConsentId = consentId,
+    };
+    if (consentId != null && this.Gateway.Consents.TryGetValue(consentId, out var c) && c.InitialPaymentIntentId == null)
+      this.Gateway.Consents[consentId] = c with { InitialPaymentIntentId = intent };
   }
 
   // a pending setup that carries its setup ref, like the real Setup()
   public SavedCard Pending(string user)
   {
     var s = this.Repo.Seed(user, SavedCardStatus.Pending);
-    this.Repo.Put(s with { SetupRef = "ref_" + s.Id.ToString("N") });
+    this.Repo.Put(s with { SetupRef = "ref_" + s.Id.ToString("N"), IntentId = "int_ref_" + s.Id.ToString("N") });
     return this.Repo.Cards.First(x => x.Id == s.Id);
   }
 
@@ -448,7 +491,7 @@ public static class CardRepoTestExtensions
   // tests that do not care about the daily quota
   public static async Task<Result<SavedCard>> CreatePending(this ICardRepository r, string userId)
   {
-    var x = await r.TryCreatePending(userId, DateTime.UtcNow.AddDays(-1), 1000, "ref_" + Guid.NewGuid().ToString("N"));
+    var x = await r.TryCreatePending(userId, DateTime.UtcNow.AddDays(-1), 1000, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"));
     return x.IsFailure() ? x.FailureOrDefault()! : x.SuccessOrDefault()!.ToResult();
   }
 }

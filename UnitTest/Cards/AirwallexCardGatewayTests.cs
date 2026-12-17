@@ -185,7 +185,8 @@ public class AirwallexCardGatewayTests
     foreach (var failed in new[]
     {
       (await g.EnsureCustomer("u1")).FailureOrDefault(),
-      (await g.CreateClientSecret("cus_1")).FailureOrDefault(),
+      (await g.CreateSetupIntent("cus_1", "ref1", "SGD")).FailureOrDefault(),
+      (await g.GetSetupIntent("int_1", "cus_1")).FailureOrDefault(),
       (await g.GetConsent("cst_1")).FailureOrDefault(),
       (await g.DisableConsent("cst_1", "ssd_1")).FailureOrDefault(),
     })
@@ -198,20 +199,99 @@ public class AirwallexCardGatewayTests
   }
 
   [Fact]
-  public async Task CustomerAndSecretComeFromTheGateway()
+  public async Task CustomerComesFromTheGateway()
   {
     // Arrange
-    var (g, h) = Make(r =>
-      r.RequestUri!.AbsolutePath.EndsWith("generate_client_secret")
-        ? Json("""{"client_secret":"sek_1"}""")
-        : Json("""{"id":"cus_9","merchant_customer_id":"u1"}""")
-    );
+    var (g, h) = Make(_ => Json("""{"id":"cus_9","merchant_customer_id":"u1"}"""));
 
     // Act
     (await g.EnsureCustomer("u1")).SuccessOrDefault().Should().Be("cus_9");
-    (await g.CreateClientSecret("cus_9")).SuccessOrDefault().Should().Be("sek_1");
     // Assert
     h.Calls.Should().Contain(c => c.Contains("customers/create"));
+  }
+
+  [Fact]
+  public async Task TheSetupIntentIsAmountZeroWithTheSetupRefAndForced3Ds()
+  {
+    // Arrange
+    string? sent = null;
+    var (g, _) = Make(r =>
+    {
+      sent = r.Content!.ReadAsStringAsync().Result;
+      return Json("""{"id":"int_9","amount":0,"status":"REQUIRES_PAYMENT_METHOD","client_secret":"cs_9"}""", HttpStatusCode.Created);
+    });
+    // Act
+    var made = (await g.CreateSetupIntent("cus_9", "abc123", "SGD")).SuccessOrDefault()!;
+    // Assert
+    made.Id.Should().Be("int_9");
+    made.ClientSecret.Should().Be("cs_9");
+    var body = System.Text.Json.JsonDocument.Parse(sent!).RootElement;
+    body.GetProperty("amount").GetDecimal().Should().Be(0m);
+    body.GetProperty("customer_id").GetString().Should().Be("cus_9");
+    body.GetProperty("request_id").GetString().Should().Be("ssi_abc123");
+    body.GetProperty("metadata").GetProperty("setup_ref").GetString().Should().Be("abc123");
+    var card = body.GetProperty("payment_method_options").GetProperty("card");
+    card.GetProperty("three_ds_action").GetString().Should().Be("FORCE_3DS");
+    // nothing to capture on an amount-0 intent: auto_capture is not sent at all
+    card.TryGetProperty("auto_capture", out _).Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task AnIntentWithoutASecretOrIdIsUnavailableNotAHostedPageThatCannotOpen()
+  {
+    var (g, _) = Make(_ => Json("""{"id":"int_9","amount":0,"status":"REQUIRES_PAYMENT_METHOD"}""", HttpStatusCode.Created));
+    (await g.CreateSetupIntent("cus_9", "abc", "SGD")).FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Kind.Should().Be(CardFailureKind.Unavailable);
+  }
+
+  [Fact]
+  public async Task TheConsentOfASucceededSetupIntentIsReadFromTheIntentOrTheAttemptOrTheConsentList()
+  {
+    // from the intent
+    var (g1, _) = Make(_ => Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1","metadata":{"setup_ref":"r1"},"payment_consent_id":"cst_a"}"""));
+    var v1 = (await g1.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!;
+    v1.ConsentId.Should().Be("cst_a");
+    v1.SetupRef.Should().Be("r1");
+    v1.CustomerId.Should().Be("cus_1");
+    v1.Succeeded.Should().BeTrue();
+    v1.Amount.Should().Be(0m);
+
+    // from the latest attempt
+    var (g2, _) = Make(_ => Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1","latest_payment_attempt":{"payment_consent_id":"cst_b"}}"""));
+    (await g2.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().Be("cst_b");
+
+    // from the customer's consents: the one whose initial intent is THIS intent (never another)
+    var (g3, h3) = Make(r =>
+      r.RequestUri!.AbsolutePath.EndsWith("payment_consents")
+        ? Json("""{"items":[{"id":"cst_x","initial_payment_intent_id":"int_other"},{"id":"cst_c","initial_payment_intent_id":"int_1"}]}""")
+        : Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1"}""")
+    );
+    (await g3.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().Be("cst_c");
+    h3.Calls.Should().Contain(c => c.Contains("payment_consents?customer_id=cus_1"));
+
+    // found on a LATER page of the customer's consents
+    var (g3b, h3b) = Make(r =>
+      r.RequestUri!.AbsolutePath.EndsWith("payment_consents")
+        ? Json(
+          r.RequestUri.Query.Contains("page_num=0")
+            ? """{"has_more":true,"items":[{"id":"cst_x","initial_payment_intent_id":"int_other"}]}"""
+            : """{"has_more":false,"items":[{"id":"cst_d","initial_payment_intent_id":"int_1"}]}"""
+        )
+        : Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1"}""")
+    );
+    (await g3b.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().Be("cst_d");
+    h3b.Calls.Count(c => c.Contains("payment_consents?")).Should().Be(2);
+
+    // not named, not listed -> no consent (never "the newest")
+    var (g4, _) = Make(r =>
+      r.RequestUri!.AbsolutePath.EndsWith("payment_consents")
+        ? Json("""{"items":[{"id":"cst_x","initial_payment_intent_id":"int_other"}]}""")
+        : Json("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1"}""")
+    );
+    (await g4.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.ConsentId.Should().BeNull();
+
+    // a missing intent is null, not an error
+    var (g5, _) = Make(_ => Json("""{"code":"resource_not_found"}""", HttpStatusCode.NotFound));
+    (await g5.GetSetupIntent("int_none", "cus_1")).SuccessOrDefault().Should().BeNull();
   }
 
   [Fact]

@@ -37,7 +37,6 @@ public class CardControllerTests
     var h = new CardHarness();
     var ctl = new CardController(
       h.Service,
-      new CompleteCardSetupReqValidator(),
       Options.Create(new PaymentOption { Card = new CardOption { Enabled = enabled } }),
       new NoAuth(),
       new FakeChargeRepo(TimeProvider.System),
@@ -76,7 +75,7 @@ public class CardControllerTests
     // Act & Assert
     Status(await ctl.Get()).Should().Be(404);
     Status(await ctl.Setup()).Should().Be(404);
-    Status(await ctl.Complete(Guid.NewGuid(), new CompleteCardSetupReq("c"))).Should().Be(404);
+    Status(await ctl.Complete(Guid.NewGuid())).Should().Be(404);
     Status(await ctl.Reactivate(tokenReq)).Should().Be(404);
     Status(await ctl.Preview("t")).Should().Be(404);
     (await ctl.Remove()).Should().BeOfType<StatusCodeResult>().Which.StatusCode.Should().Be(404);
@@ -164,20 +163,39 @@ public class CardControllerTests
     var (setup, _) = h.ReadyToComplete("u1");
 
     // Act
-    var r = await ctl.Complete(setup.Id, new CompleteCardSetupReq("cst_1"));
+    h.Confirmed(setup.Id, "u1", "cst_1");
+    var r = await ctl.Complete(setup.Id);
 
     // Assert
     r.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CardRes>().Which.Status.Should().Be("Active");
   }
 
   [Fact]
-  public async Task CompleteWithoutAConsentIdIs400()
+  public async Task CompleteBeforeTheCustomerFinishedTheHostedPageIs409()
+  {
+    // Arrange: the amount-0 intent was created but not confirmed
+    var (ctl, h, http) = Make("u1");
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Gateway.SetupIntents[setup.IntentId!] = new SetupIntentView { Id = setup.IntentId!, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = "cus_u1", SetupRef = setup.SetupRef };
+    // Act & Assert
+    Status(await ctl.Complete(setup.Id)).Should().Be(409);
+    Problem(http).Code.Should().Be(CardCodes.NotVerified);
+  }
+
+  [Fact]
+  public async Task SetupAnswersWithTheIntentTheHostedPageNeeds()
   {
     // Arrange
     var (ctl, h, _) = Make("u1");
-    var (setup, _) = h.ReadyToComplete("u1");
-    // Act & Assert
-    Status(await ctl.Complete(setup.Id, new CompleteCardSetupReq(""))).Should().Be(400);
+    h.Repo.Customers["u1"] = "cus_u1";
+    // Act
+    var r = (await ctl.Setup()).Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CardSetupRes>().Subject;
+    // Assert
+    r.IntentId.Should().Be($"int_{r.SetupRef}");
+    r.ClientSecret.Should().Be($"secret_int_{r.SetupRef}");
+    r.CountryCode.Should().Be("SG");
+    r.Currency.Should().Be("SGD");
+    r.CustomerId.Should().Be("cus_u1");
   }
 
   [Fact]
@@ -189,7 +207,8 @@ public class CardControllerTests
     h.Gateway.Consents["cst_1"] = consent with { Status = "PENDING_VERIFICATION" };
 
     // Act
-    Status(await ctl.Complete(setup.Id, new CompleteCardSetupReq("cst_1"))).Should().Be(409);
+    h.Confirmed(setup.Id, "u1", "cst_1");
+    Status(await ctl.Complete(setup.Id)).Should().Be(409);
     // Assert
     Problem(http).Code.Should().Be(CardCodes.NotVerified);
   }
@@ -201,7 +220,7 @@ public class CardControllerTests
     var (ctl, h, _) = Make("u2");
     var (setup, _) = h.ReadyToComplete("u1");
     // Act & Assert
-    Status(await ctl.Complete(setup.Id, new CompleteCardSetupReq("cst_1"))).Should().Be(404);
+    Status(await ctl.Complete(setup.Id)).Should().Be(404);
   }
 
   [Fact]

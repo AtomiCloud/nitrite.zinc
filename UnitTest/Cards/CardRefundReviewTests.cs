@@ -121,7 +121,6 @@ public class CardRefundReviewTests
     var h = new CardHarness();
     var ctl = new CardController(
       h.Service,
-      new CompleteCardSetupReqValidator(),
       Options.Create(new PaymentOption { Card = new CardOption { Enabled = enabled } }),
       new NoAuth(),
       new FakeChargeRepo(TimeProvider.System),

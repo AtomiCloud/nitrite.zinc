@@ -2,8 +2,7 @@ using Domain.Card;
 
 namespace App.Modules.Cards.API.V1;
 
-// REQ
-public record CompleteCardSetupReq(string ConsentId);
+// REQ: none. Completing a card setup takes no body (zinc reads the consent from the setup's own intent).
 
 // token: the signed link from the card-declined email; null = the signed-in user's own card
 public record ReactivateCardReq(string? Token);
@@ -21,8 +20,9 @@ public record CardRes(
   bool CanReactivate
 );
 
-// the browser creates its consent with metadata { "setup_ref": SetupRef }
-public record CardSetupRes(Guid SetupId, string CustomerId, string ClientSecret, string Currency, string SetupRef);
+// What the browser needs to open the gateway's hosted page (redirectToCheckout): IntentId + ClientSecret are the
+// amount-0 intent's (no charge is made); CustomerId, Currency and CountryCode go in as they are.
+public record CardSetupRes(Guid SetupId, string CustomerId, string IntentId, string ClientSecret, string Currency, string CountryCode, string SetupRef);
 
 // what the email landing page shows before the Confirm click (never changes anything)
 public record CardTokenPreviewRes(string? Brand, string? Last4, int? ExpMonth, int? ExpYear);
@@ -57,5 +57,5 @@ public static class CardMapper
     );
 
   public static CardSetupRes ToRes(this CardSetup s) =>
-    new(s.SetupId, s.CustomerId, s.ClientSecret, s.Currency, s.SetupRef);
+    new(s.SetupId, s.CustomerId, s.IntentId, s.ClientSecret, s.Currency, s.CountryCode, s.SetupRef);
 }

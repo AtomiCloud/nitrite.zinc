@@ -163,12 +163,14 @@ public class CardBuyingEndToEndTests
   // save a card through the real flow: setup -> the fake stands in for the browser's 3DS -> complete
   private static async Task<SavedCard> SaveCard(World w, string last4)
   {
-    var setup = (await w.Cards.Setup(w.User)).SuccessOrDefault()!;
+    var started = await w.Cards.Setup(w.User);
+    started.IsSuccess().Should().BeTrue(started.FailureOrDefault()?.ToString());
+    var setup = started.SuccessOrDefault()!;
     using var http = new HttpClient();
-    var res = await http.PostAsJsonAsync(Fake + "/_fake/cards", new { customerId = setup.CustomerId, last4, metadata = new { setup_ref = setup.SetupRef } });
+    // the hosted page: the customer confirms zinc's amount-0 setup intent, which creates the consent (it inherits setup_ref)
+    var res = await http.PostAsJsonAsync(Fake + "/_fake/cards", new { customerId = setup.CustomerId, last4, intentId = setup.IntentId });
     res.EnsureSuccessStatusCode();
-    var consent = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
-    return (await w.Cards.Complete(w.User, setup.SetupId, consent)).SuccessOrDefault()!;
+    return (await w.Cards.Complete(w.User, setup.SetupId)).SuccessOrDefault()!;
   }
 
   private static async Task<Guid> NewBooking(World w, DateOnly date, DateTime created)
@@ -223,6 +225,53 @@ public class CardBuyingEndToEndTests
     (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first])).SuccessOrDefault()!.Id.Should().Be(second);
     (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [first, second])).SuccessOrDefault().Should().BeNull();
     (await repo.Reserve(TrainDirection.WToJ, date, new TimeOnly(8, 0), [])).SuccessOrDefault()!.Id.Should().Be(first);
+  }
+
+  // The HOSTED page flow against the fake gateway: zinc's amount-0 intent carries setup_ref and forces 3DS, the customer
+  // confirms it on the gateway's page (the fake), and zinc activates the consent THAT intent created.
+  [Fact]
+  public async Task AHostedSetupActivatesTheConsentOfItsOwnIntentWithItsThreeDsOutcome()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld();
+    var card = await SaveCard(w, "4242");
+    card.Status.Should().Be(SavedCardStatus.Active);
+    card.ThreeDsResult.Should().Be("Y");
+    card.Last4.Should().Be("4242");
+    // and the gateway really saw an amount-0 intent with the setup ref and forced 3DS
+    using var http = new HttpClient();
+    var log = await http.GetStringAsync(Fake + "/_fake/log");
+    log.Should().Contain("three_ds_action").And.Contain("FORCE_3DS").And.Contain("card_setup");
+    // completing again is a no-change report of the same card
+    (await w.Cards.Complete(w.User, (await w.CardRepo.GetCurrent(w.User)).SuccessOrDefault()!.Id)).SuccessOrDefault()!.Id.Should().Be(card.Id);
+  }
+
+  [Fact]
+  public async Task AHostedSetupWhoseCustomerNeverFinishedIsNotVerifiedYet()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld();
+    var setup = (await w.Cards.Setup(w.User)).SuccessOrDefault()!;
+    var e = (CardOperationException)(await w.Cards.Complete(w.User, setup.SetupId)).FailureOrDefault()!;
+    e.Kind.Should().Be(CardFailureKind.Conflict);
+    e.Code.Should().Be(CardCodes.NotVerified);
+    (await w.CardRepo.GetCurrent(w.User)).SuccessOrDefault().Should().BeNull();
+  }
+
+  [Fact]
+  public async Task AHostedSetupWhereThreeDsNeverRanIsRefusedWhileThreeDsIsRequired()
+  {
+    if (Off)
+      return;
+    var w = await NewWorld();
+    var setup = (await w.Cards.Setup(w.User)).SuccessOrDefault()!;
+    using var http = new HttpClient();
+    (await http.PostAsJsonAsync(Fake + "/_fake/cards", new { customerId = setup.CustomerId, last4 = "4242", intentId = setup.IntentId, threeDs = "none" })).EnsureSuccessStatusCode();
+    var e = (CardOperationException)(await w.Cards.Complete(w.User, setup.SetupId)).FailureOrDefault()!;
+    e.Code.Should().Be(CardCodes.NotVerified);
+    (await w.CardRepo.GetCurrent(w.User)).SuccessOrDefault().Should().BeNull();
   }
 
   [Fact]

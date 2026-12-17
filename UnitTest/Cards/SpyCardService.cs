@@ -22,7 +22,7 @@ public sealed class SpyCardService : ICardService
 
   public Task<Result<CardSetup>> Setup(string userId) => throw new NotImplementedException();
 
-  public Task<Result<SavedCard>> Complete(string userId, Guid setupId, string? consentId) =>
+  public Task<Result<SavedCard>> Complete(string userId, Guid setupId) =>
     throw new NotImplementedException();
 
   public Task<Result<Unit>> Remove(string userId) => throw new NotImplementedException();

@@ -264,6 +264,20 @@ public partial class AirWallexClient
       )
       .Then(r => (AirwallexPaymentConsentRes?)r, Errors.MapNone);
 
+  // the customer's consents (newest first as the gateway lists them): used to find the consent a setup intent created
+  public Task<Result<AirwallexPaymentConsentListRes>> ListPaymentConsents(
+    string customerId,
+    int pageNum = 0,
+    CancellationToken ct = default
+  ) =>
+    this.CardCall<AirwallexPaymentConsentListRes>(
+      "list payment consents",
+      HttpMethod.Get,
+      $"api/v1/pa/payment_consents?customer_id={Uri.EscapeDataString(customerId)}&page_size=50&page_num={pageNum}",
+      null,
+      ct
+    );
+
   // invalid-status (already disabled): confirm with a GET and return the consent
   public async Task<Result<AirwallexPaymentConsentRes>> DisablePaymentConsent(
     string consentId,

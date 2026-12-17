@@ -122,6 +122,19 @@ public record AirwallexCreateCardIntentReq
 
   [JsonPropertyName("metadata")]
   public Dictionary<string, string>? Metadata { get; init; }
+
+  // only the card-setup intent sets these (the hosted page needs them); a charge leaves them out
+  [JsonPropertyName("return_url")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? ReturnUrl { get; init; }
+
+  [JsonPropertyName("descriptor")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? Descriptor { get; init; }
+
+  [JsonPropertyName("payment_method_options")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public AirwallexCardPaymentMethodOptions? PaymentMethodOptions { get; init; }
 }
 
 public record AirwallexConfirmCardIntentReq
@@ -153,8 +166,15 @@ public record AirwallexCardPaymentMethodOptions
 public record AirwallexCardOptions
 {
   // CARD-V1: authorise now, capture when the ticket is bought
+  // null = not sent (the card-setup intent leaves capture to the gateway: there is nothing to capture)
   [JsonPropertyName("auto_capture")]
-  public bool AutoCapture { get; init; } = false;
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public bool? AutoCapture { get; init; } = false;
+
+  // FORCE_3DS makes the hosted page run 3DS when the card is saved (without it the sandbox skips it); null = the gateway decides
+  [JsonPropertyName("three_ds_action")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? ThreeDsAction { get; init; }
 }
 
 public record AirwallexCaptureCardIntentReq
@@ -205,6 +225,9 @@ public record AirwallexCardAttemptRes
 
   [JsonPropertyName("failure_code")]
   public string? FailureCode { get; init; }
+
+  [JsonPropertyName("payment_consent_id")]
+  public string? PaymentConsentId { get; init; }
 
   // what the attempt actually authorised (field names per the payment_attempt object; confirmed in the WP11 sandbox)
   [JsonPropertyName("amount")]
@@ -263,8 +286,9 @@ public record AirwallexCardIntentRes
   [JsonPropertyName("request_id")]
   public string? RequestId { get; init; }
 
+  // null when the gateway did not state it (a card setup then fails closed: not "amount 0")
   [JsonPropertyName("amount")]
-  public decimal Amount { get; init; }
+  public decimal? Amount { get; init; }
 
   [JsonPropertyName("captured_amount")]
   public decimal CapturedAmount { get; init; }
@@ -285,6 +309,25 @@ public record AirwallexCardIntentRes
 
   [JsonPropertyName("latest_payment_attempt")]
   public AirwallexCardAttemptRes? LatestPaymentAttempt { get; init; }
+
+  [JsonPropertyName("metadata")]
+  public Dictionary<string, string>? Metadata { get; init; }
+
+  // the consent the intent created (a setup intent) or was confirmed with
+  [JsonPropertyName("payment_consent_id")]
+  public string? PaymentConsentId { get; init; }
+
+  [JsonPropertyName("client_secret")]
+  public string? ClientSecret { get; init; }
+}
+
+public record AirwallexPaymentConsentListRes
+{
+  [JsonPropertyName("has_more")]
+  public bool HasMore { get; init; }
+
+  [JsonPropertyName("items")]
+  public AirwallexPaymentConsentRes[] Items { get; init; } = [];
 }
 
 public record AirwallexCardIntentListRes

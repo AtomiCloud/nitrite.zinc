@@ -9,8 +9,10 @@ public interface ICardService
 
   Task<Result<CardSetup>> Setup(string userId);
 
-  // consentId: what the browser element returned (required unless a webhook already activated it)
-  Task<Result<SavedCard>> Complete(string userId, Guid setupId, string? consentId);
+  // the customer came back from the hosted page: zinc reads the setup's OWN intent at the gateway, takes the consent
+  // that intent created and activates it when every check passes. The browser names nothing (a webhook may already
+  // have activated it: then this just reports the card).
+  Task<Result<SavedCard>> Complete(string userId, Guid setupId);
 
   // the current card becomes Removed and its consent is disabled
   Task<Result<Unit>> Remove(string userId);
@@ -56,7 +58,7 @@ public interface ICardRepository
 
   // ATOMIC per user (advisory lock): refuses (null) once `max` setups were started
   // since `since`, else retires older Pending rows and inserts the one live Pending
-  Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef);
+  Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId);
 
   // the live Pending setup that was started with this ref (null = none / already used)
   Task<Result<SavedCard?>> GetPendingBySetupRef(string setupRef);
@@ -102,7 +104,12 @@ public interface ICardGateway
   // get-or-create the gateway customer for the user (merchant_customer_id = the user id)
   Task<Result<string>> EnsureCustomer(string userId);
 
-  Task<Result<string>> CreateClientSecret(string customerId);
+  // the amount-0 payment intent the hosted page confirms to save a card (setup_ref in its metadata, 3DS forced)
+  Task<Result<SetupIntent>> CreateSetupIntent(string customerId, string setupRef, string currency);
+
+  // null when the gateway has no such intent. The consent it created is found from the intent itself (customerId
+  // is only used to look it up when the intent does not name it)
+  Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId);
 
   // null when the gateway has no such consent. read3ds: also read the 3DS outcome of the consent's initial payment
   // attempt (the consent itself carries none), so ConsentView.ThreeDsResult is filled for a VERIFIED consent

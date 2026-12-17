@@ -409,7 +409,7 @@ public class CardRepositoryPostgresTests
     var (repo, db) = Repo();
     await using var _d = db;
     var reference = "ref_" + Guid.NewGuid().ToString("N");
-    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, reference)).SuccessOrDefault()!;
+    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, reference, "int_" + reference)).SuccessOrDefault()!;
 
     // Act
     (await repo.GetPendingBySetupRef(reference)).SuccessOrDefault()!.Id.Should().Be(made.Id);
@@ -431,12 +431,12 @@ public class CardRepositoryPostgresTests
     var user = await NewUser();
     var (repo, db) = Repo();
     await using var _d = db;
-    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var made = (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
 
     await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = NOW() WHERE \"Id\" = {0}", user);
 
     // Act
-    var again = await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"));
+    var again = await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"));
     // Assert
     again.FailureOrDefault().Should().BeOfType<Domain.Card.CardOperationException>().Which.Code.Should().Be(Domain.Card.CardCodes.UserUnavailable);
     var act = await repo.Activate(made.Id, Verified(Cst()));
@@ -541,7 +541,7 @@ public class CardRepositoryPostgresTests
   {
     var (repo, db) = Repo();
     await using var _d = db;
-    return (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    return (await repo.TryCreatePending(user, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
   }
 
   [Fact]
@@ -820,7 +820,7 @@ public class CardRepositoryPostgresTests
         {
           var (repo, db) = Repo();
           await using var _d = db;
-          return (await repo.TryCreatePending(user, since, 5, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault();
+          return (await repo.TryCreatePending(user, since, 5, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault();
         })
     );
 

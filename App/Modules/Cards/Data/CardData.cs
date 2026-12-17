@@ -82,6 +82,10 @@ public class SavedCardData
   [MaxLength(64)]
   public string? SetupRef { get; set; }
 
+  // the amount-0 gateway intent the hosted page confirms; Complete reads the consent from it
+  [MaxLength(128)]
+  public string? IntentId { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

@@ -178,7 +178,8 @@ export function startFake(opts: FakeOptions) {
     // ---- intents ----
     if (m === 'POST' && p === '/api/v1/pa/payment_intents/create')
       return once('intent', body, () => {
-        if (!(body.amount > 0) || !body.currency)
+        // amount 0 = a card-setup intent (the hosted page saves a card without charging it)
+        if (!(body.amount >= 0) || !body.currency)
           return err(400, 'validation_error', 'amount and currency are required');
         const i = {
           id: uid('int'),
@@ -323,6 +324,10 @@ export function startFake(opts: FakeOptions) {
       if (!cust) return err(404, 'resource_not_found', 'customer not found');
       const last4 = String(body.last4 ?? '4242');
       if (!/^\d{4}$/.test(last4)) return err(400, 'validation_error', 'last4 must be 4 digits');
+      // body.intentId: the HOSTED PAGE flow. The customer confirms zinc's amount-0 setup intent on the gateway's page;
+      // that intent succeeds and creates the consent, which inherits the intent's metadata (setup_ref).
+      const setupIntent = body.intentId ? intents.get(body.intentId) : undefined;
+      if (body.intentId && !setupIntent) return err(404, 'resource_not_found', 'intent not found');
       const c = {
         id: uid('cst'),
         request_id: uid('req'),
@@ -342,7 +347,7 @@ export function startFake(opts: FakeOptions) {
         },
         // like the real gateway: the consent carries no 3DS field, its initial payment attempt does
         initial_payment_intent_id: '',
-        metadata: body.metadata ?? {},
+        metadata: body.metadata ?? setupIntent?.metadata ?? {},
         created_at: now(),
         updated_at: now(),
       };
@@ -358,6 +363,25 @@ export function startFake(opts: FakeOptions) {
               pa_res_status: 'Y',
               liability_shift_indicator: 'Y',
             };
+      const attempt = {
+        id: uid('att'),
+        status: setupIntent ? 'AUTHORIZED' : 'CANCELLED',
+        payment_consent_id: c.id,
+        authentication_data: {
+          authentication_type: body.threeDs === 'none' ? undefined : '3ds',
+          ds_data: dsData,
+          fraud_data: { action: 'ACCEPT', score: '0', risk_factors: [] },
+        },
+      };
+      if (setupIntent) {
+        setupIntent.status = 'SUCCEEDED';
+        setupIntent.payment_consent_id = c.id;
+        setupIntent.latest_payment_attempt = attempt;
+        setupIntent.updated_at = now();
+        c.initial_payment_intent_id = setupIntent.id;
+        consents.set(c.id, c);
+        return reply(201, c);
+      }
       const initial = {
         id: uid('int'),
         request_id: uid('req'),
@@ -368,11 +392,7 @@ export function startFake(opts: FakeOptions) {
         captured_amount: 0,
         status: 'CANCELLED',
         metadata: {},
-        latest_payment_attempt: {
-          id: uid('att'),
-          status: 'CANCELLED',
-          authentication_data: { ds_data: dsData, fraud_data: { action: 'ACCEPT', score: '0', risk_factors: [] } },
-        },
+        latest_payment_attempt: { ...attempt, status: 'CANCELLED' },
         created_at: now(),
         updated_at: now(),
       };

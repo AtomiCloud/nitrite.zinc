@@ -888,7 +888,7 @@ public class CardBookingPostgresTests
       {
         await using var sdb = NewDb();
         return await new CardRepository(sdb, TimeProvider.System, NullLogger<CardRepository>.Instance)
-          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"));
+          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"));
       });
       await Task.Delay(700); // the setup is waiting on the erasure's user-row lock
       scope.Complete();
@@ -919,7 +919,7 @@ public class CardBookingPostgresTests
       await wdb.Database.ExecuteSqlRawAsync("SELECT 1");
       using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         (await new CardRepository(setupRepoDb, TimeProvider.System, NullLogger<CardRepository>.Instance)
-          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).IsSuccess().Should().BeTrue();
+          .TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).IsSuccess().Should().BeTrue();
       // Act
       wipe = Task.FromResult(await new CardWipeGuard(wdb, TimeProvider.System, NullLogger<CardWipeGuard>.Instance).SettleForWipe(f.UserId));
     }
@@ -1054,7 +1054,7 @@ public class CardBookingPostgresTests
     var card = await ActiveCard(db, f); // consent 1: activated
     // a second setup whose consent Airwallex verified but zinc never activated: only its id was remembered
     var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
-    var pending = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var pending = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
     var strayConsent = "cst_" + Guid.NewGuid().ToString("N");
     await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = strayConsent, SetupId = pending.Id, Verdict = ConsentVerdict.Pending });
 
@@ -1117,7 +1117,7 @@ public class CardBookingPostgresTests
     await using var db = NewDb();
     var f = await NewUser(db);
     var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
-    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
     var consent = "cst_" + Guid.NewGuid().ToString("N");
 
     Task<Result<ConsentResolution>> hook;
@@ -1155,7 +1155,7 @@ public class CardBookingPostgresTests
     await using var db = NewDb();
     var f = await NewUser(db);
     var repo = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
-    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
+    var setup = (await repo.TryCreatePending(f.UserId, DateTime.UtcNow.AddDays(-1), 100, "ref_" + Guid.NewGuid().ToString("N"), "int_" + Guid.NewGuid().ToString("N"))).SuccessOrDefault()!;
     var ids = new[] { "cst_" + Guid.NewGuid().ToString("N"), "cst_" + Guid.NewGuid().ToString("N") };
     foreach (var id in ids)
       await repo.ResolveConsent(new ConsentClaim { UserId = f.UserId, ConsentId = id, SetupRef = setup.SetupRef, Verdict = ConsentVerdict.Pending, ReadAt = DateTime.UtcNow });
