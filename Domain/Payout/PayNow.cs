@@ -116,8 +116,9 @@ public static class PayNowMobile
 // when the full text does not fit the limit the rest is shortened and the id is kept.
 public static class PayoutReference
 {
-  // conservative FAST/PayNow default: the real limit comes from the form schema of the account (see the report)
-  public const int DefaultMaxLength = 35;
+  // Sandbox-verified 17 Dec 2026 on a plain SG bank (FAST) transfer: reference 1..140 chars, $ and % accepted, 141 rejected
+  // (error 018 length_max 140). The PayNow proxy rail could not be tested (not enabled), so pass a smaller limit if it differs.
+  public const int DefaultMaxLength = 140;
 
   public static string Refund(string brand, decimal amount, string bookingRef, int maxLength = DefaultMaxLength, string? shortBrand = null)
   {

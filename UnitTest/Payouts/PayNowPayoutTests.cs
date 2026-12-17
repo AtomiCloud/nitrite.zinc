@@ -37,13 +37,22 @@ public class PayNowMobileAndReferenceTests
   public void ASnatcherSealRefundReferenceKeepsTheFullTextWhenItFits()
   {
     // 35 chars: 'SNATCHERSEAL REFUND $5.50 AB12CD' is 32
-    PayoutReference.Refund("SnatcherSeal", 5.5m, "AB12CD").Should().Be("SNATCHERSEAL REFUND $5.50 AB12CD");
+    PayoutReference.Refund("SnatcherSeal", 5.5m, "AB12CD", 35).Should().Be("SNATCHERSEAL REFUND $5.50 AB12CD");
+  }
+
+  [Fact]
+  public void WithTheSandboxVerified140LimitAFullGuidFitsTheOwnersFormat()
+  {
+    var id = "0a7b00b9-13f3-4141-836a-624291e97837";
+    var r = PayoutReference.Refund("SnatcherSeal", 12.5m, id);
+    r.Should().Be($"SNATCHERSEAL REFUND $12.50 {id}");
+    r.Length.Should().BeLessThanOrEqualTo(140);
   }
 
   [Fact]
   public void ALongBookingRefShortensTheRestAndKeepsTheId()
   {
-    var r = PayoutReference.Refund("SnatcherSeal", 123.45m, "5f0c2a9e1b7d");
+    var r = PayoutReference.Refund("SnatcherSeal", 123.45m, "5f0c2a9e1b7d", 35);
     r.Length.Should().BeLessThanOrEqualTo(35);
     r.Should().EndWith("5f0c2a9e1b7d");
     r.Should().Be("SNATCHERSEAL REFUND 5f0c2a9e1b7d");
@@ -53,7 +62,7 @@ public class PayNowMobileAndReferenceTests
   public void AGuidIdKeepsItsTailWhenNothingElseFits()
   {
     var id = "0a7b00b9-13f3-4141-836a-624291e97837"; // 36 chars: cannot fit whole in 35
-    var r = PayoutReference.Refund("SnatcherSeal", 10m, id);
+    var r = PayoutReference.Refund("SnatcherSeal", 10m, id, 35);
     r.Length.Should().BeLessThanOrEqualTo(35);
     r.Should().StartWith("SN ").And.EndWith("624291e97837");
   }
