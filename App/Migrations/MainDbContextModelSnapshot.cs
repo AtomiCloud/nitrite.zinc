@@ -738,6 +738,10 @@ namespace App.Migrations
                     b.Property<int?>("ExpYear")
                         .HasColumnType("integer");
 
+                    b.Property<string>("IntentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<DateTime?>("InvalidAt")
                         .HasColumnType("timestamp with time zone");
 

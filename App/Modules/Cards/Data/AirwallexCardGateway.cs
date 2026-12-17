@@ -1,13 +1,17 @@
 using App.Modules.Payments.Airwallex;
+using App.StartUp.Options;
 using CSharp_Result;
 using Domain.Card;
+using Microsoft.Extensions.Options;
 
 namespace App.Modules.Cards.Data;
 
 // ICardGateway over the Airwallex client. Every gateway failure becomes a
 // CardOperationException(Unavailable): the caller never sees a raw HTTP error.
-public class AirwallexCardGateway(AirWallexClient client) : ICardGateway
+public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandOptions>? brand = null) : ICardGateway
 {
+  private static string? Text(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
   private static CardOperationException Down(Exception? e) =>
     new(
       CardFailureKind.Unavailable,
@@ -28,10 +32,60 @@ public class AirwallexCardGateway(AirWallexClient client) : ICardGateway
     return r.IsFailure() ? Down(r.FailureOrDefault()) : r.SuccessOrDefault()!.Id;
   }
 
-  public async Task<Result<string>> CreateClientSecret(string customerId)
+  // The amount-0 intent the hosted page confirms. It carries setup_ref (which the consent inherits) and FORCE_3DS (the
+  // hosted page then runs 3DS when the card is saved; without it the issuer may skip 3DS). Same request id = same intent.
+  public async Task<Result<SetupIntent>> CreateSetupIntent(string customerId, string setupRef, string currency)
   {
-    var r = await client.GenerateCustomerClientSecret(customerId);
-    return r.IsFailure() ? Down(r.FailureOrDefault()) : r.SuccessOrDefault()!.ClientSecret;
+    var r = await client.CreateCardIntent(
+      new AirwallexCreateCardIntentReq
+      {
+        RequestId = $"ssi_{setupRef}",
+        Amount = 0m,
+        Currency = currency,
+        CustomerId = customerId,
+        MerchantOrderId = $"ssetup_{setupRef}",
+        Metadata = new Dictionary<string, string> { ["setup_ref"] = setupRef, ["kind"] = "card_setup" },
+        ReturnUrl = Text(brand?.CurrentValue.SiteUrl),
+        Descriptor = Text(brand?.CurrentValue.Name),
+        PaymentMethodOptions = new AirwallexCardPaymentMethodOptions { Card = new AirwallexCardOptions { ThreeDsAction = "FORCE_3DS" } },
+      }
+    );
+    if (r.IsFailure())
+      return Down(r.FailureOrDefault());
+    var i = r.SuccessOrDefault()!;
+    return string.IsNullOrWhiteSpace(i.Id) || string.IsNullOrWhiteSpace(i.ClientSecret)
+      ? Down(null)
+      : new SetupIntent { Id = i.Id, ClientSecret = i.ClientSecret };
+  }
+
+  public async Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId)
+  {
+    var r = await client.GetCardIntent(intentId);
+    if (r.IsFailure())
+      return Down(r.FailureOrDefault());
+    if (r.SuccessOrDefault() is not { } i)
+      return (SetupIntentView?)null;
+    var consent = i.PaymentConsentId ?? i.LatestPaymentAttempt?.PaymentConsentId;
+    // the intent does not name its consent: it is the customer's consent whose initial intent is this one
+    if (string.IsNullOrWhiteSpace(consent) && i.Status.Equals("SUCCEEDED", StringComparison.OrdinalIgnoreCase))
+    {
+      var list = await client.ListPaymentConsents(customerId);
+      if (list.IsFailure())
+        return Down(list.FailureOrDefault());
+      consent = list
+        .SuccessOrDefault()!
+        .Items.FirstOrDefault(c => string.Equals(c.InitialPaymentIntentId, intentId, StringComparison.Ordinal))
+        ?.Id;
+    }
+    return new SetupIntentView
+    {
+      Id = i.Id,
+      Status = i.Status,
+      Amount = i.Amount,
+      CustomerId = i.CustomerId,
+      SetupRef = i.Metadata != null && i.Metadata.TryGetValue("setup_ref", out var sr) ? sr : null,
+      ConsentId = string.IsNullOrWhiteSpace(consent) ? null : consent,
+    };
   }
 
   public async Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true)
@@ -77,6 +131,7 @@ public static class ConsentMapper
       ExpYear = Int(c.PaymentMethod?.Card?.ExpiryYear),
       NextTriggeredBy = c.NextTriggeredBy,
       MerchantTriggerReason = c.MerchantTriggerReason,
+      InitialPaymentIntentId = string.IsNullOrWhiteSpace(c.InitialPaymentIntentId) ? null : c.InitialPaymentIntentId,
       CreatedAt = c.CreatedAtUtc,
       SetupRef = c.Metadata != null && c.Metadata.TryGetValue("setup_ref", out var sr) ? sr : null,
     };

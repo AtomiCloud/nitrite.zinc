@@ -212,7 +212,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
   private static CardOperationException UserGone() =>
     new(CardFailureKind.Conflict, CardCodes.UserUnavailable, "This account is no longer available");
 
-  public async Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef)
+  public async Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
     try
     {
@@ -241,6 +241,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         UserId = userId,
         Status = Pending,
         SetupRef = setupRef,
+        IntentId = intentId,
         CreatedAt = now,
         UpdatedAt = now,
       };
@@ -737,6 +738,7 @@ public static class CardDataMapper
       InvalidAt = d.InvalidAt is { } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null,
       Reactivations = d.Reactivations,
       SetupRef = d.SetupRef,
+      IntentId = d.IntentId,
       CreatedAt = DateTime.SpecifyKind(d.CreatedAt, DateTimeKind.Utc),
       UpdatedAt = DateTime.SpecifyKind(d.UpdatedAt, DateTimeKind.Utc),
     };

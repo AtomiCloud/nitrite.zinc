@@ -115,7 +115,7 @@ public class CardSetupHardeningTests
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = null };
 
-    var card = (await h.Service.Complete("u1", setup.Id, "cst_1")).SuccessOrDefault();
+    var card = (await h.Complete("u1", setup.Id, "cst_1")).SuccessOrDefault();
 
     card.Should().NotBeNull();
     h.Gateway.LastRead3ds.Should().BeFalse("nothing needs the 3DS outcome, so the initial payment is not read");
@@ -128,7 +128,7 @@ public class CardSetupHardeningTests
     var (setup, consent) = h.ReadyToComplete("u1");
     h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = null };
 
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     e.Code.Should().Be(CardCodes.NotVerified);
     h.Gateway.LastRead3ds.Should().BeTrue();
@@ -143,7 +143,7 @@ public class CardSetupHardeningTests
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = "ref_of_an_earlier_setup" };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
@@ -159,7 +159,7 @@ public class CardSetupHardeningTests
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
@@ -176,7 +176,7 @@ public class CardSetupHardeningTests
     h.Gateway.Consents["cst_1"] = consent with { ThreeDsResult = "FAILED", SetupRef = "ref_of_an_earlier_setup" };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Code.Should().Be(CardCodes.SetupMismatch);
@@ -221,7 +221,7 @@ public class CardSetupHardeningTests
     h.Gateway.Consents["cst_1"] = consent with { Status = "PENDING_VERIFICATION" };
 
     // Act
-    await h.Service.Complete("u1", setup.Id, "cst_1");
+    await h.Complete("u1", setup.Id, "cst_1");
 
     // Assert
     h.Repo.Ledger.Should().ContainKey("cst_1", "an erasure now knows which consent to revoke");
@@ -281,7 +281,7 @@ public class CardSetupHardeningTests
     h.Repo.WipedUsers.Add("u1");
 
     // Act
-    var r = await h.Service.Complete("u1", setup.Id, "cst_1");
+    var r = await h.Complete("u1", setup.Id, "cst_1");
 
     // Assert
     r.IsFailure().Should().BeTrue();
@@ -360,13 +360,13 @@ public class CardSetupHardeningTests
     // no setup id, no creation time: cannot be tied to the setup
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null, CreatedAt = null };
     // Act & Assert
-    CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1")).Code.Should().Be(CardCodes.SetupMismatch);
+    CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1")).Code.Should().Be(CardCodes.SetupMismatch);
     // created before the setup started: an earlier setup's consent
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null, CreatedAt = new DateTime(2026, 12, 14, 2, 0, 0, DateTimeKind.Utc) };
-    CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1")).Code.Should().Be(CardCodes.ConsentPredatesSetup);
+    CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1")).Code.Should().Be(CardCodes.ConsentPredatesSetup);
     // created after: accepted
     h.Gateway.Consents["cst_1"] = consent with { SetupRef = null };
-    (await h.Service.Complete("u1", setup.Id, "cst_1")).IsSuccess().Should().BeTrue();
+    (await h.Complete("u1", setup.Id, "cst_1")).IsSuccess().Should().BeTrue();
   }
 
   [Fact]
@@ -393,7 +393,7 @@ public class CardSetupHardeningTests
     h.Gateway.Verified("cus_u1", "cst_1", threeDs: null);
 
     // Act
-    var r = await h.Service.Complete("u1", setup.Id, "cst_1");
+    var r = await h.Complete("u1", setup.Id, "cst_1");
 
     // Assert
     r.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
@@ -449,7 +449,7 @@ public class CardSetupHardeningTests
     var (setup, _) = h.ReadyToComplete("u1", "cst_new");
 
     // Act
-    (await h.Service.Complete("u1", setup.Id, "cst_new")).IsSuccess().Should().BeTrue();
+    (await h.Complete("u1", setup.Id, "cst_new")).IsSuccess().Should().BeTrue();
 
     // Assert
     h.Gateway.Disabled.Should().Equal("cst_old");

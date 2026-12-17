@@ -51,16 +51,19 @@ public class CardService(
       return customer.FailureOrDefault()!;
     var customerId = customer.SuccessOrDefault()!;
 
-    var secret = await gateway.CreateClientSecret(customerId);
-    if (secret.IsFailure())
-      return secret.FailureOrDefault()!;
+    // the amount-0 intent the hosted page confirms (no charge): it carries setup_ref, so the consent it creates does too
+    var setupRef = Convert.ToHexString(global::System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+    var template = new CardSetup { SetupId = Guid.Empty, CustomerId = customerId, IntentId = "", ClientSecret = "", SetupRef = setupRef };
+    var intent = await gateway.CreateSetupIntent(customerId, setupRef, template.Currency);
+    if (intent.IsFailure())
+      return intent.FailureOrDefault()!;
+    var made = intent.SuccessOrDefault()!;
 
     // the row is created after the gateway calls, so a gateway outage does not
     // burn the daily allowance or leave stray Pending rows. Quota check + insert
     // are ONE atomic repository call: parallel requests cannot bypass the limit
     // or leave two live Pending rows.
-    var setupRef = Convert.ToHexString(global::System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-    var pending = await repo.TryCreatePending(userId, now.AddDays(-1), settings.MaxSetupsPerDay, setupRef);
+    var pending = await repo.TryCreatePending(userId, now.AddDays(-1), settings.MaxSetupsPerDay, setupRef, made.Id);
     if (pending.IsFailure())
       return pending.FailureOrDefault()!;
     if (pending.SuccessOrDefault() is not { } created)
@@ -70,13 +73,7 @@ public class CardService(
         $"At most {settings.MaxSetupsPerDay} card setups per day"
       );
 
-    return new CardSetup
-    {
-      SetupId = created.Id,
-      CustomerId = customerId,
-      ClientSecret = secret.SuccessOrDefault()!,
-      SetupRef = setupRef,
-    };
+    return template with { SetupId = created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
   }
 
   private async Task<Result<string>> CustomerOf(string userId)
@@ -94,7 +91,7 @@ public class CardService(
 
   // ---- complete ----
 
-  public async Task<Result<SavedCard>> Complete(string userId, Guid setupId, string? consentId)
+  public async Task<Result<SavedCard>> Complete(string userId, Guid setupId)
   {
     var found = await repo.GetById(setupId);
     if (found.IsFailure())
@@ -103,19 +100,47 @@ public class CardService(
     if (card == null || card.UserId != userId)
       return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.SetupNotFound, "Card setup not found");
 
-    if (string.IsNullOrWhiteSpace(consentId))
-    {
-      // nothing to decide: report the setup as it is NOW, read under the per-user lock
-      var now = await repo.GetSetupLocked(userId, setupId);
-      if (now.IsFailure())
-        return now.FailureOrDefault()!;
-      return now.SuccessOrDefault() switch
-      {
-        { Status: SavedCardStatus.Active or SavedCardStatus.Invalid } done => done,
-        { Status: SavedCardStatus.Pending } => Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "consentId is required"),
-        _ => Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup is no longer pending"),
-      };
-    }
+    // the setup as it is NOW, read under the per-user lock: a webhook may have activated it, or a newer setup replaced it
+    var now = await repo.GetSetupLocked(userId, setupId);
+    if (now.IsFailure())
+      return now.FailureOrDefault()!;
+    var live = now.SuccessOrDefault();
+    if (live is { Status: SavedCardStatus.Active or SavedCardStatus.Invalid })
+      return live;
+    // a setup that is no longer pending (replaced, failed, its user erased) is still looked up: when the customer DID
+    // finish the hosted page for it, its consent must be revoked, which the claim below does
+    var dead = live is not { Status: SavedCardStatus.Pending };
+    var notPending = Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup is no longer pending");
+    if (string.IsNullOrWhiteSpace(card.IntentId))
+      return dead ? notPending : Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.SetupNotPending, "This card setup cannot be completed: start a new one");
+
+    var customer = await repo.GetCustomerId(userId);
+    if (customer.IsFailure())
+      return customer.FailureOrDefault()!;
+    if (customer.SuccessOrDefault() is not { Length: > 0 } customerId)
+      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.ConsentMismatch, "This setup does not belong to you");
+
+    // the ONLY consent this setup may activate is the one its OWN intent created; nothing the browser sends is read
+    var intent = await gateway.GetSetupIntent(card.IntentId, customerId);
+    if (intent.IsFailure())
+      return intent.FailureOrDefault()!;
+    if (intent.SuccessOrDefault() is not { } view)
+      return Fail<SavedCard>(CardFailureKind.NotFound, CardCodes.NotVerified, "No such card setup at the payment provider");
+    if (view.CustomerId != customerId)
+      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.ConsentMismatch, "This setup does not belong to you");
+    if (view.Amount != 0m || !string.Equals(view.SetupRef, card.SetupRef, StringComparison.Ordinal) || card.SetupRef == null)
+      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.SetupMismatch, "This is not the payment of this card setup");
+    if (dead && (!view.Succeeded || string.IsNullOrWhiteSpace(view.ConsentId)))
+      return notPending;
+    if (view.InProgress)
+      return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.NotVerified, "The card is not verified yet");
+    if (!view.Succeeded || string.IsNullOrWhiteSpace(view.ConsentId))
+      return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "The card could not be verified");
+    return await this.CompleteWithConsent(userId, card, view.ConsentId);
+  }
+
+  private async Task<Result<SavedCard>> CompleteWithConsent(string userId, SavedCard card, string consentId)
+  {
 
     // when the gateway snapshot below is read: an older snapshot never overrides a newer one
     var readAt = clock.GetUtcNow().UtcDateTime;
@@ -204,6 +229,9 @@ public class CardService(
 
   private CardOperationException? BoundToSetup(SavedCard pending, ConsentView view)
   {
+    // the consent must come from THIS setup's own amount-0 intent (checked whenever the setup has one)
+    if (pending.IntentId != null && !string.Equals(view.InitialPaymentIntentId, pending.IntentId, StringComparison.Ordinal))
+      return new CardOperationException(CardFailureKind.Invalid, CardCodes.SetupMismatch, "This consent was not created by this card setup");
     if (view.SetupRef != null)
       return string.Equals(view.SetupRef, pending.SetupRef, StringComparison.Ordinal) && pending.SetupRef != null
         ? null

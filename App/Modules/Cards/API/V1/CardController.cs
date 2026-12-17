@@ -23,7 +23,6 @@ namespace App.Modules.Cards.API.V1;
 [Route("api/v{version:apiVersion}/[controller]")]
 public class CardController(
   ICardService service,
-  CompleteCardSetupReqValidator completeValidator,
   IOptions<PaymentOption> paymentOptions,
   IAuthHelper authHelper,
   ICardChargeRepository chargeRepo,
@@ -122,21 +121,15 @@ public class CardController(
     return this.ReturnResult(r);
   }
 
-  // the browser finished 3DS: zinc re-reads the consent and only a VERIFIED one activates
+  // the customer came back from the gateway's hosted page. No body is read: zinc looks up the setup's own intent at the
+  // gateway, takes the consent that intent created and only a VERIFIED, 3DS-checked one activates.
   [Authorize, HttpPost("setup/{setupId:guid}/complete")]
-  public async Task<ActionResult<CardRes>> Complete(
-    Guid setupId,
-    [FromBody] CompleteCardSetupReq req
-  )
+  public async Task<ActionResult<CardRes>> Complete(Guid setupId)
   {
     var r = await this
       .Enabled()
       .ThenAwait(_ => this.Me().ToAsyncResult())
-      .ThenAwait(me =>
-        completeValidator
-          .ValidateAsyncResult(req, "Invalid CompleteCardSetupReq")
-          .ThenAwait(v => service.Complete(me, setupId, v.ConsentId))
-      )
+      .ThenAwait(me => service.Complete(me, setupId))
       .Then(this.Show, Errors.MapNone);
     return this.ReturnResult(r);
   }

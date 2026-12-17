@@ -45,20 +45,58 @@ public record SavedCard
   // random id minted at setup start; the browser must put it on the consent it creates
   // (metadata.setup_ref). It is what binds a consent to THIS setup. Null for old rows.
   public string? SetupRef { get; init; }
+
+  // the amount-0 payment intent zinc created for this setup: the gateway's hosted page confirms it, which creates the
+  // consent. Complete reads the consent from THIS intent (the browser names nothing). Null for old rows.
+  public string? IntentId { get; init; }
   public required DateTime CreatedAt { get; init; }
   public required DateTime UpdatedAt { get; init; }
 }
 
-// what the browser card element needs to save a card
+// what the browser needs to open the gateway's hosted page that saves a card (no charge is made)
 public record CardSetup
 {
   public required Guid SetupId { get; init; }
   public required string CustomerId { get; init; }
+
+  // the amount-0 intent the hosted page confirms, and ITS client secret
+  public required string IntentId { get; init; }
   public required string ClientSecret { get; init; }
 
-  // the browser must create the consent with metadata {"setup_ref": SetupRef}
+  // minted by zinc and carried by the intent (and so by the consent): what binds a consent to THIS setup
   public required string SetupRef { get; init; }
   public string Currency { get; init; } = "SGD";
+  public string CountryCode { get; init; } = "SG";
+}
+
+// the amount-0 intent zinc creates for a setup
+public record SetupIntent
+{
+  public required string Id { get; init; }
+  public required string ClientSecret { get; init; }
+}
+
+// what the gateway says about a setup intent (the hosted page confirmed it, or not yet)
+public record SetupIntentView
+{
+  public required string Id { get; init; }
+
+  // REQUIRES_PAYMENT_METHOD | REQUIRES_CUSTOMER_ACTION | SUCCEEDED | CANCELLED ...
+  public required string Status { get; init; }
+  public decimal Amount { get; init; }
+  public string? CustomerId { get; init; }
+
+  // metadata.setup_ref of the intent
+  public string? SetupRef { get; init; }
+
+  // the consent the confirmed intent created (null until then)
+  public string? ConsentId { get; init; }
+
+  public bool Succeeded => this.Status.Equals("SUCCEEDED", StringComparison.OrdinalIgnoreCase);
+
+  // still being worked on by the customer (not an error: the browser may retry)
+  public bool InProgress =>
+    this.Status.ToUpperInvariant() is "REQUIRES_PAYMENT_METHOD" or "REQUIRES_CUSTOMER_ACTION" or "PENDING" or "PENDING_REVIEW" or "REQUIRES_CAPTURE";
 }
 
 // what the gateway says about a consent (the only source of truth for activation)
@@ -85,6 +123,9 @@ public record ConsentView
 
   // when the gateway created the consent (null when it did not say)
   public DateTime? CreatedAt { get; init; }
+
+  // the payment intent that created the consent (the hosted page's amount-0 setup intent)
+  public string? InitialPaymentIntentId { get; init; }
 
   public bool IsVerified => this.Status.Equals("VERIFIED", StringComparison.OrdinalIgnoreCase);
 }

@@ -18,8 +18,12 @@ public class CardServiceSetupTests
     // Assert
     a.IsSuccess().Should().BeTrue();
     a.SuccessOrDefault()!.CustomerId.Should().Be("cus_u1");
-    a.SuccessOrDefault()!.ClientSecret.Should().Be("secret_cus_u1");
+    // the hosted page confirms an amount-0 intent created for this setup: its id and client secret come back
+    a.SuccessOrDefault()!.IntentId.Should().Be($"int_{a.SuccessOrDefault()!.SetupRef}");
+    a.SuccessOrDefault()!.ClientSecret.Should().Be($"secret_int_{a.SuccessOrDefault()!.SetupRef}");
     a.SuccessOrDefault()!.Currency.Should().Be("SGD");
+    a.SuccessOrDefault()!.CountryCode.Should().Be("SG");
+    h.Repo.Cards.Single(x => x.Id == a.SuccessOrDefault()!.SetupId).IntentId.Should().Be(a.SuccessOrDefault()!.IntentId);
     h.Gateway.CustomersCreated.Should().Be(1, "the customer is stored and reused");
     b.SuccessOrDefault()!.SetupId.Should().NotBe(a.SuccessOrDefault()!.SetupId);
   }
@@ -86,7 +90,7 @@ public class CardServiceCompleteTests
     var (setup, consent) = h.ReadyToComplete("u1");
 
     // Act
-    var r = await h.Service.Complete("u1", setup.Id, consent.ConsentId);
+    var r = await h.Complete("u1", setup.Id, consent.ConsentId);
 
     // Assert
     var card = r.SuccessOrDefault()!;
@@ -105,13 +109,13 @@ public class CardServiceCompleteTests
     // Arrange
     var h = new CardHarness();
     var (s1, c1) = h.ReadyToComplete("u1", "cst_old");
-    await h.Service.Complete("u1", s1.Id, c1.ConsentId);
+    await h.Complete("u1", s1.Id, c1.ConsentId);
 
     // Arrange
     var s2 = h.Pending("u1");
     h.Gateway.Verified("cus_u1", "cst_new", "0002", setupRef: s2.SetupRef);
     // Act
-    var r = await h.Service.Complete("u1", s2.Id, "cst_new");
+    var r = await h.Complete("u1", s2.Id, "cst_new");
 
     // Assert
     r.SuccessOrDefault()!.Last4.Should().Be("0002");
@@ -131,7 +135,7 @@ public class CardServiceCompleteTests
     h.Gateway.Verified("cus_u1", "cst_good", setupRef: s.SetupRef);
 
     // Act
-    var r = await h.Service.Complete("u1", s.Id, "cst_good");
+    var r = await h.Complete("u1", s.Id, "cst_good");
 
     // Assert
     r.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
@@ -148,7 +152,7 @@ public class CardServiceCompleteTests
     h.Gateway.Consents["cst_1"] = consent with { Status = "PENDING_VERIFICATION" };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Kind.Should().Be(CardFailureKind.Conflict);
@@ -165,7 +169,7 @@ public class CardServiceCompleteTests
     h.Gateway.Consents["cst_1"] = consent with { Status = "DISABLED" };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Kind.Should().Be(CardFailureKind.Invalid);
@@ -181,7 +185,7 @@ public class CardServiceCompleteTests
     h.Gateway.Verified("cus_u1", "cst_1", threeDs: null, setupRef: setup.SetupRef);
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Code.Should().Be(CardCodes.NotVerified);
@@ -198,7 +202,7 @@ public class CardServiceCompleteTests
     h.Gateway.Verified("cus_someone_else", "cst_1");
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_1"));
 
     // Assert
     e.Code.Should().Be(CardCodes.ConsentMismatch);
@@ -212,19 +216,121 @@ public class CardServiceCompleteTests
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id, "cst_missing"));
+    var e = CardHarness.Err(await h.Complete("u1", setup.Id, "cst_missing"));
     // Assert
     e.Kind.Should().Be(CardFailureKind.NotFound);
   }
 
   [Fact]
-  public async Task CompleteNeedsTheConsentId()
+  public async Task CompleteBeforeTheHostedPageFinishedIsNotAnErrorJustNotYet()
+  {
+    // Arrange: the intent exists but the customer has not confirmed it
+    var h = new CardHarness();
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Gateway.SetupIntents[setup.IntentId!] = new SetupIntentView { Id = setup.IntentId!, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = "cus_u1", SetupRef = setup.SetupRef };
+    // Act & Assert
+    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id));
+    e.Kind.Should().Be(CardFailureKind.Conflict);
+    e.Code.Should().Be(CardCodes.NotVerified);
+  }
+
+  [Fact]
+  public async Task ACancelledSetupIntentIsNotAVerifiedCard()
+  {
+    var h = new CardHarness();
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Gateway.SetupIntents[setup.IntentId!] = new SetupIntentView { Id = setup.IntentId!, Status = "CANCELLED", Amount = 0m, CustomerId = "cus_u1", SetupRef = setup.SetupRef };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.NotVerified);
+    h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
+  }
+
+  [Fact]
+  public async Task OnlyTheConsentOfTheSetupsOwnIntentActivates()
+  {
+    // Arrange: the intent says consent cst_other, which a DIFFERENT intent created (same customer, same setup_ref)
+    var h = new CardHarness();
+    var (setup, _) = h.ReadyToComplete("u1");
+    h.Gateway.Verified("cus_u1", "cst_other", setupRef: setup.SetupRef, intentId: "int_someone_else");
+    h.Gateway.SetupIntents[setup.IntentId!] = new SetupIntentView { Id = setup.IntentId!, Status = "SUCCEEDED", Amount = 0m, CustomerId = "cus_u1", SetupRef = setup.SetupRef, ConsentId = "cst_other" };
+    // Act
+    var e = CardHarness.Err(await h.Service.Complete("u1", setup.Id));
+    // Assert
+    e.Code.Should().Be(CardCodes.SetupMismatch);
+    h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
+  }
+
+  [Fact]
+  public async Task AnIntentOfAnotherSetupOrWithAnAmountOrAnotherCustomerIsRefused()
+  {
+    var h = new CardHarness();
+    var (setup, consent) = h.ReadyToComplete("u1");
+    SetupIntentView Ok() => new() { Id = setup.IntentId!, Status = "SUCCEEDED", Amount = 0m, CustomerId = "cus_u1", SetupRef = setup.SetupRef, ConsentId = consent.ConsentId };
+
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { SetupRef = "ref_other" };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.SetupMismatch);
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { Amount = 5m };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.SetupMismatch);
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { CustomerId = "cus_u2" };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.ConsentMismatch);
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { ConsentId = null };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.NotVerified);
+    h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
+
+    // all fine -> activates
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok();
+    (await h.Service.Complete("u1", setup.Id)).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task AReplacedSetupWhoseCustomerStillPaidHasItsConsentRevoked()
+  {
+    // Arrange: a newer setup replaced this one, but the customer finished the hosted page of the old one
+    var h = new CardHarness();
+    var (old, _) = h.ReadyToComplete("u1", "cst_old");
+    h.Repo.Put(old with { Status = SavedCardStatus.Failed });
+    // Act
+    var e = CardHarness.Err(await h.Complete("u1", old.Id, "cst_old"));
+    // Assert: refused, and the consent that can never be used is revoked
+    e.Code.Should().Be(CardCodes.SetupNotPending);
+    h.Gateway.Disabled.Should().Contain("cst_old");
+    h.Repo.GetCurrent("u1").Result.SuccessOrDefault().Should().BeNull();
+  }
+
+  [Fact]
+  public async Task AReplacedSetupThatWasNeverPaidJustSaysItIsNoLongerPending()
+  {
+    var h = new CardHarness();
+    var (old, _) = h.ReadyToComplete("u1", "cst_old");
+    h.Repo.Put(old with { Status = SavedCardStatus.Failed });
+    h.Gateway.SetupIntents[old.IntentId!] = new SetupIntentView { Id = old.IntentId!, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = "cus_u1", SetupRef = old.SetupRef };
+    CardHarness.Err(await h.Service.Complete("u1", old.Id)).Code.Should().Be(CardCodes.SetupNotPending);
+    h.Gateway.Disabled.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task ASetupWithoutAnIntentCannotBeCompleted()
+  {
+    // Arrange: an old Pending row from before hosted setups
+    var h = new CardHarness();
+    h.Repo.Customers["u1"] = "cus_u1";
+    var old = h.Repo.Seed("u1", SavedCardStatus.Pending);
+    // Act & Assert
+    var e = CardHarness.Err(await h.Service.Complete("u1", old.Id));
+    e.Code.Should().Be(CardCodes.SetupNotPending);
+    h.Gateway.SetupIntents.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task ABrowserThatNamesNoConsentStillCompletesWhenAWebhookAlreadyActivated()
   {
     // Arrange
     var h = new CardHarness();
-    var (setup, _) = h.ReadyToComplete("u1");
-    // Act & Assert
-    CardHarness.Err(await h.Service.Complete("u1", setup.Id, null)).Kind.Should().Be(CardFailureKind.Invalid);
+    var (setup, consent) = h.ReadyToComplete("u1");
+    (await h.Service.HandleConsentEvent(consent.ConsentId)).IsSuccess().Should().BeTrue();
+    // Act
+    var r = await h.Service.Complete("u1", setup.Id);
+    // Assert
+    r.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
   }
 
   [Fact]
@@ -236,12 +342,12 @@ public class CardServiceCompleteTests
     h.Repo.Customers["u2"] = "cus_u2";
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u2", setup.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u2", setup.Id, "cst_1"));
 
     // Assert
     e.Kind.Should().Be(CardFailureKind.NotFound);
     e.Code.Should().Be(CardCodes.SetupNotFound);
-    CardHarness.Err(await h.Service.Complete("u1", Guid.NewGuid(), "cst_1")).Code.Should().Be(CardCodes.SetupNotFound);
+    CardHarness.Err(await h.Service.Complete("u1", Guid.NewGuid())).Code.Should().Be(CardCodes.SetupNotFound);
   }
 
   [Fact]
@@ -251,8 +357,8 @@ public class CardServiceCompleteTests
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
     // Act
-    var a = await h.Service.Complete("u1", setup.Id, "cst_1");
-    var b = await h.Service.Complete("u1", setup.Id, "cst_1");
+    var a = await h.Complete("u1", setup.Id, "cst_1");
+    var b = await h.Complete("u1", setup.Id, "cst_1");
 
     // Assert
     b.SuccessOrDefault()!.Id.Should().Be(a.SuccessOrDefault()!.Id);
@@ -267,7 +373,7 @@ public class CardServiceCompleteTests
     var (old, _) = h.ReadyToComplete("u1");
     await h.Service.Setup("u1"); // older Pending row becomes Failed
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u1", old.Id, "cst_1"));
+    var e = CardHarness.Err(await h.Complete("u1", old.Id, "cst_1"));
     // Assert
     e.Kind.Should().Be(CardFailureKind.Conflict);
     e.Code.Should().Be(CardCodes.SetupNotPending);
@@ -279,14 +385,14 @@ public class CardServiceCompleteTests
     // Arrange
     var h = new CardHarness();
     var (s1, _) = h.ReadyToComplete("u1", "cst_shared");
-    await h.Service.Complete("u1", s1.Id, "cst_shared");
+    await h.Complete("u1", s1.Id, "cst_shared");
     // Arrange
     h.Repo.Customers["u2"] = "cus_u2";
     var s2 = h.Pending("u2");
-    h.Gateway.Consents["cst_shared"] = h.Gateway.Consents["cst_shared"] with { CustomerId = "cus_u2", SetupRef = s2.SetupRef };
+    h.Gateway.Consents["cst_shared"] = h.Gateway.Consents["cst_shared"] with { CustomerId = "cus_u2", SetupRef = s2.SetupRef, InitialPaymentIntentId = s2.IntentId };
 
     // Act
-    var e = CardHarness.Err(await h.Service.Complete("u2", s2.Id, "cst_shared"));
+    var e = CardHarness.Err(await h.Complete("u2", s2.Id, "cst_shared"));
     // Assert
     e.Kind.Should().Be(CardFailureKind.Conflict);
   }
@@ -300,7 +406,7 @@ public class CardServiceRemoveTests
     // Arrange
     var h = new CardHarness();
     var (s, _) = h.ReadyToComplete("u1");
-    await h.Service.Complete("u1", s.Id, "cst_1");
+    await h.Complete("u1", s.Id, "cst_1");
 
     // Act
     (await h.Service.Remove("u1")).IsSuccess().Should().BeTrue();
@@ -352,7 +458,7 @@ public class CardServiceConsentWebhookTests
     // Assert
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Active);
     // and the browser call that arrives afterwards just reports the card
-    var late = await h.Service.Complete("u1", setup.Id, "cst_1");
+    var late = await h.Complete("u1", setup.Id, "cst_1");
     late.SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Active);
   }
 
@@ -362,7 +468,7 @@ public class CardServiceConsentWebhookTests
     // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
-    await h.Service.Complete("u1", setup.Id, "cst_1");
+    await h.Complete("u1", setup.Id, "cst_1");
     var before = h.Repo.Cards.ToList();
 
     // Act
@@ -429,7 +535,7 @@ public class CardServiceConsentWebhookTests
     // Arrange
     var h = new CardHarness();
     var (setup, _) = h.ReadyToComplete("u1");
-    await h.Service.Complete("u1", setup.Id, "cst_1");
+    await h.Complete("u1", setup.Id, "cst_1");
     h.Gateway.Consents["cst_1"] = h.Gateway.Consents["cst_1"] with { Status = "DISABLED" };
 
     // Act

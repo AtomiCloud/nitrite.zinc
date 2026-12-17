@@ -182,10 +182,9 @@ public class CardCaptureEndToEndTests
 
     var setup = (await cards.Setup(user)).SuccessOrDefault()!;
     using var http = new HttpClient();
-    var res = await http.PostAsJsonAsync(Fake + "/_fake/cards", new { customerId = setup.CustomerId, last4, metadata = new { setup_ref = setup.SetupRef } });
+    var res = await http.PostAsJsonAsync(Fake + "/_fake/cards", new { customerId = setup.CustomerId, last4, intentId = setup.IntentId });
     res.EnsureSuccessStatusCode();
-    var consent = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
-    (await cards.Complete(user, setup.SetupId, consent)).IsSuccess().Should().BeTrue();
+    (await cards.Complete(user, setup.SetupId)).IsSuccess().Should().BeTrue();
     var settle = Settlement(db, client);
     var mail = new Notified();
     return new World(db, settle, buyer, cards, NewService(db, settle, mail), mail, user, wallet.Id);
