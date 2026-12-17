@@ -82,6 +82,15 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
         HttpStatusCode.Conflict,
         new InsufficientRefundablePool(irpe.Message, irpe.Required, irpe.Available)
       ),
+      PiiRevealMismatchException => this.Error(
+        HttpStatusCode.Forbidden,
+        new PiiRevealUsernameMismatch("The username does not match this user")
+      ),
+      PiiRevealRateLimitedException prle => this.RateLimited(prle),
+      PiiScopeNotApplicableException psna => this.Error(
+        HttpStatusCode.Conflict,
+        new PiiScopeNotApplicable(psna.Message, psna.Scope, psna.Status)
+      ),
       RefundGatewayUnavailableException rgue => this.Error(
         HttpStatusCode.ServiceUnavailable,
         new RefundGatewayUnavailable(rgue.Message)
@@ -108,6 +117,15 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
       ),
       _ => throw new AggregateException("Unhandled Exception", e),
     };
+  }
+
+  private ActionResult RateLimited(PiiRevealRateLimitedException e)
+  {
+    this.Response.Headers.RetryAfter = e.RetryAfterSeconds.ToString();
+    return this.Error(
+      HttpStatusCode.TooManyRequests,
+      new PiiRevealRateLimited(e.Message, e.RetryAfterSeconds, e.Limit, e.WindowMinutes)
+    );
   }
 
   private ActionResult<T> MapException<T>(Exception e)

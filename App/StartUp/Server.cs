@@ -104,7 +104,8 @@ public class Server(
     services
       .AddProblemDetailsService(errorPortal.CurrentValue, app.CurrentValue)
       .AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
-    services.AddControllers();
+    // PiiMaskingFilter: staff see customers' personal data masked on every endpoint
+    services.AddControllers(o => o.Filters.Add<App.Modules.Pii.PiiMaskingFilter>());
 
     services.AddEndpointsApiExplorer();
     services
