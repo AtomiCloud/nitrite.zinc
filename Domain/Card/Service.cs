@@ -134,8 +134,11 @@ public class CardService(
       return notPending;
     if (view.InProgress)
       return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.NotVerified, "The card is not verified yet");
-    if (!view.Succeeded || string.IsNullOrWhiteSpace(view.ConsentId))
+    if (!view.Succeeded)
       return Fail<SavedCard>(CardFailureKind.Invalid, CardCodes.NotVerified, "The card could not be verified");
+    // the payment went through but its consent is not visible yet: retryable, not a failure
+    if (string.IsNullOrWhiteSpace(view.ConsentId))
+      return Fail<SavedCard>(CardFailureKind.Conflict, CardCodes.NotVerified, "The card is not verified yet");
     return await this.CompleteWithConsent(userId, card, view.ConsentId);
   }
 

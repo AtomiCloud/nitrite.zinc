@@ -47,7 +47,8 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
         Metadata = new Dictionary<string, string> { ["setup_ref"] = setupRef, ["kind"] = "card_setup" },
         ReturnUrl = Text(brand?.CurrentValue.SiteUrl),
         Descriptor = Text(brand?.CurrentValue.Name),
-        PaymentMethodOptions = new AirwallexCardPaymentMethodOptions { Card = new AirwallexCardOptions { ThreeDsAction = "FORCE_3DS" } },
+        // no auto_capture: an amount-0 intent has nothing to capture and must end SUCCEEDED, not wait in REQUIRES_CAPTURE
+        PaymentMethodOptions = new AirwallexCardPaymentMethodOptions { Card = new AirwallexCardOptions { AutoCapture = null, ThreeDsAction = "FORCE_3DS" } },
       }
     );
     if (r.IsFailure())

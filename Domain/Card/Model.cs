@@ -83,7 +83,8 @@ public record SetupIntentView
 
   // REQUIRES_PAYMENT_METHOD | REQUIRES_CUSTOMER_ACTION | SUCCEEDED | CANCELLED ...
   public required string Status { get; init; }
-  public decimal Amount { get; init; }
+  // null = the gateway did not say: never taken for 0
+  public decimal? Amount { get; init; }
   public string? CustomerId { get; init; }
 
   // metadata.setup_ref of the intent

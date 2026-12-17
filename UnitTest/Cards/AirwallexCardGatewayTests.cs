@@ -230,7 +230,10 @@ public class AirwallexCardGatewayTests
     body.GetProperty("customer_id").GetString().Should().Be("cus_9");
     body.GetProperty("request_id").GetString().Should().Be("ssi_abc123");
     body.GetProperty("metadata").GetProperty("setup_ref").GetString().Should().Be("abc123");
-    body.GetProperty("payment_method_options").GetProperty("card").GetProperty("three_ds_action").GetString().Should().Be("FORCE_3DS");
+    var card = body.GetProperty("payment_method_options").GetProperty("card");
+    card.GetProperty("three_ds_action").GetString().Should().Be("FORCE_3DS");
+    // nothing to capture on an amount-0 intent: auto_capture is not sent at all
+    card.TryGetProperty("auto_capture", out _).Should().BeFalse();
   }
 
   [Fact]

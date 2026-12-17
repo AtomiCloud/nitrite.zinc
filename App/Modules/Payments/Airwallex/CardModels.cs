@@ -166,8 +166,10 @@ public record AirwallexCardPaymentMethodOptions
 public record AirwallexCardOptions
 {
   // CARD-V1: authorise now, capture when the ticket is bought
+  // null = not sent (the card-setup intent leaves capture to the gateway: there is nothing to capture)
   [JsonPropertyName("auto_capture")]
-  public bool AutoCapture { get; init; } = false;
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public bool? AutoCapture { get; init; } = false;
 
   // FORCE_3DS makes the hosted page run 3DS when the card is saved (without it the sandbox skips it); null = the gateway decides
   [JsonPropertyName("three_ds_action")]
@@ -284,8 +286,9 @@ public record AirwallexCardIntentRes
   [JsonPropertyName("request_id")]
   public string? RequestId { get; init; }
 
+  // null when the gateway did not state it (a card setup then fails closed: not "amount 0")
   [JsonPropertyName("amount")]
-  public decimal Amount { get; init; }
+  public decimal? Amount { get; init; }
 
   [JsonPropertyName("captured_amount")]
   public decimal CapturedAmount { get; init; }

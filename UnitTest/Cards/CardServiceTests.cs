@@ -272,8 +272,14 @@ public class CardServiceCompleteTests
     CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.SetupMismatch);
     h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { CustomerId = "cus_u2" };
     CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.ConsentMismatch);
+    // paid but its consent is not visible yet: retryable (409), never a failure
     h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { ConsentId = null };
-    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.NotVerified);
+    var notYet = CardHarness.Err(await h.Service.Complete("u1", setup.Id));
+    notYet.Code.Should().Be(CardCodes.NotVerified);
+    notYet.Kind.Should().Be(CardFailureKind.Conflict);
+    // the gateway did not state the amount: never taken for 0
+    h.Gateway.SetupIntents[setup.IntentId!] = Ok() with { Amount = null };
+    CardHarness.Err(await h.Service.Complete("u1", setup.Id)).Code.Should().Be(CardCodes.SetupMismatch);
     h.Repo.Cards.Single(x => x.Id == setup.Id).Status.Should().Be(SavedCardStatus.Pending);
 
     // all fine -> activates
