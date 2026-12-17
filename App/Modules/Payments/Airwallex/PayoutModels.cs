@@ -4,8 +4,8 @@ namespace App.Modules.Payments.Airwallex;
 
 // Payouts: beneficiaries and transfers (POC). Field names follow the Airwallex payouts docs
 // (https://www.airwallex.com/docs/api/payouts/beneficiaries, .../transfers). The SG PayNow routing values
-// ('paynow_id', local_clearing_system) follow BunnyBooker's live integration and are NOT yet confirmed against the
-// account's beneficiary form schema (the demo key cannot read it): see scripts/airwallex-probe/paynow-payout.ts.
+// ('phone_number' + "+65-XXXXXXXX" + FAST) are verified on the Airwallex demo account, 17 Dec 2026; the form schema does
+// not list them (only bank accounts), the API validates them: see scripts/airwallex-probe/paynow-payout.ts.
 
 public record AirwallexCreateBeneficiaryReq
 {
@@ -132,6 +132,7 @@ public record AirwallexPayoutRes
   [JsonPropertyName("failure")]
   public AirwallexPayoutFailure? Failure { get; init; }
 
+  // e.g. INCORRECT_ROUTING (the type) with failure_reason "90701: Account closed" as the detail
   public string? FailureCode => this.Failure?.Code ?? this.FailureType ?? this.FailureReason;
 }
 

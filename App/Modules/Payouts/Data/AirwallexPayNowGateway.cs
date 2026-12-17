@@ -32,7 +32,7 @@ public class AirwallexPayNowGateway(AirWallexClient client, PayNowPayoutOptions?
           {
             AccountName = payee.LegalName,
             AccountRoutingType1 = o.RoutingType,
-            AccountRoutingValue1 = payee.Mobile,
+            AccountRoutingValue1 = PayNowMobile.ToProxy(payee.Mobile),
             LocalClearingSystem = o.LocalClearingSystem,
           },
         },
@@ -83,6 +83,7 @@ public class AirwallexPayNowGateway(AirWallexClient client, PayNowPayoutOptions?
         Status = t.Status,
         Outcome = PayNowStatuses.Map(t.Status),
         FailureCode = PayNowStatuses.Map(t.Status) == PayoutOutcome.Failed ? t.FailureCode ?? "unknown" : null,
+        FailureDetail = PayNowStatuses.Map(t.Status) == PayoutOutcome.Failed ? t.FailureReason : null,
         Fee = t.FeeAmount,
       };
 
@@ -104,11 +105,11 @@ public class AirwallexPayNowGateway(AirWallexClient client, PayNowPayoutOptions?
 // what must be agreed with the account (confirmed by the beneficiary form schema once the key may read it)
 public class PayNowPayoutOptions
 {
-  // BunnyBooker's live value for a PayNow mobile ID
-  public string RoutingType { get; set; } = "paynow_id";
+  // Sandbox-verified 17 Dec 2026 (and the owner's live portal payouts): phone_number + "+65-XXXXXXXX" + FAST.
+  // "paynow_id" (BunnyBooker's API rail) is rejected: "paynow_id is not a valid type".
+  public string RoutingType { get; set; } = "phone_number";
 
-  // null = let the gateway choose (the owner uses FAST in the portal)
-  public string? LocalClearingSystem { get; set; }
+  public string? LocalClearingSystem { get; set; } = "FAST";
 
   // the API value of the portal's 'Business expenses'
   public string Reason { get; set; } = "business_expenses";

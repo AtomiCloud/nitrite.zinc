@@ -40,6 +40,9 @@ public record PayNowTransfer
 
   // why it failed (the gateway's failure code), when it did
   public string? FailureCode { get; init; }
+
+  // the gateway's human text for the failure (e.g. "90701: Account closed")
+  public string? FailureDetail { get; init; }
   public decimal? Fee { get; init; }
 }
 
@@ -107,6 +110,9 @@ public static class PayNowMobile
       return null;
     return "+65" + digits;
   }
+
+  // The form the gateway accepts as a PayNow phone proxy (sandbox-verified): "+65-91234567" (the other forms give error 092)
+  public static string ToProxy(string e164) => e164.Length == 11 && e164.StartsWith("+65", StringComparison.Ordinal) ? "+65-" + e164[3..] : e164;
 
   // "+65 ••••4567": the last four digits only (for emails and logs)
   public static string Mask(string e164) => e164.Length >= 4 ? $"+65 ••••{e164[^4..]}" : "+65 ••••";

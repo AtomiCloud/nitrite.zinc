@@ -58,7 +58,7 @@ for (const clearing of [undefined, 'PAYNOW', 'FAST']) {
 show('balances', await call('GET', '/balances/current'));
 
 // 2. beneficiary with the documented/assumed PayNow shape, test mobile only
-const mobile = process.env.TEST_PAYNOW_MOBILE ?? '+6591234567';
+const mobile = process.env.TEST_PAYNOW_MOBILE ?? '+65-91234567';
 const ben = await call('POST', '/beneficiaries/create', {
   beneficiary: {
     entity_type: 'PERSONAL',
@@ -68,7 +68,7 @@ const ben = await call('POST', '/beneficiaries/create', {
       account_currency: 'SGD',
       account_name: 'Test Recipient',
       bank_country_code: 'SG',
-      account_routing_type1: process.env.ROUTING_TYPE ?? 'paynow_id',
+      account_routing_type1: process.env.ROUTING_TYPE ?? 'phone_number',
       account_routing_value1: mobile,
       ...(process.env.CLEARING ? { local_clearing_system: process.env.CLEARING } : {}),
     },

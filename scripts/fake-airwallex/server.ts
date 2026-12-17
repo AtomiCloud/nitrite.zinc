@@ -326,7 +326,10 @@ export function startFake(opts: FakeOptions) {
       const bank = body.beneficiary?.bank_details ?? {};
       if (!body.beneficiary?.first_name || !body.beneficiary?.last_name || !bank.account_name)
         return err(400, 'validation_failed', 'name is required');
-      if (bank.account_routing_type1 !== 'paynow_id' || !/^\+65[89]\d{7}$/.test(String(bank.account_routing_value1)))
+      if (
+        bank.account_routing_type1 !== 'phone_number' ||
+        !/^\+65-[89]\d{7}$/.test(String(bank.account_routing_value1))
+      )
         return err(400, 'validation_failed', 'invalid proxy id');
       const b = { beneficiary_id: uid('ben'), beneficiary: body.beneficiary };
       beneficiaries.set(b.beneficiary_id, b);

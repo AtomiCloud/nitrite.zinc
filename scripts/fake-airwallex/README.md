@@ -17,14 +17,14 @@ Env: `FAKE_AIRWALLEX_PORT` (9988), `FAKE_AIRWALLEX_WEBHOOK_KEY` (`local-fake-web
 
 ## Outcome by card last4
 
-| last4  | behaviour                                              |
-| ------ | ------------------------------------------------------ |
-| `4242` | approve; capture and refund succeed                    |
+| last4  | behaviour                                                      |
+| ------ | -------------------------------------------------------------- |
+| `4242` | approve; capture and refund succeed                            |
 | `0002` | confirm declined: HTTP 200, failed attempt (`issuer_declined`) |
-| `9995` | confirm declined: HTTP 400 `issuer_declined`           |
-| `3220` | confirm `REQUIRES_CUSTOMER_ACTION` (soft decline)      |
-| `0119` | confirm sleeps `FAKE_AIRWALLEX_SLOW_MS`, then approves |
-| `0341` | capture refused                                        |
+| `9995` | confirm declined: HTTP 400 `issuer_declined`                   |
+| `3220` | confirm `REQUIRES_CUSTOMER_ACTION` (soft decline)              |
+| `0119` | confirm sleeps `FAKE_AIRWALLEX_SLOW_MS`, then approves         |
+| `0341` | capture refused                                                |
 
 ## Test hooks
 

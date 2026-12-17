@@ -31,6 +31,9 @@ public class PayNowMobileAndReferenceTests
   public void ThingsThatAreNotAPayNowMobileAreRefused(string? raw) => PayNowMobile.Normalize(raw).Should().BeNull();
 
   [Fact]
+  public void TheGatewayProxyFormIsPlus65DashEightDigits() => PayNowMobile.ToProxy("+6591234567").Should().Be("+65-91234567");
+
+  [Fact]
   public void MaskShowsOnlyTheLastFourDigits() => PayNowMobile.Mask("+6591234567").Should().Be("+65 ••••4567");
 
   [Fact]
@@ -293,8 +296,9 @@ public class AirwallexPayNowGatewayTests
     bank.GetProperty("account_name").GetString().Should().Be("Tan Mei Ling");
     bank.GetProperty("bank_country_code").GetString().Should().Be("SG");
     bank.GetProperty("account_currency").GetString().Should().Be("SGD");
-    bank.GetProperty("account_routing_type1").GetString().Should().Be("paynow_id");
-    bank.GetProperty("account_routing_value1").GetString().Should().Be("+6591234567");
+    bank.GetProperty("account_routing_type1").GetString().Should().Be("phone_number");
+    bank.GetProperty("account_routing_value1").GetString().Should().Be("+65-91234567");
+    bank.GetProperty("local_clearing_system").GetString().Should().Be("FAST");
   }
 
   [Fact]
@@ -364,10 +368,11 @@ public class AirwallexPayNowGatewayTests
   [Fact]
   public async Task AFailedTransferKeepsTheGatewaysFailureCode()
   {
-    var (g, _) = Make((_, _) => Json("""{"id":"trf_1","request_id":"ssp_r_1","status":"FAILED","failure_type":"BENEFICIARY_NAME_MISMATCH"}"""));
+    var (g, _) = Make((_, _) => Json("""{"id":"trf_1","request_id":"ssp_r_1","status":"FAILED","failure_type":"INCORRECT_ROUTING","failure_reason":"90701: Account closed"}"""));
     var t = (await g.GetTransfer("trf_1")).SuccessOrDefault()!;
     t.Outcome.Should().Be(PayoutOutcome.Failed);
-    t.FailureCode.Should().Be("BENEFICIARY_NAME_MISMATCH");
+    t.FailureCode.Should().Be("INCORRECT_ROUTING");
+    t.FailureDetail.Should().Be("90701: Account closed");
   }
 
   [Fact]
