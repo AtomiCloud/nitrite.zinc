@@ -34,6 +34,7 @@ public class AirwallexCardApiException(
   public static readonly string[] ReplayCodes =
   [
     "duplicate_request",
+    "duplicate_request_id",
     "invalid_status_for_operation",
   ];
 
@@ -66,7 +67,8 @@ public partial class AirWallexClient
   // only codes WE know are logged / kept; anything else becomes "other" (never provider free text)
   private static readonly HashSet<string> KnownCodes =
   [
-    "duplicate_request", "invalid_status_for_operation", "capture_declined", "issuer_declined", "do_not_honor",
+    "duplicate_request", "duplicate_request_id", "balance_insufficient", "amount_above_transfer_method_limit", "payment_method_not_allowed", "validation_failed",
+    "invalid_status_for_operation", "capture_declined", "issuer_declined", "do_not_honor",
     "card_declined", "insufficient_funds", "resource_not_found", "amount_above_limit", "validation_error",
     "unauthorized", "forbidden", "too_many_requests", "internal_error", "auth_failed", "resource_already_exists",
   ];
