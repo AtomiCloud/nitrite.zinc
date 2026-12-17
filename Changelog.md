@@ -1,3 +1,10 @@
+## [1.80.3](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.2...v1.80.3) (2026-12-17)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **card:** read the 3DS outcome from the consent's initial payment attempt; Require3ds flag; refuse a card setup for an unregistered user before any gateway call ([#32](https://github.com/AtomiCloud/nitrite.zinc/issues/32)) ([227960b](https://github.com/AtomiCloud/nitrite.zinc/commit/227960bd3938605bdec30220ed4a63feaeb5236b))
+
 ## [1.80.2](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.80.1...v1.80.2) (2026-12-16)
 
 
