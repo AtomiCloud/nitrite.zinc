@@ -35,7 +35,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_PiiRevealAudits_ActorUserId_CreatedAt",
                 table: "PiiRevealAudits",
-                columns: new[] { "ActorUserId", "CreatedAt" });
+                columns: ["ActorUserId", "CreatedAt"]);
 
             migrationBuilder.CreateIndex(
                 name: "IX_PiiRevealAudits_CreatedAt",
@@ -45,7 +45,7 @@ namespace App.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_PiiRevealAudits_SubjectUserId_CreatedAt",
                 table: "PiiRevealAudits",
-                columns: new[] { "SubjectUserId", "CreatedAt" });
+                columns: ["SubjectUserId", "CreatedAt"]);
 
             // append-only: the app (and staff) can add audit rows but never edit or
             // delete one. Both objects are dropped again in Down.

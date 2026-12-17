@@ -122,6 +122,6 @@ public static class PiiMask
     var e = StringInfo.GetTextElementEnumerator(value);
     while (e.MoveNext())
       result.Add((string)e.Current);
-    return result.ToArray();
+    return [.. result];
   }
 }

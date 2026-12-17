@@ -49,19 +49,16 @@ public class PiiRevealService(
       return attempt.FailureOrDefault()!;
 
     var done = attempt.SuccessOrDefault()!;
-    switch (done.Audit.Record.Outcome)
+    return done.Audit.Record.Outcome switch
     {
-      case PiiRevealOutcome.Success:
-        return await this.Load(request.SubjectUserId);
-      case PiiRevealOutcome.RateLimited:
-        return new PiiRevealRateLimitedException(
-          (int)Math.Ceiling((done.RetryAfter ?? PiiRevealPolicy.AttemptWindow).TotalSeconds),
-          PiiRevealPolicy.AttemptLimit,
-          (int)PiiRevealPolicy.AttemptWindow.TotalMinutes
-        );
-      default:
-        return new PiiRevealMismatchException();
-    }
+      PiiRevealOutcome.Success => await this.Load(request.SubjectUserId),
+      PiiRevealOutcome.RateLimited => (Result<PiiReveal>)new PiiRevealRateLimitedException(
+                (int)Math.Ceiling((done.RetryAfter ?? PiiRevealPolicy.AttemptWindow).TotalSeconds),
+                PiiRevealPolicy.AttemptLimit,
+                (int)PiiRevealPolicy.AttemptWindow.TotalMinutes
+              ),
+      _ => (Result<PiiReveal>)new PiiRevealMismatchException(),
+    };
   }
 
   // exact: ordinal, case-sensitive; only the ends of what was typed are trimmed.

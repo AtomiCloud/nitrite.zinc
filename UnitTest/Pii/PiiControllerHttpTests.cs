@@ -127,14 +127,14 @@ public class PiiControllerHttpTests : IAsyncLifetime
   [Fact]
   public async Task Reveal_of_an_unknown_user_returns_the_same_403_body_as_a_wrong_username()
   {
-    var wrong = await this.Reveal("nope");
+    var (Status, Body, Raw, Response) = await this.Reveal("nope");
     var unknown = await this.Reveal("nope", subject: "ghost-9");
 
     unknown.Status.Should().Be(403);
     // everything but the per-request trace id is identical
-    string Shape(JsonElement e) =>
+    static string Shape(JsonElement e) =>
       string.Join("|", e.GetProperty("type").GetString(), e.GetProperty("title").GetString(), e.GetProperty("detail").GetString(), e.GetProperty("data").GetRawText());
-    Shape(unknown.Body).Should().Be(Shape(wrong.Body));
+    Shape(unknown.Body).Should().Be(Shape(Body));
   }
 
   [Fact]
@@ -246,13 +246,13 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.clock.Advance(TimeSpan.FromHours(1));
     await this.host.Send(HttpMethod.Post, $"/api/v1.0/Withdrawal/{Guid.NewGuid()}/payout-details", PiiKit.Other, "admin");
 
-    var bySubject = await this.host.Get($"/api/v1.0/Admin/pii-audit?subjectUserId={PiiKit.Victim}", PiiKit.Staff, "admin");
+    var (Status, Body, Raw, Response) = await this.host.Get($"/api/v1.0/Admin/pii-audit?subjectUserId={PiiKit.Victim}", PiiKit.Staff, "admin");
     var byActor = await this.host.Get($"/api/v1.0/Admin/pii-audit?actorUserId={PiiKit.Other}", PiiKit.Staff, "admin");
     var byKind = await this.host.Get("/api/v1.0/Admin/pii-audit?kind=ManualPayout", PiiKit.Staff, "admin");
     var byTime = await this.host.Get("/api/v1.0/Admin/pii-audit?from=2026-12-17T03:30:00Z", PiiKit.Staff, "admin");
     var none = await this.host.Get("/api/v1.0/Admin/pii-audit?actorUserId=nobody", PiiKit.Staff, "admin");
 
-    bySubject.Body.GetProperty("total").GetInt32().Should().Be(2);
+    Body.GetProperty("total").GetInt32().Should().Be(2);
     byActor.Body.GetProperty("total").GetInt32().Should().Be(1);
     byKind.Body.GetProperty("items")[0].GetProperty("withdrawalId").ValueKind.Should().Be(JsonValueKind.String);
     byTime.Body.GetProperty("total").GetInt32().Should().Be(1);
@@ -273,12 +273,12 @@ public class PiiControllerHttpTests : IAsyncLifetime
   [Fact]
   public async Task Audit_list_is_admin_only_and_read_only()
   {
-    var owner = await this.host.Get("/api/v1.0/Admin/pii-audit", PiiKit.Victim, "");
+    var (Status, Body, Raw, Response) = await this.host.Get("/api/v1.0/Admin/pii-audit", PiiKit.Victim, "");
     var tin = await this.host.Get("/api/v1.0/Admin/pii-audit", "tin-bot", "tin");
     var put = await this.host.Send(HttpMethod.Put, "/api/v1.0/Admin/pii-audit", PiiKit.Staff, "admin", new { });
     var del = await this.host.Send(HttpMethod.Delete, "/api/v1.0/Admin/pii-audit", PiiKit.Staff, "admin");
 
-    owner.Status.Should().Be(403);
+    Status.Should().Be(403);
     tin.Status.Should().Be(403);
     put.Status.Should().BeOneOf(404, 405);
     del.Status.Should().BeOneOf(404, 405);
@@ -317,12 +317,12 @@ public class PiiControllerHttpTests : IAsyncLifetime
   [Fact]
   public async Task Payout_details_is_admin_only()
   {
-    var owner = await this.host.Send(HttpMethod.Post, $"/api/v1.0/Withdrawal/{Guid.NewGuid()}/payout-details", PiiKit.Victim, "");
+    var (Status, Body, Raw, Response) = await this.host.Send(HttpMethod.Post, $"/api/v1.0/Withdrawal/{Guid.NewGuid()}/payout-details", PiiKit.Victim, "");
     var tin = await this.host.Send(HttpMethod.Post, $"/api/v1.0/Withdrawal/{Guid.NewGuid()}/payout-details", "tin-bot", "tin");
 
-    owner.Status.Should().Be(403);
+    Status.Should().Be(403);
     tin.Status.Should().Be(403);
-    owner.Raw.Should().NotContain("91234567");
+    Raw.Should().NotContain("91234567");
   }
 
   [Fact]
@@ -368,12 +368,12 @@ public class PiiControllerHttpTests : IAsyncLifetime
   [Fact]
   public async Task Booking_access_is_admin_only()
   {
-    var owner = await this.host.Send(
+    var (Status, Body, Raw, Response) = await this.host.Send(
       HttpMethod.Post, $"/api/v1.0/Booking/{Guid.NewGuid()}/pii/access", PiiKit.Victim, "", new { purpose = "ticket_repair" });
     var tin = await this.host.Send(
       HttpMethod.Post, $"/api/v1.0/Booking/{Guid.NewGuid()}/pii/access", "tin-bot", "tin", new { purpose = "ticket_repair" });
 
-    owner.Status.Should().Be(403);
+    Status.Should().Be(403);
     tin.Status.Should().Be(403);
   }
 }

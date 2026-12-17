@@ -176,10 +176,10 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   [Fact]
   public async Task Refund_worklist_is_masked_for_an_admin_and_real_on_the_machine_route()
   {
-    var admin = await this.host.Get("/api/v1.0/Booking/refund", PiiKit.Staff, Admin);
+    var (Status, Body, Raw, Response) = await this.host.Get("/api/v1.0/Booking/refund", PiiKit.Staff, Admin);
     var machine = await this.host.Get("/api/v1.0/Booking/machine/refund", "tin-bot", Tin);
 
-    admin.Body[0].GetProperty("passenger").GetProperty("fullName").GetString().Should().Be(MaskedName);
+    Body[0].GetProperty("passenger").GetProperty("fullName").GetString().Should().Be(MaskedName);
     machine.Body[0].GetProperty("passenger").GetProperty("fullName").GetString().Should().Be(PiiKit.VictimName);
     machine.Body[0].GetProperty("passenger").GetProperty("passportNumber").GetString().Should().Be(PiiKit.VictimPassport);
   }
@@ -199,10 +199,10 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   [Fact]
   public async Task User_detail_masks_the_email_for_an_admin_and_not_for_the_user()
   {
-    var admin = await this.host.Get($"/api/v1.0/User/{PiiKit.Victim}", PiiKit.Staff, Admin);
+    var (Status, Body, Raw, Response) = await this.host.Get($"/api/v1.0/User/{PiiKit.Victim}", PiiKit.Staff, Admin);
     var owner = await this.host.Get($"/api/v1.0/User/{PiiKit.Victim}", PiiKit.Victim, NoRole);
 
-    admin.Body.GetProperty("principal").GetProperty("email").GetString().Should().Be(MaskedEmail);
+    Body.GetProperty("principal").GetProperty("email").GetString().Should().Be(MaskedEmail);
     owner.Body.GetProperty("principal").GetProperty("email").GetString().Should().Be(PiiKit.VictimEmail);
   }
 
@@ -271,11 +271,11 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   [Fact]
   public async Task Withdrawal_search_masks_the_paynow_number_for_an_admin_and_not_for_its_owner()
   {
-    var admin = await this.host.Get($"/api/v1.0/Withdrawal?userId={PiiKit.Victim}", PiiKit.Staff, Admin);
+    var (Status, Body, Raw, Response) = await this.host.Get($"/api/v1.0/Withdrawal?userId={PiiKit.Victim}", PiiKit.Staff, Admin);
     var owner = await this.host.Get($"/api/v1.0/Withdrawal?userId={PiiKit.Victim}", PiiKit.Victim, NoRole);
     var machine = await this.host.Get("/api/v1.0/Withdrawal/machine", "tin-bot", Tin);
 
-    admin.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("******67");
+    Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("******67");
     owner.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
     machine.Body[0].GetProperty("record").GetProperty("payNowNumber").GetString().Should().Be("91234567");
   }
@@ -320,10 +320,10 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   {
     var path = $"/api/v1.0/Wallet/{Guid.NewGuid()}?userId={PiiKit.Victim}";
 
-    var admin = await this.host.Get(path, PiiKit.Staff, Admin);
+    var (Status, Body, Raw, Response) = await this.host.Get(path, PiiKit.Staff, Admin);
     var owner = await this.host.Get(path, PiiKit.Victim, NoRole);
 
-    admin.Body.GetProperty("user").GetProperty("email").GetString().Should().Be(MaskedEmail);
+    Body.GetProperty("user").GetProperty("email").GetString().Should().Be(MaskedEmail);
     owner.Body.GetProperty("user").GetProperty("email").GetString().Should().Be(PiiKit.VictimEmail);
   }
 
@@ -359,10 +359,10 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
   [Fact]
   public async Task Masked_responses_keep_exactly_the_same_json_fields_as_unmasked_ones()
   {
-    var admin = await this.host.Get($"/api/v1.0/Booking?userId={PiiKit.Victim}", PiiKit.Staff, Admin);
+    var (Status, Body, Raw, Response) = await this.host.Get($"/api/v1.0/Booking?userId={PiiKit.Victim}", PiiKit.Staff, Admin);
     var owner = await this.host.Get($"/api/v1.0/Booking?userId={PiiKit.Victim}", PiiKit.Victim, NoRole);
 
-    Fields(admin.Body[0]).Should().Equal(Fields(owner.Body[0]));
+    Fields(Body[0]).Should().Equal(Fields(owner.Body[0]));
   }
 
   private static string[] Fields(JsonElement e) =>

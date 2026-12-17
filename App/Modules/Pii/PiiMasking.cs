@@ -1,9 +1,9 @@
+using App.Modules.Announcements.API.V1;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Passengers.API.V1;
 using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Modules.Withdrawals.API.V1;
-using App.Modules.Announcements.API.V1;
 using Domain.Pii;
 
 namespace App.Modules.Pii;
