@@ -163,6 +163,8 @@ public class MainDbContext(
     user.Property(x => x.ExtraRoles).HasDefaultValueSql("'{}'::text[]");
     // existing users keep receiving booking emails
     user.Property(x => x.EmailNotifications).HasDefaultValue(true);
+    // existing users have NOT opted in to marketing
+    user.Property(x => x.MarketingConsent).HasDefaultValue(false);
 
     var passenger = modelBuilder.Entity<PassengerData>();
     passenger.HasIndex(x => new { x.UserId, x.PassportNumber }).IsUnique();

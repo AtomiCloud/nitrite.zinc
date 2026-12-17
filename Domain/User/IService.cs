@@ -24,5 +24,9 @@ public interface IUserService
   // user-controlled booking-email opt-out; null when no such (or a wiped) user
   Task<Result<UserPrincipal?>> SetEmailNotifications(string id, bool enabled);
 
+  // opt-in marketing consent (DurianCloud network); records the change time;
+  // null when no such (or a wiped) user
+  Task<Result<UserPrincipal?>> SetMarketingConsent(string id, bool enabled);
+
   Task<Result<Unit?>> Delete(string id);
 }

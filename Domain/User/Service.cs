@@ -49,6 +49,11 @@ public class UserService(IUserRepository repo) : IUserService
     return repo.SetEmailNotifications(id, enabled);
   }
 
+  public Task<Result<UserPrincipal?>> SetMarketingConsent(string id, bool enabled)
+  {
+    return repo.SetMarketingConsent(id, enabled);
+  }
+
   public Task<Result<Unit?>> Delete(string id)
   {
     return repo.Delete(id);

@@ -11,7 +11,8 @@ public static class UserMapper
   public static UserPrincipalRes ToRes(this UserPrincipal userPrincipal) =>
     new(userPrincipal.Id, userPrincipal.Record.Username, userPrincipal.Record.Email,
       userPrincipal.Record.EmailVerified, userPrincipal.Record.Roles,
-      userPrincipal.Record.ExtraRoles, userPrincipal.Record.EmailNotifications);
+      userPrincipal.Record.ExtraRoles, userPrincipal.Record.EmailNotifications,
+      userPrincipal.Record.MarketingConsent, userPrincipal.Record.MarketingConsentAt);
 
   public static UserRes ToRes(this User user) => new(user.Principal.ToRes(), user.Wallet.ToRes());
 
@@ -42,6 +43,9 @@ public static class UserMapper
       Email = token.Email,
       EmailVerified = token.EmailVerified,
       Roles = token.Roles,
+      // opt-in: absent/null means NOT consented; the stamp is the decision time
+      MarketingConsent = req.MarketingConsent ?? false,
+      MarketingConsentAt = req.MarketingConsent == true ? DateTime.UtcNow : null,
     };
 
   public static UserRecord ToRecord(this UpdateUserReq req, UserToken token) =>

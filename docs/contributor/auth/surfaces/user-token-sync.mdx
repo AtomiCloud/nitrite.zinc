@@ -21,3 +21,13 @@ related:
 - A validated ID token supplies email and email verification.
 - The current authenticated bearer's roles supply the persisted mirror, so an older body token cannot restore stale privileges.
 - Body tokens are optional. An invalid supplied token returns 401.
+
+## Marketing consent
+
+Marketing consent is opt-in marketing about other products by DurianCloud and its network. It is separate from the Terms and from the transactional `emailNotifications` (booking emails).
+
+- `POST /api/v1/User` accepts an optional `marketingConsent` bool. Absent or `null` means `false`. A `true` also records `marketingConsentAt`.
+- `PUT /api/v1/User/{id}` (the token sync) never reads or writes it, so a sync can never reset or grant consent.
+- `PUT /api/v1/User/{id}/marketing-consent` with `{"enabled": true|false}` changes it. The user or an admin may call it. It is idempotent: repeating the same value keeps the original `marketingConsentAt`. Returns the user principal, or 404 for an unknown or wiped user.
+- The user principal carries `marketingConsent` (default `false`) and `marketingConsentAt` (UTC time of the last change, `null` if never decided).
+- An account wipe withdraws consent.

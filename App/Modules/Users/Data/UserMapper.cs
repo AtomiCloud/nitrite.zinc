@@ -14,6 +14,8 @@ public static class UserMapper
       Roles = principal.Roles,
       ExtraRoles = principal.ExtraRoles,
       EmailNotifications = principal.EmailNotifications,
+      MarketingConsent = principal.MarketingConsent,
+      MarketingConsentAt = principal.MarketingConsentAt,
     };
 
   public static UserPrincipal ToPrincipal(this UserData data) =>
@@ -43,6 +45,8 @@ public static class UserMapper
       Roles = record.Roles,
       ExtraRoles = record.ExtraRoles,
       EmailNotifications = record.EmailNotifications,
+      MarketingConsent = record.MarketingConsent,
+      MarketingConsentAt = record.MarketingConsentAt,
     };
 
   public static UserData Update(this UserData data, UserRecord record)
@@ -56,6 +60,8 @@ public static class UserMapper
     // admin-granted roles) — copying it here would silently wipe them
     // EmailNotifications is likewise never copied: the token sync knows
     // nothing about it and would reset a user's opt-out to the default
+    // MarketingConsent/MarketingConsentAt likewise: consent is never inferred
+    // from a token sync, only written by registration and the dedicated flow
     return data;
   }
 }
