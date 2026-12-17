@@ -12,8 +12,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using UserMapper = App.Modules.Users.API.V1.UserMapper;
 using DataMapper = App.Modules.Users.Data.UserMapper;
+using UserMapper = App.Modules.Users.API.V1.UserMapper;
 
 namespace UnitTest.Users;
 
