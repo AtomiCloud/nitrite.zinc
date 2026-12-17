@@ -40,6 +40,9 @@ export function startFake(opts: FakeOptions) {
   const consents = new Map<string, Json>();
   const intents = new Map<string, Json>();
   const refunds = new Map<string, Json>();
+  // payouts (transfers to a PayNow mobile): beneficiaries + transfers
+  const beneficiaries = new Map<string, Json>();
+  const transfers = new Map<string, Json>();
   const log: Json[] = [];
 
   const reply = (status: number, body: unknown) =>
@@ -65,7 +68,7 @@ export function startFake(opts: FakeOptions) {
   }
 
   async function sendWebhook(name: string, objectId: string) {
-    const object = intents.get(objectId) ?? refunds.get(objectId) ?? consents.get(objectId);
+    const object = intents.get(objectId) ?? refunds.get(objectId) ?? consents.get(objectId) ?? transfers.get(objectId);
     if (!object) return { ok: false, status: 404, error: `no object ${objectId}` };
     // refund.failed: the gateway itself failed the refund (e.g. its balance could not fund it)
     if (name === 'refund.failed' && refunds.has(objectId)) {
@@ -318,6 +321,64 @@ export function startFake(opts: FakeOptions) {
       return reply(200, { has_more: false, items });
     }
 
+    // ---- payouts: beneficiaries + transfers ----
+    if (m === 'POST' && p === '/api/v1/beneficiaries/create') {
+      const bank = body.beneficiary?.bank_details ?? {};
+      if (!body.beneficiary?.first_name || !body.beneficiary?.last_name || !bank.account_name)
+        return err(400, 'validation_failed', 'name is required');
+      if (
+        bank.account_routing_type1 !== 'phone_number' ||
+        !/^\+65-[89]\d{7}$/.test(String(bank.account_routing_value1))
+      )
+        return err(400, 'validation_failed', 'invalid proxy id');
+      const b = { beneficiary_id: uid('ben'), beneficiary: body.beneficiary };
+      beneficiaries.set(b.beneficiary_id, b);
+      return reply(201, b);
+    }
+    if (m === 'POST' && p === '/api/v1/transfers/create') {
+      if ([...transfers.values()].some(t => t.request_id === body.request_id))
+        return err(400, 'duplicate_request_id', 'request id already used');
+      if (!beneficiaries.has(body.beneficiary_id)) return err(400, 'validation_failed', 'unknown beneficiary');
+      if (!(body.transfer_amount > 0)) return err(400, 'validation_failed', 'amount must be positive');
+      if (String(body.reference ?? '').length > Number(process.env.FAKE_PAYOUT_REF_MAX ?? 140))
+        return err(400, 'validation_failed', 'reference too long');
+      if (body.transfer_amount > 5000) return err(400, 'balance_insufficient', 'not enough balance');
+      const t = {
+        id: uid('trf'),
+        request_id: body.request_id,
+        status: 'PROCESSING',
+        beneficiary_id: body.beneficiary_id,
+        transfer_amount: body.transfer_amount,
+        transfer_currency: body.transfer_currency,
+        reference: body.reference,
+        remarks: body.remarks,
+        fee_amount: 0,
+        created_at: now(),
+        updated_at: now(),
+      };
+      transfers.set(t.id, t);
+      return reply(201, t);
+    }
+    if (m === 'GET' && p === '/api/v1/transfers') {
+      const rid = url.searchParams.get('request_id');
+      return reply(200, { has_more: false, items: [...transfers.values()].filter(t => !rid || t.request_id === rid) });
+    }
+    if ((g = p.match(/^\/api\/v1\/transfers\/([^/]+)$/)) && m === 'GET') {
+      const t = transfers.get(g[1]);
+      return t ? reply(200, t) : err(404, 'resource_not_found', 'transfer not found');
+    }
+    // test hook (stands in for Airwallex's /simulation/transfers/{id}/transition): move a transfer and send the webhook
+    if ((g = p.match(/^\/_fake\/transfers\/([^/]+)\/transition$/)) && m === 'POST') {
+      const t = transfers.get(g[1]);
+      if (!t) return err(404, 'resource_not_found', 'transfer not found');
+      t.status = String(body.status).toUpperCase();
+      if (body.failureType) t.failure_type = body.failureType;
+      t.updated_at = now();
+      const r =
+        body.webhook === false ? { ok: true } : await sendWebhook('payout.transfer.' + t.status.toLowerCase(), t.id);
+      return reply(200, { transfer: t, webhook: r });
+    }
+
     // ---- test hooks ----
     if (m === 'POST' && p === '/_fake/cards') {
       const cust = customers.get(body.customerId);
@@ -408,7 +469,7 @@ export function startFake(opts: FakeOptions) {
     }
     if (m === 'GET' && p === '/_fake/log') return reply(200, log);
     if (m === 'POST' && p === '/_fake/reset') {
-      for (const mp of [customers, consents, intents, refunds, inflight]) mp.clear();
+      for (const mp of [customers, consents, intents, refunds, inflight, beneficiaries, transfers]) mp.clear();
       log.length = 0;
       return reply(200, {});
     }
