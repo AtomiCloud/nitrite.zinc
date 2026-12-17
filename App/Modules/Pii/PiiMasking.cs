@@ -102,27 +102,64 @@ public static class PiiMasking
         PayNowNumber = PiiMask.Phone(r.PayNowNumber),
       };
 
-  // Dispatch on the response body's runtime type. Unknown types pass through
-  // untouched (they carry no personal data — see PiiInventoryTests).
-  public static object Apply(object value, string? viewer, string? subjectHint) =>
-    value switch
-    {
-      BookingPrincipalRes v => v.For(viewer),
-      BookingRes v => v.For(viewer),
-      UserPrincipalRes v => v.For(viewer),
-      UserRes v => v.For(viewer),
-      PassengerPrincipalRes v => v.For(viewer),
-      PassengerRes v => v.For(viewer),
-      WalletRes v => v.For(viewer),
-      WithdrawalPrincipalRes v => v.For(viewer, subjectHint),
-      WithdrawalRes v => v.For(viewer),
-      PartnerUserRes v => v.For(viewer),
-      AnnouncementSentRes v => v.For(viewer),
-      IEnumerable<BookingPrincipalRes> v => v.Select(x => x.For(viewer)).ToArray(),
-      IEnumerable<UserPrincipalRes> v => v.Select(x => x.For(viewer)).ToArray(),
-      IEnumerable<PassengerPrincipalRes> v => v.Select(x => x.For(viewer)).ToArray(),
-      IEnumerable<WithdrawalPrincipalRes> v => v.Select(x => x.For(viewer, subjectHint)).ToArray(),
-      IEnumerable<PartnerUserRes> v => v.Select(x => x.For(viewer)).ToArray(),
-      _ => value,
-    };
+  // THE list of response shapes that carry (or contain) personal data, each with
+  // its per-viewer masking. Apply dispatches on it and PiiInventoryTests walks
+  // every controller action's return type against it, so a new endpoint that
+  // returns one of these is masked, and a new PII-carrying shape that is not
+  // listed here fails the build's tests.
+  private static readonly Dictionary<Type, Func<object, string?, string?, object>> Handlers = new()
+  {
+    [typeof(BookingPrincipalRes)] = (v, viewer, _) => ((BookingPrincipalRes)v).For(viewer),
+    [typeof(BookingRes)] = (v, viewer, _) => ((BookingRes)v).For(viewer),
+    [typeof(UserPrincipalRes)] = (v, viewer, _) => ((UserPrincipalRes)v).For(viewer),
+    [typeof(UserRes)] = (v, viewer, _) => ((UserRes)v).For(viewer),
+    [typeof(PassengerPrincipalRes)] = (v, viewer, _) => ((PassengerPrincipalRes)v).For(viewer),
+    [typeof(PassengerRes)] = (v, viewer, _) => ((PassengerRes)v).For(viewer),
+    [typeof(WalletRes)] = (v, viewer, _) => ((WalletRes)v).For(viewer),
+    [typeof(WithdrawalPrincipalRes)] = (v, viewer, hint) => ((WithdrawalPrincipalRes)v).For(viewer, hint),
+    [typeof(WithdrawalRes)] = (v, viewer, _) => ((WithdrawalRes)v).For(viewer),
+    [typeof(PartnerUserRes)] = (v, viewer, _) => ((PartnerUserRes)v).For(viewer),
+    [typeof(AnnouncementSentRes)] = (v, viewer, _) => ((AnnouncementSentRes)v).For(viewer),
+  };
+
+  // the shapes above; a list of any of them is handled too
+  public static IReadOnlyCollection<Type> HandledTypes => Handlers.Keys;
+
+  // Dispatch on the response body's runtime type. Anything not listed passes
+  // through untouched (it carries no personal data — see PiiInventoryTests).
+  public static object Apply(object value, string? viewer, string? subjectHint)
+  {
+    if (Handlers.TryGetValue(value.GetType(), out var one))
+      return one(value, viewer, subjectHint);
+
+    var element = ElementTypeOf(value);
+    if (element != null && Handlers.TryGetValue(element, out var each))
+      return ((global::System.Collections.IEnumerable)value)
+        .Cast<object>()
+        .Select(x => each(x, viewer, subjectHint))
+        .ToArrayOf(element);
+
+    return value;
+  }
+
+  // IEnumerable<T> element type of a collection response (never string)
+  private static Type? ElementTypeOf(object value) =>
+    value is string
+      ? null
+      : value
+        .GetType()
+        .GetInterfaces()
+        .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+        .Select(i => i.GetGenericArguments()[0])
+        .FirstOrDefault();
+
+  // a typed array so the JSON shape stays a plain list of T
+  private static Array ToArrayOf(this IEnumerable<object> items, Type element)
+  {
+    var list = items.ToArray();
+    var array = Array.CreateInstance(element, list.Length);
+    for (var i = 0; i < list.Length; i++)
+      array.SetValue(list[i], i);
+    return array;
+  }
 }
