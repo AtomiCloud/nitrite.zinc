@@ -26,8 +26,12 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
         {
           AccountCurrency = Currency,
           BankCountryCode = "SG",
-          AccountRoutingType1 = "paynow_id",
+          // Sandbox-verified 18 Dec 2026: the gateway rejects "paynow_id" ("not a valid type"); a PayNow mobile is
+          // routing type "phone_number" with the value "+65-XXXXXXXX" (other forms: error 092)
+          AccountRoutingType1 = "phone_number",
           AccountRoutingValue1 = ToPayNowId(request.PayNowNumber),
+          AccountName = string.IsNullOrWhiteSpace(request.LegalName) ? "PayNow recipient" : request.LegalName,
+          LocalClearingSystem = "FAST",
         },
       },
     };
@@ -59,6 +63,11 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
 
   // PayNow mobile IDs are addressed in E.164 form; local 8-digit numbers get
   // the Singapore country prefix
-  private static string ToPayNowId(string payNowNumber) =>
-    payNowNumber.StartsWith('+') ? payNowNumber : $"+65{payNowNumber}";
+  public static string ToPayNowId(string payNowNumber)
+  {
+    var digits = new string(payNowNumber.Where(char.IsDigit).ToArray());
+    if (digits.Length == 10 && digits.StartsWith("65", StringComparison.Ordinal))
+      digits = digits[2..];
+    return "+65-" + digits;
+  }
 }

@@ -12,6 +12,9 @@ public record PayoutRequest
   public required decimal Amount { get; init; }
 
   public required string PayNowNumber { get; init; }
+
+  // the payee's legal name (the gateway requires an account name); null = a neutral placeholder
+  public string? LegalName { get; init; }
 }
 
 // Confirmation of a created payout; Id is the gateway's transfer identifier and

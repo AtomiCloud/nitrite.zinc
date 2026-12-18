@@ -36,7 +36,7 @@ public class AirwallexWebhookService(
           logger.LogWarning("Ignoring signed Airwallex webhook that is not a JSON object");
           return Task.FromResult(new Unit().ToResult());
         }
-        return this.Route(evt);
+        return this.Route(evt, rawBody);
       });
   }
 
@@ -53,13 +53,14 @@ public class AirwallexWebhookService(
       )
       .ThenAwait(_ =>
       {
-        var evt = AirwallexEventParser.Parse(new global::System.Text.UTF8Encoding(false).GetString(rawBody));
+        var text = new global::System.Text.UTF8Encoding(false).GetString(rawBody);
+        var evt = AirwallexEventParser.Parse(text);
         if (evt == null)
         {
           logger.LogWarning("Ignoring signed Airwallex webhook that is not a JSON object");
           return Task.FromResult(new Unit().ToResult());
         }
-        return this.Route(evt);
+        return this.Route(evt, text);
       });
   }
 
@@ -89,13 +90,15 @@ public class AirwallexWebhookService(
       );
   }
 
-  private Task<Result<Unit>> Route(AirwallexEvent evt)
+  private Task<Result<Unit>> Route(AirwallexEvent evt, string? raw = null)
   {
     var route = AirwallexWebhookRouter.Classify(evt);
     switch (route)
     {
       case WebhookRoute.Transfer:
         return this.ProcessTransfer(evt);
+      case WebhookRoute.PayoutTransfer:
+        return this.ProcessPayoutTransfer(evt, raw);
       case WebhookRoute.WithdrawalRefund:
         return this.ProcessRefund(evt);
       case WebhookRoute.Deposit:
@@ -207,6 +210,54 @@ public class AirwallexWebhookService(
       return new Unit();
     }
     return await paymentService.CompleteById(id, record).Then(_ => new Unit(), Errors.MapNone);
+  }
+
+  // At most this many open payouts are re-read when a payout event names no payout we can identify
+  private const int MaxOpenPayoutRechecks = 50;
+
+  // payout.transfer.* is a POKE: the body decides at most WHICH payout to look at, never what happened. The withdrawal
+  // is reconciled against the gateway (a GET of the transfer), and only that answer settles or fails it. If the body
+  // names no payout of ours, every open (Processing) withdrawal is re-checked, bounded. The key layout is logged
+  // (names only, no values) so the real shape of these events is learnt from production. Always acknowledged: the
+  // periodic sweep is the safety net.
+  private async Task<Result<Unit>> ProcessPayoutTransfer(AirwallexEvent evt, string? raw)
+  {
+    var shape = PayoutEventShape.Read(raw);
+    var requestId = string.IsNullOrWhiteSpace(evt.Data?.Object?.RequestId) ? shape.RequestId : evt.Data!.Object.RequestId;
+    logger.LogInformation(
+      "Airwallex payout event '{Name}': keys [{Layout}], transfer '{TransferId}', request '{RequestId}'",
+      evt.Name,
+      shape.Layout,
+      shape.TransferId ?? evt.Data?.Object?.Id,
+      requestId
+    );
+
+    var targets = new List<Guid>();
+    if (AirwallexEventAdapter.ParseTransferRequestId(requestId).WithdrawalId is { } mine)
+      targets.Add(mine);
+    else
+    {
+      var open = await withdrawalService.Search(
+        new WithdrawalSearch { Status = WithdrawStatus.Processing, Limit = MaxOpenPayoutRechecks }
+      );
+      if (open.IsSuccess())
+        targets.AddRange(open.SuccessOrDefault()!.Select(w => w.Id));
+      else
+        logger.LogWarning("Could not list open payouts to re-check after '{Name}'; the sweep will", evt.Name);
+    }
+
+    foreach (var id in targets)
+    {
+      var r = await withdrawalService.Reconcile(id);
+      if (r.IsFailure() && r.FailureOrDefault() is not InvalidWithdrawalOperationException)
+        logger.LogWarning(
+          "Re-check of payout {WithdrawalId} after '{Name}' failed: {Error}",
+          id,
+          evt.Name,
+          r.FailureOrDefault()?.GetType().Name
+        );
+    }
+    return new Unit();
   }
 
   // Payouts: transfer.* events resolve a Withdrawal
