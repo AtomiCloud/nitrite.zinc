@@ -7,6 +7,8 @@ using App.Modules.Transactions.API.V1;
 using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Modules.Withdrawals.API.V1;
+using Domain.Booking;
+using Domain.Discount;
 using Domain.Payment;
 using Domain.Pii;
 using Domain.Withdrawal;
@@ -35,11 +37,10 @@ public static class PiiMasking
     {
       Passenger = b.Passenger.Mask(),
       TicketLink = null,
-      // worker-supplied references have no established canonical format, so they are
-      // not shown to staff at all (the booking id, status and the audited ticket door
-      // remain); the owner and tin keep theirs
-      TicketNo = null,
-      BookingNo = null,
+      // worker-supplied references: staff see them only in the real KTMB shape
+      // (KST / TST + 12 digits); anything else is absent. Owner and tin keep theirs.
+      TicketNo = ProviderRefs.TicketNo(b.TicketNo),
+      BookingNo = ProviderRefs.BookingNo(b.BookingNo),
       // gateway-supplied text: a known brand word and exactly four ASCII digits for staff;
       // the owner and tin keep what was stored
       CardBrand = ProviderRefs.CardBrand(b.CardBrand),
@@ -114,18 +115,53 @@ public static class PiiMasking
   public static bool IsUserTargeted(DiscountPrincipalRes d) =>
     d.Target.Matches.Any(m => m.MatchType == "UserId");
 
-  public const string TargetedDiscountText = "Targeted discount (details hidden)";
+  public const string TargetedDiscountText = DiscountPrivacy.HiddenDescription;
 
   public static DiscountPrincipalRes For(this DiscountPrincipalRes d, string? viewer) =>
     !IsUserTargeted(d) || d.Target.Matches.Any(m => m.MatchType == "UserId" && SeesRaw(viewer, m.Value))
       ? d
-      : d with { Record = d.Record with { Name = $"Discount {d.Id}", Description = TargetedDiscountText } };
+      : d with
+      {
+        Record = d.Record with { Name = DiscountPrivacy.HiddenName(d.Id), Description = TargetedDiscountText },
+        // the typed value of a user match is staff-entered text: the discount id stands in
+        Target = d.Target with
+        {
+          Matches = d.Target.Matches
+            .Select(m => m.MatchType == "UserId" ? m with { Value = d.Id.ToString() } : m)
+            .ToArray(),
+        },
+      };
 
   public const string OtherDiscountsName = "Other discounts (details hidden)";
 
   // Revenue-by-component rows copy the discount's NAME at purchase time. Only names of
   // discounts that exist and are NOT aimed at specific users stay; every other discount
   // line (targeted, deleted, renamed) is merged into one row without a name.
+  public const string HiddenDiscountLine = "Discount (details hidden)";
+
+  // A quote made ON BEHALF of another user (an admin quoting for a customer) lists the
+  // discount lines that user gets. Their names are copied from the discounts, so the same
+  // structural rule applies: only the names of existing untargeted discounts are shown.
+  // The amounts and the final price are untouched.
+  public static BookingPriceBreakdown HideDiscountNames(this BookingPriceBreakdown p, IReadOnlySet<string> publicNames) =>
+    p with
+    {
+      Lines = p
+        .Lines.Select(l => l.Kind == "discount" && !publicNames.Contains(l.Name) ? l with { Name = HiddenDiscountLine } : l)
+        .ToArray(),
+    };
+
+  public static BookingLineQuote HideDiscountNames(this BookingLineQuote q, IReadOnlySet<string> publicNames) =>
+    q with { Price = q.Price.HideDiscountNames(publicNames) };
+
+  public static BookingLinesQuote HideDiscountNames(this BookingLinesQuote q, IReadOnlySet<string> publicNames) =>
+    q with { Lines = q.Lines.Select(l => l.HideDiscountNames(publicNames)).ToArray() };
+
+  public static BookingSubmitException HideDiscountNames(this BookingSubmitException e, IReadOnlySet<string> publicNames) =>
+    e.Lines.Count == 0
+      ? e
+      : new BookingSubmitException(e.Status, e.Code, e.Message, e.Lines.Select(l => l.HideDiscountNames(publicNames)).ToArray());
+
   public static BookingAnalysisRes WithPublicDiscountNames(this BookingAnalysisRes a, IReadOnlySet<string> publicNames)
   {
     var rows = a.Components.ToArray();

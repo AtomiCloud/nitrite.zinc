@@ -1,0 +1,25 @@
+namespace Domain.Discount;
+
+// A discount aimed at specific users can carry staff-typed text about them. No pattern
+// finds every such text, so the rule is structural: for any discount with a UserId target,
+// everyone who is not one of the targeted users gets the id and a fixed text instead of
+// the name and description (list, detail, cost quotes and the price lines they feed).
+public static class DiscountPrivacy
+{
+  public const string HiddenDescription = "Targeted discount (details hidden)";
+
+  public static bool IsUserTargeted(DiscountTarget target) =>
+    target.Matches.Any(m => m.Type == DiscountMatchType.UserId);
+
+  public static bool IsTargetedAt(DiscountTarget target, string? viewer) =>
+    !string.IsNullOrEmpty(viewer)
+    && target.Matches.Any(m => m.Type == DiscountMatchType.UserId && m.Value == viewer);
+
+  public static string HiddenName(Guid id) => $"Discount {id}";
+
+  // the record a viewer may read (the math always uses the real one)
+  public static DiscountRecord ForViewer(DiscountPrincipal d, string? viewer) =>
+    !IsUserTargeted(d.Target) || IsTargetedAt(d.Target, viewer)
+      ? d.Record
+      : d.Record with { Name = HiddenName(d.Id), Description = HiddenDescription };
+}

@@ -281,21 +281,27 @@ public class PiiProviderTextTests : IAsyncLifetime
   }
 
   [Theory]
-  [InlineData("BK1234567", true)]
-  [InlineData("T-2026/0042", true)]
-  [InlineData("LIM MEI LING", false)]
-  [InlineData("jane.doe@example.com", false)]
-  [InlineData("Lim", false)]
-  [InlineData("NAMEONLY", false)]
-  [InlineData("E7612341B", false)]
-  [InlineData("91234567", false)]
-  [InlineData("+6591234567", false)]
-  [InlineData("123456789012", false)]
-  [InlineData("", false)]
-  public void A_staff_typed_reference_is_sane_and_never_passport_phone_or_email_shaped(string value, bool valid)
+  [InlineData("KST123456789012", true, false)]
+  [InlineData("TST123456789012", false, true)]
+  [InlineData("KST0001", false, false)]
+  [InlineData("TST0001", false, false)]
+  [InlineData("KTMB-K1", false, false)]
+  [InlineData("B-1", false, false)]
+  [InlineData("KST1234567890123", false, false)]
+  [InlineData("kst123456789012", false, false)]
+  [InlineData(" KST123456789012", false, false)]
+  [InlineData("E7612341B", false, false)]
+  [InlineData("91234567", false, false)]
+  [InlineData("+6591234567", false, false)]
+  [InlineData("jane.doe@example.com", false, false)]
+  [InlineData("LIM MEI LING", false, false)]
+  [InlineData("", false, false)]
+  public void Booking_and_ticket_numbers_are_exactly_the_real_ktmb_shapes(string value, bool booking, bool ticket)
   {
-    ProviderRefs.IsRef(value).Should().Be(valid);
-    ProviderRefs.Ref(value).Should().Be(valid ? value : null);
+    ProviderRefs.IsBookingNo(value).Should().Be(booking);
+    ProviderRefs.IsTicketNo(value).Should().Be(ticket);
+    ProviderRefs.BookingNo(value).Should().Be(booking ? value : null);
+    ProviderRefs.TicketNo(value).Should().Be(ticket ? value : null);
   }
 
   [Theory]
@@ -320,24 +326,20 @@ public class PiiProviderTextTests : IAsyncLifetime
   }
 
   [Fact]
-  public void Staff_see_a_booking_and_ticket_number_only_when_it_has_a_canonical_shape()
+  public void Staff_see_a_booking_and_ticket_number_only_in_the_real_ktmb_shape()
   {
     var b = PiiKit.BookingPrincipalOf();
-    var bad = (b with { Complete = b.Complete with { BookingNumber = "jane.doe@example.com", TicketNumber = "LIM MEI LING" } })
-      .ToRes();
-    var good = b.ToRes();
+    var real = (b with { Complete = b.Complete with { BookingNumber = "KST123456789012", TicketNumber = "TST123456789012" } }).ToRes();
+    var passport = (b with { Complete = b.Complete with { BookingNumber = "E7612341B", TicketNumber = "91234567" } }).ToRes();
+    var bad = (b with { Complete = b.Complete with { BookingNumber = "jane.doe@example.com", TicketNumber = "LIM MEI LING" } }).ToRes();
 
-    var staffBad = bad.For(PiiKit.Staff);
-    var staffGood = good.For(PiiKit.Staff);
-    var ownerBad = bad.For(PiiKit.Victim);
-
-    staffBad.BookingNo.Should().BeNull();
-    staffBad.TicketNo.Should().BeNull();
-    // the real format family is not established, so staff read no worker reference at all
-    staffGood.BookingNo.Should().BeNull();
-    staffGood.TicketNo.Should().BeNull();
-    good.For(PiiKit.Victim).BookingNo.Should().Be("B-1", "the owner keeps theirs");
-    ownerBad.BookingNo.Should().Be("jane.doe@example.com", "the owner keeps their own stored value");
+    real.For(PiiKit.Staff).BookingNo.Should().Be("KST123456789012");
+    real.For(PiiKit.Staff).TicketNo.Should().Be("TST123456789012");
+    passport.For(PiiKit.Staff).BookingNo.Should().BeNull("a passport is not a booking number");
+    passport.For(PiiKit.Staff).TicketNo.Should().BeNull("a phone number is not a ticket number");
+    bad.For(PiiKit.Staff).BookingNo.Should().BeNull();
+    bad.For(PiiKit.Staff).TicketNo.Should().BeNull();
+    bad.For(PiiKit.Victim).BookingNo.Should().Be("jane.doe@example.com", "the owner keeps their own stored value");
   }
 
   [Fact]
@@ -350,8 +352,8 @@ public class PiiProviderTextTests : IAsyncLifetime
       Status = KtmbCheckStatus.Found,
       RequestedAt = DateTime.UtcNow,
       RequestedBy = "staff-1",
-      KtmbBookingNo = "LIM MEI LING",
-      KtmbTicketNo = "T-2026/42",
+      KtmbBookingNo = "E7612341B",
+      KtmbTicketNo = "TST123456789012",
       CheckedAt = null,
       ClaimedByBookingId = null,
       Error = null,
@@ -360,9 +362,9 @@ public class PiiProviderTextTests : IAsyncLifetime
     var staff = check.ToRes();
     var machine = check.ToMachineRes();
 
-    staff.KtmbBookingNo.Should().BeNull();
-    staff.KtmbTicketNo.Should().BeNull("staff read no worker reference");
-    machine.KtmbBookingNo.Should().Be("LIM MEI LING", "tin's own result route is unchanged");
+    staff.KtmbBookingNo.Should().BeNull("a passport-shaped value is not a booking number");
+    staff.KtmbTicketNo.Should().Be("TST123456789012");
+    machine.KtmbBookingNo.Should().Be("E7612341B", "tin's own result route is unchanged");
   }
 
   [Fact]
@@ -377,20 +379,10 @@ public class PiiProviderTextTests : IAsyncLifetime
       .IsValid.Should().BeTrue();
     // the staff-typed repair numbers are checked
     numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("LIM MEI LING", null)).IsValid.Should().BeFalse();
-    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("KST0001", "TST0001")).IsValid.Should().BeTrue();
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("E7612341B", "91234567")).IsValid.Should().BeFalse();
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("KST0001", "TST0001")).IsValid.Should().BeFalse("short fixtures are not production values");
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("KST123456789012", "TST123456789012")).IsValid.Should().BeTrue();
     numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq(null, "")).IsValid.Should().BeTrue();
-  }
-
-  [Theory]
-  [InlineData("KST0001")]
-  [InlineData("TST0001")]
-  [InlineData("KTMB-K1")]
-  [InlineData("B-1")]
-  [InlineData("T-1")]
-  [InlineData("T-2")]
-  public void The_real_looking_ktmb_references_seen_in_tin_are_accepted_when_staff_type_them(string value)
-  {
-    ProviderRefs.Ref(value).Should().Be(value);
   }
 
   [Fact]

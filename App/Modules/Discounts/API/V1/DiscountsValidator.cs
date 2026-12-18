@@ -25,6 +25,11 @@ public class DiscountMatchReqValidator : AbstractValidator<DiscountMatchReq>
       .Length(1, 256)
       .WithMessage("Value has to be between 1 to 256 characters");
     this.RuleFor(x => x.MatchType).NotNull().DiscountMatchTypeValid();
+    // a role is a short word of ours; an email / passport / phone-shaped value is personal text
+    this.RuleFor(x => x.Value)
+      .Must(v => !PiiText.LooksPersonal(v))
+      .When(x => x.MatchType == "Role")
+      .WithMessage("A role must not look like an email address, passport or phone number");
   }
 }
 

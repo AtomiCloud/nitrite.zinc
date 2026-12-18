@@ -3,7 +3,6 @@ using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Utility;
 using Domain.Discount;
-using Domain.Pii;
 using Domain.Withdrawal;
 
 namespace App.Modules.Discounts.API.V1;
@@ -44,8 +43,8 @@ public static class DiscountMapper
 
   public static DiscountRecordRes ToRes(this DiscountRecord record) =>
     new(
-      PiiText.SafeText(record.Name),
-      PiiText.SafeText(record.Description),
+      record.Name,
+      record.Description,
       record.Amount,
       record.Type.ToRes(),
       record.MatchDate?.ToStandardDateFormat(),

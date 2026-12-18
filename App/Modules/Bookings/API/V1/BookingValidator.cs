@@ -427,13 +427,13 @@ public class TicketNumbersReqValidator : AbstractValidator<TicketNumbersReq>
   public TicketNumbersReqValidator()
   {
     this.RuleFor(x => x.BookingNo)
-      .Must(ProviderRefs.IsRef)
+      .Must(ProviderRefs.IsBookingNo)
       .When(x => !string.IsNullOrEmpty(x.BookingNo))
-      .WithMessage("BookingNo is not a valid booking reference");
+      .WithMessage("BookingNo must be KST followed by 12 digits");
     this.RuleFor(x => x.TicketNo)
-      .Must(ProviderRefs.IsRef)
+      .Must(ProviderRefs.IsTicketNo)
       .When(x => !string.IsNullOrEmpty(x.TicketNo))
-      .WithMessage("TicketNo is not a valid ticket reference");
+      .WithMessage("TicketNo must be TST followed by 12 digits");
   }
 }
 

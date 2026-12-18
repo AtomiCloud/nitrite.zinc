@@ -8,10 +8,15 @@ namespace Domain.Pii;
 // (finance and ticket support need them).
 public static partial class ProviderRefs
 {
-  // KTMB booking / ticket numbers: one token (2-64 chars) of letters, digits and - _ / . that
-  // contains a digit (real values seen in tin: KST0001, TST0001, KTMB-K1, B-1, T-1) (a name or an email has spaces or '@' and never matches)
-  [GeneratedRegex(@"^(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9\-_/.]{1,63}$")]
-  private static partial Regex RefShape();
+  // KTMB references, established from every production row (BunnyBooker, 42,150 rows,
+  // no variants): booking number = "KST" + 12 digits, ticket number = "TST" + 12 digits.
+  // ANCHORED: nothing else is a reference, so a passport, a phone number, an email or a
+  // name can never pass for one.
+  [GeneratedRegex("^KST[0-9]{12}$")]
+  private static partial Regex BookingNoShape();
+
+  [GeneratedRegex("^TST[0-9]{12}$")]
+  private static partial Regex TicketNoShape();
 
   // Visa / Mastercard ARNs are 23 digits
   [GeneratedRegex(@"^[0-9]{23}$")]
@@ -36,18 +41,14 @@ public static partial class ProviderRefs
     ["union pay"] = "unionpay",
   };
 
-  // letter + 7 digits + letter (a passport), 8-12 digits with an optional + (a phone / PayNow)
-  [GeneratedRegex(@"^[A-Za-z][0-9]{7}[A-Za-z]$|^\+?[0-9]{8,12}$")]
-  private static partial Regex LooksLikePassportOrPhone();
+  public static bool IsBookingNo(string? value) => value != null && BookingNoShape().IsMatch(value);
 
-  // Only used to check numbers a STAFF member types: the shape is a sanity check, with
-  // passport-, phone- and email-shaped values refused outright. It is NOT used to decide
-  // what staff may read (worker references have no established format, so staff read none).
-  public static bool IsRef(string? value) =>
-    value != null && RefShape().IsMatch(value) && !LooksLikePassportOrPhone().IsMatch(value);
+  public static bool IsTicketNo(string? value) => value != null && TicketNoShape().IsMatch(value);
 
-  // null when absent or not acceptable
-  public static string? Ref(string? value) => IsRef(value) ? value : null;
+  // null when absent or not exactly that shape
+  public static string? BookingNo(string? value) => IsBookingNo(value) ? value : null;
+
+  public static string? TicketNo(string? value) => IsTicketNo(value) ? value : null;
 
   public static string? Arn(string? value) => value != null && ArnShape().IsMatch(value) ? value : null;
 

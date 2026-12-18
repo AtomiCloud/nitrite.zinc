@@ -656,12 +656,12 @@ public class PiiControllerHttpTests : IAsyncLifetime
       $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair",
       PiiKit.Staff,
       "admin",
-      new Dictionary<string, string> { ["bookingNo"] = "B-77", ["ticketNo"] = "T-88" }
+      new Dictionary<string, string> { ["bookingNo"] = "KST000000000077", ["ticketNo"] = "TST000000000088" }
     );
 
     res.Status.Should().Be(200);
-    this.attachArgs![1].Should().Be("B-77");
-    this.attachArgs![2].Should().Be("T-88");
+    this.attachArgs![1].Should().Be("KST000000000077");
+    this.attachArgs![2].Should().Be("TST000000000088");
   }
 
   [Fact]
@@ -670,14 +670,14 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.bookStatus = BookStatus.Completed;
 
     var res = await this.host.SendForm(
-      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=KST000000000001&ticketNo=TST000000000002",
       PiiKit.Staff,
       "admin"
     );
 
     res.Status.Should().Be(200);
-    this.attachArgs![1].Should().Be("Q-1");
-    this.attachArgs![2].Should().Be("Q-2");
+    this.attachArgs![1].Should().Be("KST000000000001");
+    this.attachArgs![2].Should().Be("TST000000000002");
   }
 
   [Fact]
@@ -686,7 +686,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.bookStatus = BookStatus.Completed;
 
     var res = await this.host.SendForm(
-      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=KST000000000001&ticketNo=TST000000000002",
       PiiKit.Staff,
       "admin",
       new Dictionary<string, string> { ["bookingNo"] = "" }
@@ -694,7 +694,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
 
     res.Status.Should().Be(200);
     this.attachArgs![1].Should().BeNull("a present-but-blank key is an omission, the query is not consulted");
-    this.attachArgs![2].Should().Be("Q-2", "the absent key still falls back");
+    this.attachArgs![2].Should().Be("TST000000000002", "the absent key still falls back");
   }
 
   [Fact]
@@ -720,15 +720,15 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.bookStatus = BookStatus.Completed;
 
     var res = await this.host.SendForm(
-      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=KST000000000001&ticketNo=TST000000000002",
       PiiKit.Staff,
       "admin",
-      new Dictionary<string, string> { ["bookingNo"] = "F-1" }
+      new Dictionary<string, string> { ["bookingNo"] = "KST000000000009" }
     );
 
     res.Status.Should().Be(200);
-    this.attachArgs![1].Should().Be("F-1", "the form field is authoritative");
-    this.attachArgs![2].Should().Be("Q-2", "an absent field falls back to the query");
+    this.attachArgs![1].Should().Be("KST000000000009", "the form field is authoritative");
+    this.attachArgs![2].Should().Be("TST000000000002", "an absent field falls back to the query");
   }
 
   [Fact]

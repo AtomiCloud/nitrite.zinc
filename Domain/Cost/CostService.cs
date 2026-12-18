@@ -174,10 +174,11 @@ public class CostService(
       .Where(x => discountMatcher.Match(x.Target, x.Record, userId, roles, spec, now))
       .ToArray();
 
+    // ids only: a discount name or description can be staff-typed text about a customer
     logger.LogInformation(
-      "Applying policies {@Policies} and discounts {@Discounts} to cost {@Cost}",
-      lines,
-      discountsApplicable,
+      "Applying {PolicyCount} policies and discounts {DiscountIds} to cost {@Cost}",
+      lines.Length,
+      discountsApplicable.Select(x => x.Id).ToArray(),
       baseCost
     );
 
@@ -197,7 +198,9 @@ public class CostService(
       PolicyLines = lines,
       Subtotal = subtotal,
       Final = f,
-      Discounts = discountsApplicable.Select(x => x.Record),
+      // what the caller may READ: a user-targeted discount is hidden from anyone it is not
+      // aimed at (the price above was computed from the real records)
+      Discounts = discountsApplicable.Select(x => DiscountPrivacy.ForViewer(x, userId)).ToArray(),
     };
   }
 }

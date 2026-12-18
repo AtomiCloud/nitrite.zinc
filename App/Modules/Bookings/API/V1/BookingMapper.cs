@@ -173,7 +173,7 @@ public static class BookingMapper
       a.Monthly.Select(m => m.ToRes()),
       a.Components.Select(c => new PriceComponentRes(
         c.Kind,
-        PiiText.SafeText(c.Name),
+        c.Name,
         c.TimesApplied,
         c.TotalDelta
       )),
@@ -480,8 +480,8 @@ public static class BookingKtmbCheckApiMapper
       c.RequestedAt,
       c.RequestedBy,
       c.CheckedAt,
-      safeRefs ? null : c.KtmbBookingNo,
-      safeRefs ? null : c.KtmbTicketNo,
+      safeRefs ? ProviderRefs.BookingNo(c.KtmbBookingNo) : c.KtmbBookingNo,
+      safeRefs ? ProviderRefs.TicketNo(c.KtmbTicketNo) : c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
       error

@@ -162,15 +162,7 @@ public class BookingController(
     if (x.IsSuccess())
     {
       // discount names in the component rows: only those of discounts not aimed at users
-      var names = new HashSet<string>();
-      if (discounts != null)
-      {
-        var all = await discounts.Search(new DiscountSearch());
-        if (all.IsSuccess())
-          foreach (var d in all.SuccessOrDefault()!.Where(d => d.Target.Matches.All(m => m.Type != DiscountMatchType.UserId)))
-            names.Add(d.Record.Name);
-      }
-      x = x.SuccessOrDefault()!.WithPublicDiscountNames(names).ToResult();
+      x = x.SuccessOrDefault()!.WithPublicDiscountNames(await PublicDiscountNames(discounts)).ToResult();
     }
     return this.ReturnResult(x);
   }
@@ -851,11 +843,25 @@ public class BookingController(
     return this.Refund(id);
   }
 
+  // names of the discounts that may be shown to anyone: existing and not aimed at users
+  private static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
+  {
+    var names = new HashSet<string>();
+    if (discounts == null)
+      return names;
+    var all = await discounts.Search(new DiscountSearch());
+    if (all.IsSuccess())
+      foreach (var d in all.SuccessOrDefault()!.Where(d => !DiscountPrivacy.IsUserTargeted(d.Target)))
+        names.Add(d.Record.Name);
+    return names;
+  }
+
   [Authorize, HttpPost("{userId}/quote-lines")]
   public async Task<ActionResult<BookingLinesQuote>> QuoteLines(
     string userId, [FromBody] BookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
-    [FromServices] IOptions<BookingOption> bookingOptions)
+    [FromServices] IOptions<BookingOption> bookingOptions,
+    [FromServices] IDiscountService? discounts = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -864,6 +870,16 @@ public class BookingController(
       .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
         bookingOptions.Value.MaxLinesPerSubmit));
+    // a quote made on behalf of someone else never shows that user's targeted discount names
+    if (this.Sub() != userId)
+    {
+      var names = await PublicDiscountNames(discounts);
+      result = result.IsSuccess()
+        ? result.SuccessOrDefault()!.HideDiscountNames(names).ToResult()
+        : result.FailureOrDefault() is BookingSubmitException bse
+          ? (Result<BookingLinesQuote>)bse.HideDiscountNames(names)
+          : result;
+    }
     return this.ReturnResult(result);
   }
 
@@ -872,7 +888,8 @@ public class BookingController(
     string userId, [FromBody] SubmitBookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
-    [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey)
+    [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+    [FromServices] IDiscountService? discounts = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -891,6 +908,9 @@ public class BookingController(
         new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
         bookingOptions.Value.MaxLinesPerSubmit));
+    // the failure's price lines (price_changed ...) follow the same rule when quoting for someone else
+    if (this.Sub() != userId && result.FailureOrDefault() is BookingSubmitException bse)
+      result = (Result<BookingSubmitResponse>)bse.HideDiscountNames(await PublicDiscountNames(discounts));
     return this.ReturnResult(result);
   }
 
