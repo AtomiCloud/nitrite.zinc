@@ -23,7 +23,7 @@ public class PiiRevealServiceTests
 
   public PiiRevealServiceTests()
   {
-    this.audit = new FakePiiAuditRepository(this.clock);
+    this.audit = new FakePiiAuditRepository(this.clock) { Lookup = this.lookup };
     this.users = StubProxy.Of<IUserService>(s =>
       s.On(nameof(IUserService.GetById), a => Done.Of((User?)Known((string)a[0]!)))
     );

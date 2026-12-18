@@ -5,10 +5,12 @@ using Domain.Pii;
 
 namespace App.Modules.Pii;
 
-// Ticket links handed out by the audited doors. Signed to live no longer than
-// the reveal itself (PiiRevealPolicy.RevealTtl), so a link cannot outlive the
-// moment the audit row describes. Owners and the machine caller keep the
-// normal one-hour links.
+// Ticket links handed out by the audited doors. A link never outlives the
+// grant it was issued under: it is signed for the WHOLE seconds still left
+// before `expiresAtUtc` (rounded DOWN, never past it, never more than the
+// reveal window), and an expired or nearly expired grant gets no link at all.
+// A signing fault is a failed Result, never a throw: the grant (already
+// audited) stays valid and the caller simply returns no link.
 public interface IPiiTicketLinks
 {
   Task<Result<string>> Short(string key, DateTime expiresAtUtc);
@@ -16,10 +18,19 @@ public interface IPiiTicketLinks
 
 public class PiiTicketLinks(IFileRepository file, TimeProvider clock) : IPiiTicketLinks
 {
-  public Task<Result<string>> Short(string key, DateTime expiresAtUtc)
+  public async Task<Result<string>> Short(string key, DateTime expiresAtUtc)
   {
-    var left = (int)Math.Ceiling((expiresAtUtc - clock.GetUtcNow().UtcDateTime).TotalSeconds);
-    var seconds = Math.Clamp(left, 1, (int)PiiRevealPolicy.RevealTtl.TotalSeconds);
-    return file.SignedLink(BlockStorages.Main, key, seconds);
+    var left = (expiresAtUtc - clock.GetUtcNow().UtcDateTime).TotalSeconds;
+    var seconds = (int)Math.Floor(Math.Min(left, PiiRevealPolicy.RevealTtl.TotalSeconds));
+    if (seconds < 1)
+      return new InvalidOperationException("the grant has expired; no ticket link is signed");
+    try
+    {
+      return await file.SignedLink(BlockStorages.Main, key, seconds);
+    }
+    catch (Exception e)
+    {
+      return e;
+    }
   }
 }

@@ -15,7 +15,7 @@ public class PiiAuditRepository(
     PiiRevealAuditRecord draft,
     int limit,
     TimeSpan window,
-    Func<Task<bool>> isMatch,
+    Func<string?, bool> isMatch,
     Func<Task<Result<PiiReveal>>> load
   )
   {
@@ -28,6 +28,15 @@ public class PiiAuditRepository(
         "SELECT pg_advisory_xact_lock(hashtextextended({0}, 2))",
         draft.ActorUserId
       );
+
+      // pin the live subject under a share lock: a rename or wipe of this user now
+      // waits for our commit, and a wiped user never matches
+      var live = await db
+        .Users.FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {draft.SubjectUserId} FOR SHARE")
+        .AsNoTracking()
+        .Select(x => new { x.Username, x.WipedAt })
+        .FirstOrDefaultAsync();
+      var liveUsername = live is { WipedAt: null } ? live.Username : null;
 
       var now = clock.GetUtcNow().UtcDateTime;
       var since = now - window;
@@ -54,7 +63,7 @@ public class PiiAuditRepository(
       }
       else
       {
-        if (await isMatch())
+        if (isMatch(liveUsername))
         {
           // read the payload in THIS transaction, before the audit row commits:
           // a failed read rolls the row back and nothing is revealed
@@ -74,7 +83,7 @@ public class PiiAuditRepository(
         CreatedAt = now,
         ActorUserId = draft.ActorUserId,
         ActorUsername = draft.ActorUsername,
-        SubjectUserId = draft.SubjectUserId,
+        SubjectUserId = PiiSubject.Stored(draft.SubjectUserId, liveUsername != null),
         Reason = draft.Reason,
         Note = draft.Note,
         Outcome = (byte)outcome,

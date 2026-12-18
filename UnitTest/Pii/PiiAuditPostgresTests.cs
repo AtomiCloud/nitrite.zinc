@@ -98,7 +98,7 @@ public class PiiAuditPostgresTests
     var outcomes = new List<PiiRevealOutcome>();
     for (var i = 0; i < 7; i++)
     {
-      var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(i % 2 == 0), Loaded);
+      var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), _ => i % 2 == 0, Loaded);
       outcomes.Add(r.SuccessOrDefault()!.Audit.Record.Outcome);
     }
 
@@ -115,13 +115,13 @@ public class PiiAuditPostgresTests
     var repo = await Repo();
     var actor = NewActor();
     for (var i = 0; i < 5; i++)
-      await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(false), Loaded);
+      await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), _ => false, Loaded);
     var called = false;
 
-    var limited = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () =>
+    var limited = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), _ =>
     {
       called = true;
-      return Task.FromResult(true);
+      return true;
     }, Loaded);
 
     called.Should().BeFalse();
@@ -141,7 +141,7 @@ public class PiiAuditPostgresTests
       Enumerable.Range(0, 20).Select(async _ =>
       {
         var repo = await Repo();
-        var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(false), Loaded);
+        var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), _ => false, Loaded);
         return r.SuccessOrDefault()!.Audit.Record.Outcome;
       })
     );
@@ -162,7 +162,7 @@ public class PiiAuditPostgresTests
       Draft(actor),
       5,
       TimeSpan.FromMinutes(10),
-      () => Task.FromResult(true),
+      _ => true,
       () => Task.FromResult((Result<PiiReveal>)new InvalidOperationException("db down"))
     );
 
@@ -186,7 +186,7 @@ public class PiiAuditPostgresTests
         WithdrawalId = Guid.NewGuid(),
       });
 
-    var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), () => Task.FromResult(true), Loaded);
+    var r = await repo.RecordAttempt(Draft(actor), 5, TimeSpan.FromMinutes(10), _ => true, Loaded);
 
     r.SuccessOrDefault()!.Audit.Record.Outcome.Should().Be(PiiRevealOutcome.Success);
   }

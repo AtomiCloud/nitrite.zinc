@@ -424,3 +424,65 @@ public class PiiReviewFixesTests : IAsyncLifetime
 
   }
 }
+
+// The production short-link adapter: real class, fixed clock, recording signer.
+public class PiiTicketLinksTests
+{
+  private static (PiiTicketLinks Links, List<int> Signed) Make(Func<object?[], object?>? signer = null)
+  {
+    var signed = new List<int>();
+    var file = StubProxy.Of<App.Modules.Common.IFileRepository>(s =>
+      s.On(
+        "SignedLink",
+        a =>
+        {
+          signed.Add((int)a[2]!);
+          return signer?.Invoke(a) ?? Done.Of($"https://files.test/{a[1]}");
+        }
+      )
+    );
+    var clock = new ManualClock(new DateTimeOffset(2026, 12, 17, 3, 0, 0, TimeSpan.Zero));
+    return (new PiiTicketLinks(file, clock), signed);
+  }
+
+  private static readonly DateTime Now = new(2026, 12, 17, 3, 0, 0, DateTimeKind.Utc);
+
+  [Theory]
+  [InlineData(300, 300)]
+  [InlineData(251.9, 251)]
+  [InlineData(1.9, 1)]
+  [InlineData(900, 300)]
+  public async Task It_signs_for_the_whole_seconds_left_rounded_down_and_never_past_the_reveal_window(double left, int expectedSeconds)
+  {
+    var (links, signed) = Make();
+
+    var result = await links.Short("k", Now.AddSeconds(left));
+
+    result.IsSuccess().Should().BeTrue();
+    signed.Should().Equal(expectedSeconds);
+  }
+
+  [Theory]
+  [InlineData(0)]
+  [InlineData(0.9)]
+  [InlineData(-30)]
+  public async Task An_expired_or_nearly_expired_grant_gets_no_link_and_the_signer_is_never_called(double left)
+  {
+    var (links, signed) = Make();
+
+    var result = await links.Short("k", Now.AddSeconds(left));
+
+    result.IsFailure().Should().BeTrue();
+    signed.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_signer_that_throws_is_a_failed_result_not_an_exception()
+  {
+    var (links, _) = Make(_ => throw new InvalidOperationException("bucket down"));
+
+    var result = await links.Short("k", Now.AddSeconds(100));
+
+    result.IsFailure().Should().BeTrue();
+  }
+}

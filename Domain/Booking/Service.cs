@@ -1046,7 +1046,8 @@ public class BookingService(
     Guid id,
     string? bookingNo,
     string? ticketNo,
-    Stream file
+    Stream file,
+    Func<BookingPrincipal, Task<Result<Unit>>>? inTransaction = null
   )
   {
     return this.StoreTicket(file)
@@ -1107,6 +1108,14 @@ public class BookingService(
                   }
                 )
               )
+              // the caller's audit row, appended in this same transaction
+              .ThenAwait(async updated =>
+              {
+                if (inTransaction == null || updated == null)
+                  return (Result<BookingPrincipal?>)updated;
+                var hooked = await inTransaction(updated);
+                return hooked.IsFailure() ? hooked.FailureOrDefault()! : updated;
+              })
         )
       )
       .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));

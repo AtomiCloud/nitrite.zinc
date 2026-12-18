@@ -22,11 +22,30 @@ public class PiiControllerHttpTests : IAsyncLifetime
   private BookStatus bookStatus = BookStatus.RequireManualIntervention;
   private readonly List<DateTime> linkExpiries = [];
   private int attached;
+  private bool linksThrow;
   private object?[]? attachArgs;
 
   public PiiControllerHttpTests()
   {
     this.audit = new FakePiiAuditRepository(this.clock);
+  }
+
+  // behaves like the real service: refuses anything but Completed, then runs the
+  // audit hook INSIDE the repair; a failing hook means nothing was repaired
+  private async Task<Result<BookingPrincipal?>> Attach(object?[] a)
+  {
+    this.attachArgs = a;
+    if (this.bookStatus != BookStatus.Completed)
+      return new Domain.Exceptions.InvalidBookingOperationException("needs Completed", this.bookStatus, BookingOperations.AttachTicket);
+    var repaired = PiiKit.BookingPrincipalOf();
+    if (a[4] is Func<BookingPrincipal, Task<Result<Unit>>> hook)
+    {
+      var audited = await hook(repaired);
+      if (audited.IsFailure())
+        return audited.FailureOrDefault()!;
+    }
+    this.attached++;
+    return repaired;
   }
 
   public async Task InitializeAsync()
@@ -46,12 +65,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
       s.On(nameof(IBookingService.Search), _ => Done.Of((IEnumerable<BookingPrincipal>)[PiiKit.BookingPrincipalOf()]))
         .On(
           nameof(IBookingService.AttachTicket),
-          a =>
-          {
-            this.attached++;
-            this.attachArgs = a;
-            return Done.Of((BookingPrincipal?)PiiKit.BookingPrincipalOf());
-          }
+          a => this.Attach(a)
         )
         .On(
           nameof(IBookingService.Get),
@@ -94,6 +108,8 @@ public class PiiControllerHttpTests : IAsyncLifetime
         nameof(IPiiTicketLinks.Short),
         a =>
         {
+          if (this.linksThrow)
+            throw new InvalidOperationException("signer is down");
           this.linkExpiries.Add((DateTime)a[1]!);
           return Done.Of($"https://files.test/{a[0]}?sig=1");
         }
@@ -109,6 +125,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     var enrich = StubProxy.Of<IBookingImageEnricher>(s =>
       s.On(nameof(IBookingImageEnricher.Enrich), a => Done.Of((BookingPrincipalRes)a[0]!))
     );
+    this.audit.Lookup = lookup;
     var reveal = new PiiRevealService(lookup, users, passengers, bookings, this.audit, this.clock);
     var scoped = new PiiScopedAccessService(lookup, withdrawals, bookings, this.audit, this.clock);
     this.host = await PiiHost.Start(reveal, scoped, links, attach, enrich);
@@ -228,6 +245,29 @@ public class PiiControllerHttpTests : IAsyncLifetime
 
     res.Status.Should().Be(400);
     this.audit.Rows.Single().Record.SubjectUserId.Should().StartWith("ref:").And.NotContain("example");
+  }
+
+  [Fact]
+  public async Task A_signer_that_throws_after_the_grant_committed_still_returns_the_data_with_no_link()
+  {
+    this.linksThrow = true;
+
+    var reveal = await this.Reveal(PiiKit.VictimUsername);
+    var access = await this.host.Send(
+      HttpMethod.Post,
+      $"/api/v1.0/Booking/{Guid.NewGuid()}/pii/access",
+      PiiKit.Staff,
+      "admin",
+      new { purpose = "manual_intervention" }
+    );
+
+    reveal.Status.Should().Be(200);
+    reveal.Body.GetProperty("email").GetString().Should().Be(PiiKit.VictimEmail);
+    reveal.Body.GetProperty("bookings")[0].GetProperty("ticketLink").ValueKind.Should().Be(JsonValueKind.Null);
+    access.Status.Should().Be(200);
+    access.Body.GetProperty("passenger").GetProperty("fullName").GetString().Should().Be(PiiKit.VictimName);
+    access.Body.GetProperty("ticketLink").ValueKind.Should().Be(JsonValueKind.Null);
+    this.audit.Rows.Should().HaveCount(2).And.OnlyContain(r => r.Record.Outcome == PiiRevealOutcome.Success);
   }
 
   [Fact]
@@ -472,6 +512,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.attached.Should().Be(1);
     var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
     row.Reason.Should().Be("ticket_repair");
+    row.Kind.Should().Be(PiiAccessKind.TicketRepair, "a repair is its own operation, not a read grant");
     row.Outcome.Should().Be(PiiRevealOutcome.Success);
     row.ActorUserId.Should().Be(PiiKit.Staff);
     raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport, "the booking comes back masked");
@@ -502,10 +543,26 @@ public class PiiControllerHttpTests : IAsyncLifetime
 
     var (status, body, _, _) = await this.Repair(PiiKit.Staff, "admin");
 
-    status.Should().Be(409);
-    body.GetProperty("data").GetProperty("scope").GetString().Should().Be("ticket_repair");
+    status.Should().Be(400);
+    body.GetProperty("type").GetString().Should().EndWith("/v1/invalid_booking_operation");
     this.attached.Should().Be(0);
-    this.audit.Rows.Should().ContainSingle().Which.Record.Outcome.Should().Be(PiiRevealOutcome.NotApplicable);
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Outcome.Should().Be(PiiRevealOutcome.NotApplicable);
+    row.Kind.Should().Be(PiiAccessKind.TicketRepair);
+    row.SubjectUserId.Should().StartWith("ref:", "the owner is unknown for a refused repair");
+  }
+
+  [Fact]
+  public async Task A_failing_audit_write_rolls_the_repair_back_so_no_success_row_and_no_repair_exist()
+  {
+    this.bookStatus = BookStatus.Completed;
+    this.audit.FailWrites = true;
+
+    var (status, _, _, _) = await this.Repair(PiiKit.Staff, "admin");
+
+    status.Should().BeGreaterThanOrEqualTo(500);
+    this.attached.Should().Be(0);
+    this.audit.Rows.Should().BeEmpty();
   }
 
   [Fact]

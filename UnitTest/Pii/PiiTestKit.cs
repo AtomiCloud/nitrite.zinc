@@ -123,11 +123,14 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
 
   public bool FailWrites { get; set; }
 
+  // the live subject lookup the SQL repository does under a row lock
+  public IPiiSubjectLookup? Lookup { get; set; }
+
   public async Task<Result<PiiRevealAttempt>> RecordAttempt(
     PiiRevealAuditRecord draft,
     int limit,
     TimeSpan window,
-    Func<Task<bool>> isMatch,
+    Func<string?, bool> isMatch,
     Func<Task<Result<PiiReveal>>> load
   )
   {
@@ -138,6 +141,7 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
       .Where(r => r.Record.Outcome is PiiRevealOutcome.Success or PiiRevealOutcome.Mismatch)
       .ToArray();
 
+    var live = this.Lookup == null ? null : (await this.Lookup.UsernameOf(draft.SubjectUserId)).SuccessOrDefault();
     PiiRevealOutcome outcome;
     TimeSpan? retry = null;
     PiiReveal? payload = null;
@@ -148,7 +152,7 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
     }
     else
     {
-      if (await isMatch())
+      if (isMatch(live))
       {
         var loaded = await load();
         if (loaded.IsFailure())
@@ -167,7 +171,7 @@ internal class FakePiiAuditRepository(TimeProvider clock) : IPiiAuditRepository
     {
       Id = Guid.NewGuid(),
       CreatedAt = now,
-      Record = draft with { Outcome = outcome },
+      Record = draft with { Outcome = outcome, SubjectUserId = PiiSubject.Stored(draft.SubjectUserId, live != null) },
     };
     this.Rows.Add(row);
     return new PiiRevealAttempt

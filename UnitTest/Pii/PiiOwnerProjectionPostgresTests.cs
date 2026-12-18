@@ -230,6 +230,102 @@ public class PiiOwnerProjectionPostgresTests
     updateFinished!.Value.Should().BeOnOrAfter(doorReturned.AddMilliseconds(-50), "the state change waited for the commit");
   }
 
+  private static PiiRevealAuditRecord RevealDraft(string subject) =>
+    new()
+    {
+      ActorUserId = "staff_" + Guid.NewGuid().ToString("N"),
+      ActorUsername = "staffer",
+      SubjectUserId = subject,
+      Reason = "support_request",
+      Outcome = PiiRevealOutcome.Mismatch,
+    };
+
+  private static Task<Result<PiiReveal>> Bundle(string subject) =>
+    Task.FromResult(
+      (Result<PiiReveal>)
+        new PiiReveal
+        {
+          SubjectUserId = subject,
+          RevealedAt = DateTime.UtcNow,
+          ExpiresAt = DateTime.UtcNow.AddMinutes(5),
+          Passengers = [],
+          Bookings = [],
+          BookingsTruncated = false,
+        }
+    );
+
+  [Fact]
+  public async Task A_rename_during_a_reveal_waits_for_the_commit_so_the_match_and_the_bundle_describe_one_identity()
+  {
+    if (Conn is null)
+      return;
+    var a = await Owner();
+    await using var db = NewDb();
+    var audit = new PiiAuditRepository(db, TimeProvider.System, NullLogger<PiiAuditRepository>.Instance);
+    var inside = new TaskCompletionSource();
+    string? matchedAgainst = null;
+    DateTime? renameFinished = null;
+
+    var reveal = audit.RecordAttempt(
+      RevealDraft(a.User),
+      5,
+      TimeSpan.FromMinutes(10),
+      live =>
+      {
+        matchedAgainst = live;
+        return live == a.User;
+      },
+      async () =>
+      {
+        inside.SetResult();
+        await Task.Delay(800);
+        return await Bundle(a.User);
+      }
+    );
+
+    await inside.Task;
+    var rename = Task.Run(async () =>
+    {
+      await using var other = NewDb();
+      await other.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"Username\" = {0} WHERE \"Id\" = {1}", "renamed_" + a.User, a.User);
+      renameFinished = DateTime.UtcNow;
+    });
+
+    var attempt = (await reveal).SuccessOrDefault()!;
+    var returned = DateTime.UtcNow;
+    await rename;
+
+    matchedAgainst.Should().Be(a.User, "the live username was read before the rename could land");
+    attempt.Audit.Record.Outcome.Should().Be(PiiRevealOutcome.Success);
+    attempt.Audit.Record.SubjectUserId.Should().Be(a.User);
+    renameFinished!.Value.Should().BeOnOrAfter(returned.AddMilliseconds(-50), "the rename waited for the commit");
+  }
+
+  [Fact]
+  public async Task A_wiped_user_never_matches_and_an_unknown_one_is_stored_as_a_reference()
+  {
+    if (Conn is null)
+      return;
+    var a = await Owner();
+    await using (var wipe = NewDb())
+      await wipe.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"WipedAt\" = now() WHERE \"Id\" = {0}", a.User);
+    await using var db = NewDb();
+    var audit = new PiiAuditRepository(db, TimeProvider.System, NullLogger<PiiAuditRepository>.Instance);
+    string? seen = "unset";
+
+    var wiped = (
+      await audit.RecordAttempt(RevealDraft(a.User), 5, TimeSpan.FromMinutes(10), live => { seen = live; return live != null; }, () => Bundle(a.User))
+    ).SuccessOrDefault()!;
+    var ghost = (
+      await audit.RecordAttempt(RevealDraft("ghost_" + Guid.NewGuid().ToString("N")), 5, TimeSpan.FromMinutes(10), _ => false, () => Bundle("x"))
+    ).SuccessOrDefault()!;
+
+    seen.Should().BeNull("a wiped identity has no username to match");
+    wiped.Audit.Record.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
+    wiped.Audit.Record.SubjectUserId.Should().StartWith("ref:");
+    ghost.Audit.Record.SubjectUserId.Should().StartWith("ref:");
+  }
+
   [Fact]
   public async Task A_missing_target_is_audited_with_a_hashed_reference_not_the_typed_id()
   {

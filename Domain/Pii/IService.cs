@@ -1,4 +1,5 @@
 using CSharp_Result;
+using Domain.Booking;
 
 namespace Domain.Pii;
 
@@ -29,6 +30,19 @@ public interface IPiiScopedAccessService
     string actorUserId,
     Guid bookingId,
     PiiBookingPurpose purpose,
+    string? requesterIp
+  );
+
+  // Ticket repair is its own operation. Success is recorded INSIDE the repair
+  // transaction (pass this as AttachTicket's inTransaction hook), so the row exists
+  // only for a repair that committed.
+  Task<Result<Unit>> RecordTicketRepaired(string actorUserId, BookingPrincipal repaired, string? requesterIp);
+
+  // a refused or failed repair (outside any transaction; best effort by the caller)
+  Task<Result<Unit>> RecordTicketRepairRefused(
+    string actorUserId,
+    Guid bookingId,
+    bool notApplicable,
     string? requesterIp
   );
 }

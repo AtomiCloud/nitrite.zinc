@@ -23,18 +23,22 @@ public enum PiiLockTarget
 
 public interface IPiiAuditRepository
 {
-  // Atomically (one transaction, serialised per actor): count the actor's
-  // Success/Mismatch attempts inside the window; at or over the limit the
-  // row is written as RateLimited and neither callback runs; otherwise isMatch
-  // decides Success or Mismatch. On a match, `load` reads the payload INSIDE
-  // the same transaction, so what is returned is the data as of the commit.
+  // Atomically (one transaction): take the actor's lock, then pin the LIVE
+  // subject (its row is share-locked, so a rename or wipe waits for the commit)
+  // and read its username, then count the actor's Success/Mismatch attempts
+  // inside the window; at or over the limit the row is written as RateLimited
+  // and neither callback runs; otherwise isMatch(liveUsername) decides Success
+  // or Mismatch. A wiped or missing subject has no username (null). On a match,
+  // `load` reads the payload INSIDE the same transaction, so identity, username
+  // and bundle are the data as of the commit. draft.SubjectUserId is the raw id
+  // (stored as-is only when well formed and real).
   // The audit row is committed before this returns — if the write or the load
   // fails the Result fails and nothing is revealed. draft.Record.Outcome is ignored.
   Task<Result<PiiRevealAttempt>> RecordAttempt(
     PiiRevealAuditRecord draft,
     int limit,
     TimeSpan window,
-    Func<Task<bool>> isMatch,
+    Func<string?, bool> isMatch,
     Func<Task<Result<PiiReveal>>> load
   );
 

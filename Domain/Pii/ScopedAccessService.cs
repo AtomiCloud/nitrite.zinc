@@ -100,6 +100,47 @@ public class PiiScopedAccessService(
     };
   }
 
+  public async Task<Result<Unit>> RecordTicketRepaired(
+    string actorUserId,
+    BookingPrincipal repaired,
+    string? requesterIp
+  )
+  {
+    var draft = await this.Draft(actorUserId, PiiScopes.TicketRepair, PiiAccessKind.TicketRepair, requesterIp);
+    if (draft.IsFailure())
+      return draft.FailureOrDefault()!;
+    var row = await audit.Add(
+      draft.SuccessOrDefault()! with
+      {
+        SubjectUserId = PiiSubject.Stored(repaired.UserId, true),
+        Outcome = PiiRevealOutcome.Success,
+        BookingId = repaired.Id,
+      }
+    );
+    return row.IsFailure() ? row.FailureOrDefault()! : new Unit().ToResult();
+  }
+
+  public async Task<Result<Unit>> RecordTicketRepairRefused(
+    string actorUserId,
+    Guid bookingId,
+    bool notApplicable,
+    string? requesterIp
+  )
+  {
+    var draft = await this.Draft(actorUserId, PiiScopes.TicketRepair, PiiAccessKind.TicketRepair, requesterIp);
+    if (draft.IsFailure())
+      return draft.FailureOrDefault()!;
+    var row = await audit.Add(
+      draft.SuccessOrDefault()! with
+      {
+        SubjectUserId = PiiSubject.Reference(bookingId.ToString()),
+        Outcome = notApplicable ? PiiRevealOutcome.NotApplicable : PiiRevealOutcome.Failed,
+        BookingId = bookingId,
+      }
+    );
+    return row.IsFailure() ? row.FailureOrDefault()! : new Unit().ToResult();
+  }
+
   private static bool Applies(PiiBookingPurpose purpose, BookStatus status) =>
     purpose switch
     {

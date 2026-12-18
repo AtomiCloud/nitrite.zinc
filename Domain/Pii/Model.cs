@@ -10,6 +10,9 @@ public enum PiiRevealOutcome
 
   // a scoped-access request that the status gate refused (still audited)
   NotApplicable = 3,
+
+  // a staff operation that was authorised but did not complete (upload, storage or database failure)
+  Failed = 4,
 }
 
 // Which door was used. UsernameReveal = the full customer bundle behind the
@@ -20,6 +23,9 @@ public enum PiiAccessKind
   UsernameReveal = 0,
   ManualPayout = 1,
   BookingAccess = 2,
+
+  // the staff ticket repair as its own operation (a row per outcome, not a read grant)
+  TicketRepair = 3,
 }
 
 // Reasons are a FIXED set of codes (never free text) so the audit list can be

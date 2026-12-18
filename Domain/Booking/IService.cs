@@ -73,7 +73,11 @@ public interface IBookingService
     Guid id,
     string? bookingNo,
     string? ticketNo,
-    Stream file
+    Stream file,
+    // runs INSIDE the repair transaction after the booking was updated (the
+    // staff audit row is appended there, so a success row exists only for a
+    // repair that committed); a failure rolls the repair back
+    Func<BookingPrincipal, Task<Result<Unit>>>? inTransaction = null
   );
 
   // cheap single-booking probe: does the booking carry a ticket reference,

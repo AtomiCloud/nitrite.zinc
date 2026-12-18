@@ -131,11 +131,8 @@ public class PiiController(
     string? link = null;
     if (access.TicketKey != null)
     {
-      var resolved = await links.Short(access.TicketKey, access.ExpiresAt);
-      if (resolved.IsSuccess())
-        link = resolved.SuccessOrDefault();
-      else
-        logger.LogWarning("Failed to resolve ticket link for booking {Booking}", id);
+      // the grant is already audited: a signing problem means no link, never a 5xx
+      link = await this.SafeLink(access.TicketKey, access.ExpiresAt, id);
     }
     return this.Ok(access.ToRes(link));
   }
@@ -162,14 +159,32 @@ public class PiiController(
         (Result<BookingPrincipalRes>)new Unauthenticated("You are not authenticated").ToException()
       );
 
-    var gate = await scoped.BookingAccess(actor, id, PiiBookingPurpose.TicketRepair, this.RequesterIp());
-    if (gate.IsFailure())
-      return this.ReturnResult((Result<BookingPrincipalRes>)gate.FailureOrDefault()!);
-
+    var ip = this.RequesterIp();
     using var stream = new MemoryStream();
     await file.CopyToAsync(stream);
-    var x = await bookings
-      .AttachTicket(id, bookingNo, ticketNo, stream)
+    // the audit row is appended INSIDE the repair transaction (after the booking
+    // update), so "Success" exists only for a repair that committed
+    var repaired = await bookings.AttachTicket(
+      id,
+      bookingNo,
+      ticketNo,
+      stream,
+      b => scoped.RecordTicketRepaired(actor, b, ip)
+    );
+    if (repaired.IsFailure())
+    {
+      // a refusal or failure is its own, separate row
+      var why = repaired.FailureOrDefault();
+      var refusal = await scoped.RecordTicketRepairRefused(
+        actor,
+        id,
+        why is Domain.Exceptions.InvalidBookingOperationException or Domain.Exceptions.NotFoundException,
+        ip
+      );
+      if (refusal.IsFailure())
+        logger.LogError("Could not audit a refused ticket repair for booking {Booking}", id);
+    }
+    var x = await Task.FromResult(repaired)
       .Then(b => b?.ToRes(), Errors.MapAll)
       .ThenAwait(b => App.Utility.Utils.ToNullableTaskResultOr(b, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -198,6 +213,25 @@ public class PiiController(
     return this.ReturnResult(x);
   }
 
+  // Success means "the authorisation committed": a link that cannot be signed
+  // (failed Result or a throw) degrades to null and is logged by id, nothing more.
+  private async Task<string?> SafeLink(string key, DateTime expiresAt, Guid booking)
+  {
+    try
+    {
+      var link = await links.Short(key, expiresAt);
+      if (link.IsSuccess())
+        return link.SuccessOrDefault();
+    }
+    catch (Exception e)
+    {
+      logger.LogWarning("Ticket link signing threw for booking {Booking} ({Type})", booking, e.GetType().Name);
+      return null;
+    }
+    logger.LogWarning("No ticket link signed for booking {Booking}", booking);
+    return null;
+  }
+
   // a ticket that cannot be resolved degrades to no link, never a failed reveal;
   // each link lives no longer than the reveal
   private async Task<IReadOnlyDictionary<Guid, string?>> TicketLinks(PiiReveal bundle)
@@ -206,10 +240,7 @@ public class PiiController(
     var resolved = await Task.WhenAll(
       withTicket.Select(async b =>
       {
-        var link = await links.Short(b.TicketKey!, bundle.ExpiresAt);
-        if (link.IsFailure())
-          logger.LogWarning("Failed to resolve ticket link for revealed booking {Booking}", b.BookingId);
-        return (b.BookingId, Link: link.IsSuccess() ? link.SuccessOrDefault() : null);
+        return (b.BookingId, Link: await this.SafeLink(b.TicketKey!, bundle.ExpiresAt, b.BookingId));
       })
     );
     return resolved.ToDictionary(x => x.BookingId, x => x.Link);

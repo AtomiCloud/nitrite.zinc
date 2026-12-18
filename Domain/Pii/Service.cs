@@ -31,16 +31,12 @@ public class PiiRevealService(
     if (actorName.IsFailure())
       return actorName.FailureOrDefault()!;
 
-    var subjectName = await lookup.UsernameOf(request.SubjectUserId);
-    if (subjectName.IsFailure())
-      return subjectName.FailureOrDefault()!;
-    var actual = subjectName.SuccessOrDefault();
-
     var draft = new PiiRevealAuditRecord
     {
       ActorUserId = request.ActorUserId,
       ActorUsername = actorName.SuccessOrDefault() ?? string.Empty,
-      SubjectUserId = PiiSubject.Stored(request.SubjectUserId, actual != null),
+      // the repository pins the live subject and decides how the id is stored
+      SubjectUserId = request.SubjectUserId,
       Reason = request.Reason,
       Note = Cap(request.Note, 200),
       Outcome = PiiRevealOutcome.Mismatch,
@@ -51,7 +47,7 @@ public class PiiRevealService(
       draft,
       PiiRevealPolicy.AttemptLimit,
       PiiRevealPolicy.AttemptWindow,
-      () => Task.FromResult(Matches(request.Username, actual)),
+      live => Matches(request.Username, live),
       () => this.Load(request.SubjectUserId)
     );
     if (attempt.IsFailure())
