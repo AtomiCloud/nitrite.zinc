@@ -1,0 +1,44 @@
+---
+title: 'Logto account deletion on erasure'
+description: "A PDPA account erasure also deletes the user's Logto sign-in account through a durable, retried job"
+date: 2026-12-18
+status: stable
+tags: [auth, logto, pii, erasure]
+concepts:
+  - ../concepts/logto-token-claims.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/user-token-sync.mdx
+---
+
+`POST /api/v1/User/{id}/wipe` (admin only) anonymises the zinc rows. Logto holds the username, password hash and sign-in logs, so the erasure now also deletes the user's Logto account. Code: `Domain/User/WipeService.cs`, `Domain/User/LogtoUserDeletion.cs`, `App/Modules/Users/Data/LogtoUserDeletionJobs.cs`, `App/Modules/Users/Logto/LogtoManagementClient.cs`, `App/Modules/Users/LogtoUserDeletionWorker.cs`, migration `AddLogtoUserDeletionJobs`.
+
+## How it works
+
+1. **Same id.** zinc's user id (`UserData.Id`) is the JWT `sub`, and a Logto `sub` is the Logto user id, so no mapping is stored.
+2. **Durable job.** Logto cannot join the database transaction, so the erasure writes a row in `LogtoUserDeletionJobs` (user id, attempts, short error code, next-attempt time, done time) **inside the erasure transaction**. The row exists if and only if the erasure committed, and it is unique per user id (`ON CONFLICT DO NOTHING`). A refused, failed or rolled-back wipe queues nothing.
+3. **After the commit** the wipe drains once, best effort. A `BackgroundService` (`LogtoUserDeletionWorker`) retries every 5 minutes. A failed attempt backs off 2, 4, 8 ... up to 60 minutes and keeps the job. The worker stops on host shutdown.
+4. **The Logto call.** A `client_credentials` token comes from `{Endpoint}/oidc/token` (basic auth, `resource={ManagementResource}`, `scope=all`) and is cached until 60 seconds before it expires. Then `DELETE {Endpoint}/api/users/{id}`. `2xx` and `404` (already gone) mark the job done. Any other status, a timeout or an exception keeps it for retry (a `401` also drops the cached token). The HTTP client has a 15 second timeout.
+5. **No PII in logs.** Logs and `LastError` hold only counts and codes such as `http_500`, `timeout`, `token_http_401`. Never a user id, username, token, client secret, exception message or response body.
+
+## Feature flag
+
+The job is **always queued** (it is only a row). **No Logto call is made while `LogtoUserDeletion:Enabled` is `false`** (the default): the drain and the worker do nothing. Erasures done while the flag is off are deleted from Logto once it is turned on, because the worker then finds the open jobs.
+
+| Setting (env prefix `NITRITE_`, legacy `ATOMI_` also read) | Default                         | Purpose                                            |
+| ---------------------------------------------------------- | ------------------------------- | -------------------------------------------------- |
+| `LOGTOUSERDELETION__ENABLED`                               | `false`                         | Turn the Logto calls on                            |
+| `LOGTOUSERDELETION__ENDPOINT`                              | empty                           | Logto base URL zinc can reach, no trailing `/`     |
+| `LOGTOUSERDELETION__MANAGEMENTRESOURCE`                    | `https://default.logto.app/api` | Management API resource indicator                  |
+| `LOGTOUSERDELETION__CLIENTID`                              | empty                           | M2M application id (needs the Management API role) |
+| `LOGTOUSERDELETION__CLIENTSECRET`                          | empty                           | M2M application secret; a secret, never in git     |
+
+When enabled, `Endpoint` (absolute `http(s)` URL), `ManagementResource`, `ClientId` and `ClientSecret` are required; zinc refuses to start otherwise.
+
+## Other delete paths
+
+`DELETE /api/v1/User/{id}` is an **admin-only hard delete** of the zinc row (cascading). It does not touch Logto. Customers have no self-service "delete my account" endpoint: the admin wipe above is the only erasure path (the admin console calls it).
+
+## Tests
+
+`UnitTest/Users/LogtoUserDeletionClientTests.cs` (client, token cache, options), `LogtoUserDeletionJobsPostgresTests.cs` (jobs, opt-in with `ZINC_TEST_PG`) and `UserWipeServiceTests.cs` (enqueue only on commit).

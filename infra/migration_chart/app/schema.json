@@ -58,6 +58,9 @@
     "KtmbCheck": {
       "$ref": "#/definitions/KtmbCheck"
     },
+    "LogtoUserDeletion": {
+      "$ref": "#/definitions/LogtoUserDeletion"
+    },
     "Recovery": {
       "$ref": "#/definitions/Recovery"
     },
@@ -1461,6 +1464,28 @@
         "QueueName": {
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "LogtoUserDeletion": {
+      "title": "LogtoUserDeletionOption",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Enabled": {
+          "type": "boolean"
+        },
+        "Endpoint": {
+          "type": "string"
+        },
+        "ManagementResource": {
+          "type": "string"
+        },
+        "ClientId": {
+          "type": "string"
+        },
+        "ClientSecret": {
+          "type": "string"
         }
       }
     },

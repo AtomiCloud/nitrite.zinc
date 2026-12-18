@@ -1459,6 +1459,43 @@ namespace App.Migrations
                     b.ToTable("Transactions");
                 });
 
+            modelBuilder.Entity("App.Modules.Users.Data.LogtoUserDeletionJobData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DoneAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("LogtoUserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DoneAt");
+
+                    b.HasIndex("LogtoUserId")
+                        .IsUnique();
+
+                    b.ToTable("LogtoUserDeletionJobs");
+                });
+
             modelBuilder.Entity("App.Modules.Users.Data.UserData", b =>
                 {
                     b.Property<string>("Id")

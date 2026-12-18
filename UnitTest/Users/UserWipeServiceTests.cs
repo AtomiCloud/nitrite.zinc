@@ -64,12 +64,15 @@ public class UserWipeServiceTests
     bool storageFails = false,
     Domain.Card.ICardWipeGuard? guard = null,
     ITicketDeletionJobs? jobs = null,
-    List<string>? sharedCalls = null
+    List<string>? sharedCalls = null,
+    ILogtoUserDeletionJobs? logtoJobs = null,
+    ITransactionManager? tx = null,
+    bool passengersFail = false
   )
   {
     var calls = sharedCalls ?? new List<string>();
     var users = new FakeUserRepository(user, calls);
-    var passengers = new FakePassengerRepository(calls);
+    var passengers = new FakePassengerRepository(calls, passengersFail);
     var bookings = new FakeBookingRepository(ticketKeys ?? [], calls);
     var storage = new FakeBookingStorage(storageFails, calls);
     var withdrawals = new FakeWithdrawalRepository(inFlight ?? [], calls);
@@ -79,9 +82,10 @@ public class UserWipeServiceTests
       bookings,
       storage,
       withdrawals,
-      new PassThroughTransactionManager(),
+      tx ?? new PassThroughTransactionManager(),
       guard,
-      jobs
+      jobs,
+      logtoJobs
     );
     return (service, users, passengers, bookings, storage, withdrawals, calls);
   }
@@ -349,6 +353,147 @@ public class UserWipeServiceTests
     c.Should().NotContain("jobs.Drain");
   }
 
+  // ---- Logto sign-in account deletion job ----------------------------------
+
+  // buffers like a real transaction: an Enqueue only counts once the transaction COMMITS
+  private sealed class FakeLogtoJobs(List<string> calls) : ILogtoUserDeletionJobs
+  {
+    private readonly List<string> pending = [];
+    public List<string> Committed { get; } = [];
+    public int Drains;
+
+    public Task<Result<Unit>> Enqueue(string userId)
+    {
+      calls.Add("logto.Enqueue");
+      if (!this.pending.Contains(userId) && !this.Committed.Contains(userId))
+        this.pending.Add(userId); // idempotent per user id
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
+    public Task<int> Drain(int limit, CancellationToken ct = default)
+    {
+      calls.Add("logto.Drain");
+      this.Drains++;
+      return Task.FromResult(0);
+    }
+
+    public void Commit()
+    {
+      this.Committed.AddRange(this.pending);
+      this.pending.Clear();
+    }
+
+    public void Rollback() => this.pending.Clear();
+  }
+
+  private sealed class RollbackAwareTransactionManager(FakeLogtoJobs jobs) : ITransactionManager
+  {
+    public async Task<Result<T>> Start<T>(Func<Task<Result<T>>> func)
+    {
+      var r = await func();
+      if (r.IsSuccess())
+        jobs.Commit();
+      else
+        jobs.Rollback();
+      return r;
+    }
+  }
+
+  [Fact]
+  public async Task A_committed_wipe_queues_exactly_one_logto_deletion_and_drains_only_after_the_commit()
+  {
+    var c = new List<string>();
+    var logto = new FakeLogtoJobs(c);
+    var (service, _, _, _, _, _, _) = Make(
+      UserWith(),
+      logtoJobs: logto,
+      tx: new RollbackAwareTransactionManager(logto),
+      sharedCalls: c
+    );
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsSuccess().Should().BeTrue();
+    logto.Committed.Should().Equal(UserId);
+    var enqueue = c.IndexOf("logto.Enqueue");
+    enqueue.Should().BeGreaterThanOrEqualTo(0);
+    enqueue.Should().BeLessThan(c.IndexOf($"bookings.WipePersonalData:{UserId}"), "the job is part of the erasure transaction");
+    c.IndexOf("logto.Drain").Should().BeGreaterThan(c.IndexOf($"users.Wipe:{UserId}"), "Logto is only called after the commit");
+    logto.Drains.Should().Be(1);
+  }
+
+  [Fact]
+  public async Task A_refused_wipe_queues_no_logto_deletion()
+  {
+    var c = new List<string>();
+    var logto = new FakeLogtoJobs(c);
+    var refuse = new InvalidUserWipeOperationException("card", UserId, "card_activity_unsettled");
+    var (service, _, _, _, _, _, _) = Make(
+      UserWith(),
+      guard: new StubCardGuard(refuse),
+      logtoJobs: logto,
+      tx: new RollbackAwareTransactionManager(logto),
+      sharedCalls: c
+    );
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsFailure().Should().BeTrue();
+    logto.Committed.Should().BeEmpty();
+    c.Should().NotContain("logto.Enqueue");
+    c.Should().NotContain("logto.Drain");
+  }
+
+  [Fact]
+  public async Task A_wallet_or_already_wiped_refusal_queues_no_logto_deletion()
+  {
+    foreach (var user in new[] { UserWith(usable: 5m), UserWith(wipedAt: WipeStamp) })
+    {
+      var c = new List<string>();
+      var logto = new FakeLogtoJobs(c);
+      var (service, _, _, _, _, _, _) = Make(user, logtoJobs: logto, tx: new RollbackAwareTransactionManager(logto), sharedCalls: c);
+
+      (await service.Wipe(UserId, AdminId)).IsFailure().Should().BeTrue();
+
+      logto.Committed.Should().BeEmpty();
+      c.Should().NotContain("logto.Enqueue");
+    }
+  }
+
+  [Fact]
+  public async Task A_wipe_that_fails_after_the_job_was_queued_rolls_it_back()
+  {
+    var c = new List<string>();
+    var logto = new FakeLogtoJobs(c);
+    var (service, users, _, _, _, _, _) = Make(
+      UserWith(),
+      logtoJobs: logto,
+      tx: new RollbackAwareTransactionManager(logto),
+      sharedCalls: c,
+      passengersFail: true
+    );
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsFailure().Should().BeTrue();
+    c.Should().Contain("logto.Enqueue", "the failure happened after the job was written");
+    logto.Committed.Should().BeEmpty("a rolled-back wipe leaves no job behind");
+    users.WipeCalls.Should().BeEmpty();
+    c.Should().NotContain("logto.Drain");
+  }
+
+  [Fact]
+  public async Task Wipe_of_an_unknown_user_queues_no_logto_deletion()
+  {
+    var c = new List<string>();
+    var logto = new FakeLogtoJobs(c);
+    var (service, _, _, _, _, _, _) = Make(user: null, logtoJobs: logto, sharedCalls: c);
+
+    (await service.Wipe(UserId, AdminId)).Get().Should().BeNull();
+
+    c.Should().NotContain("logto.Enqueue");
+  }
+
   // ---- anonymization shape ------------------------------------------------
 
   [Fact]
@@ -426,13 +571,15 @@ public class UserWipeServiceTests
     public Task<Result<Unit?>> Delete(string id) => throw new NotImplementedException();
   }
 
-  private sealed class FakePassengerRepository(List<string> calls) : IPassengerRepository
+  private sealed class FakePassengerRepository(List<string> calls, bool fails = false) : IPassengerRepository
   {
     public List<string> DeletedUsers { get; } = [];
 
     public Task<Result<int>> DeleteByUser(string userId)
     {
       calls.Add($"passengers.DeleteByUser:{userId}");
+      if (fails)
+        return Task.FromResult((Result<int>)new ApplicationException("db down"));
       this.DeletedUsers.Add(userId);
       return Task.FromResult((Result<int>)2);
     }

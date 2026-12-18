@@ -310,6 +310,15 @@ public static class DomainServices
     s.AddScoped<ITicketDeletionJobs, TicketDeletionJobs>();
     if (enablePaymentWorkers)
       s.AddHostedService<TicketDeletionWorker>();
+    // Logto account deletion of erased users (no-op unless LogtoUserDeletion:Enabled)
+    s.AddHttpClient(
+      App.Modules.Users.Logto.LogtoManagementClient.HttpClientName,
+      c => c.Timeout = TimeSpan.FromSeconds(15)
+    );
+    s.AddSingleton<Domain.User.ILogtoUserClient, App.Modules.Users.Logto.LogtoManagementClient>();
+    s.AddScoped<Domain.User.ILogtoUserDeletionJobs, App.Modules.Users.Data.LogtoUserDeletionJobs>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<App.Modules.Users.LogtoUserDeletionWorker>();
     if (enablePaymentWorkers)
       s.AddHostedService<CardChargeSweepWorker>();
 

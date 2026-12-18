@@ -26,7 +26,8 @@ public class UserWipeService(
   IWithdrawalRepository withdrawalRepo,
   ITransactionManager transaction,
   Domain.Card.ICardWipeGuard? cardGuard = null,
-  ITicketDeletionJobs? ticketJobs = null
+  ITicketDeletionJobs? ticketJobs = null,
+  ILogtoUserDeletionJobs? logtoJobs = null
 ) : IUserWipeService
 {
   // payout states that still move money — the user must be fully paid out
@@ -103,6 +104,9 @@ public class UserWipeService(
             keys = k;
             return ticketJobs?.Enqueue(k) ?? Task.FromResult(new Result<Unit>(new Unit()));
           })
+          // the sign-in (Logto) account goes with the erasure: a durable job, written here so it exists
+          // iff the erasure commits (always queued; nothing calls Logto while the feature flag is off)
+          .ThenAwait(_ => logtoJobs?.Enqueue(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => passengerRepo.DeleteByUser(userId))
           .ThenAwait(_ => bookingRepo.WipePersonalData(userId))
           .ThenAwait(_ => userRepo.Wipe(userId, wipedById))
@@ -117,6 +121,10 @@ public class UserWipeService(
       await ticketJobs.Drain(Math.Max(keys.Length, 1));
     else
       await this.RemoveTickets(keys);
+
+    // best effort too: a Logto outage or a disabled flag leaves the job open for the worker
+    if (logtoJobs != null)
+      await logtoJobs.Drain(5);
 
     var p = wiped.SuccessOrDefault()!;
     return (UserWipe?)new UserWipe { Id = p.Id, WipedAt = p.WipedAt!.Value };
