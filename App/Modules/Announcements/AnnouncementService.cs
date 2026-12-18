@@ -167,6 +167,15 @@ public class AnnouncementService(
             ["Email"] = ["The user exists but has no email address to send to"],
           }
         ).ToException();
+      // unverified addresses are never mailed
+      if (user.EmailVerified != true)
+        return new ValidationError(
+          "User email address is not verified",
+          new Dictionary<string, string[]>
+          {
+            ["Email"] = ["The user's email address is not verified, so it cannot be mailed"],
+          }
+        ).ToException();
 
       var contentR = await this.Resolve(spec);
       if (contentR.IsFailure())
@@ -199,7 +208,7 @@ public class AnnouncementService(
         return contentR.FailureOrDefault();
       var content = contentR.SuccessOrDefault();
 
-      var users = await db.Users.Where(x => x.Email != null && x.Email != "").ToArrayAsync();
+      var users = await db.Users.Where(x => x.Email != null && x.Email != "" && x.EmailVerified == true).ToArrayAsync();
       logger.LogInformation(
         "Broadcasting {Type} fee announcement to {Count} users",
         spec.Type,

@@ -2,20 +2,37 @@ using System.ComponentModel.DataAnnotations;
 
 namespace App.StartUp.Options;
 
+public static class SmtpTransports
+{
+  public const string Smtp = "Smtp";
+  public const string Ses = "Ses";
+
+  public static readonly string[] All = [Smtp, Ses];
+}
+
 public class SmtpOption
 {
   public const string Key = "Smtp";
 
-  [Required]
+  // "Smtp" (default, the classic relay) or "Ses" (AWS SES v2 through the default AWS credential
+  // chain; no static keys). Host/Port/Username/Password are only read and required for "Smtp".
+  public string Transport { get; set; } = SmtpTransports.Smtp;
+
+  // Ses only: AWS region of the SES identity, e.g. ap-southeast-1
+  public string? Region { get; set; }
+
+  // Ses only: optional SES configuration set applied to every send
+  public string? ConfigurationSetName { get; set; }
+
+  // Smtp only (the Ses transport ignores Host/Username/Password; SmtpTransportPolicy enforces the
+  // requirement per transport, so these are not [Required] here)
   public string Host { get; set; } = string.Empty;
 
-  [Required, Range(1, 65535)]
+  [Range(1, 65535)]
   public int Port { get; set; } = 587;
 
-  [Required]
   public string Username { get; set; } = string.Empty;
 
-  [Required]
   public string Password { get; set; } = string.Empty;
 
   [Required, EmailAddress]
@@ -29,4 +46,6 @@ public class SmtpOption
   public bool UseDefaultCredentials { get; set; } = false;
 
   public int Timeout { get; set; } = 30000;
+
+  public bool IsSes => string.Equals(this.Transport, SmtpTransports.Ses, StringComparison.OrdinalIgnoreCase);
 }

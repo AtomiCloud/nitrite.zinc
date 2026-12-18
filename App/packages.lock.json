@@ -30,6 +30,15 @@
           "System.IO.Hashing": "11.0.0"
         }
       },
+      "AWSSDK.SimpleEmailV2": {
+        "type": "Direct",
+        "requested": "[4.1.2.2, )",
+        "resolved": "4.1.2.2",
+        "contentHash": "DEU7dPT33kxhq1n2GMsOa2XtcY7IqHIgClved/cdWtZBGLokP/nJGj0nuuqzFzPmrh9gdPhejkrkJyAPL6ckWQ==",
+        "dependencies": {
+          "AWSSDK.Core": "[4.1.4, 5.0.0)"
+        }
+      },
       "CSharp-Result": {
         "type": "Direct",
         "requested": "[0.2.0, )",

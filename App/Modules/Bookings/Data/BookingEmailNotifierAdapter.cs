@@ -217,7 +217,7 @@ public class BookingEmailNotifierAdapter(
 
     if (!BookingEmailPolicy.ShouldSend(request.User.Record, request.Type))
     {
-      logger.LogInformation("Skipping {NotificationType} email - user {UserId} turned booking emails off",
+      logger.LogInformation("Skipping {NotificationType} email - user {UserId} has an unverified address or turned booking emails off",
         request.Type, request.User.Id);
       return new Unit();
     }

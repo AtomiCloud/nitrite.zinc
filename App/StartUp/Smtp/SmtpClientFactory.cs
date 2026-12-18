@@ -25,10 +25,12 @@ public class SmtpClientFactory(
     if (SmtpTransportPolicy.Violation(key, config, landscape) is { } violation)
       throw new ApplicationException(violation);
 
-    var logger = serviceProvider.GetRequiredService<ILogger<NativeSmtpClient>>();
-    var native = new NativeSmtpClient(config, key, logger);
+    // the transport only changes how a message leaves; the Notification gate always wraps it
+    ISmtpClient transport = config.IsSes
+      ? new SesEmailClient(config, key, serviceProvider.GetRequiredService<ILogger<SesEmailClient>>())
+      : new NativeSmtpClient(config, key, serviceProvider.GetRequiredService<ILogger<NativeSmtpClient>>());
     ISmtpClient client = new GatedSmtpClient(
-      native,
+      transport,
       serviceProvider.GetRequiredService<IOptionsMonitor<NotificationOption>>(),
       serviceProvider.GetRequiredService<ILogger<GatedSmtpClient>>()
     );

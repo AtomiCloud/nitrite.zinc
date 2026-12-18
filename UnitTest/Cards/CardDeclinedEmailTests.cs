@@ -103,7 +103,7 @@ public class CardDeclinedEmailTests
   public void CardDeclinedIsAlwaysSentLikeTheTicketEmail()
   {
     // Arrange
-    var optedOut = new UserRecord { Username = "u", Email = "a@b.c", EmailNotifications = false };
+    var optedOut = new UserRecord { Username = "u", Email = "a@b.c", EmailVerified = true, EmailNotifications = false };
     // Act
     BookingEmailPolicy.ShouldSend(optedOut, BookingEmailNotificationType.CardDeclined).Should().BeTrue();
     // Assert

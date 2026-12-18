@@ -1521,17 +1521,28 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "Host",
             "Port",
-            "Username",
-            "Password",
             "FromEmail",
             "FromName"
           ],
           "properties": {
+            "Transport": {
+              "type": "string"
+            },
+            "Region": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "ConfigurationSetName": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
             "Host": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "Port": {
               "type": "integer",
@@ -1540,12 +1551,10 @@
               "minimum": 1
             },
             "Username": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "Password": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "FromEmail": {
               "type": "string",
