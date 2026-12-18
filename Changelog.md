@@ -1,3 +1,10 @@
+## [1.84.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.83.1...v1.84.0) (2026-12-18)
+
+
+### ✨ Features ✨
+
+* **user:** delete the Logto sign-in account when a user is erased ([#38](https://github.com/AtomiCloud/nitrite.zinc/issues/38)) ([3390012](https://github.com/AtomiCloud/nitrite.zinc/commit/33900129e5116ed6d19a05019a372f7f1c36b4d8))
+
 ## [1.83.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.83.0...v1.83.1) (2026-12-18)
 
 
