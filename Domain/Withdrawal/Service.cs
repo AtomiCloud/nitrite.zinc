@@ -828,13 +828,23 @@ public class WithdrawalService(
   // anything inconclusive (still in flight, not found, or the lookup itself
   // failing) increments the attempt counter and parks the withdrawal at the
   // cap. Never moves money itself.
-  public async Task<Result<WithdrawalPrincipal>> Reconcile(Guid id)
+  public Task<Result<WithdrawalPrincipal>> Reconcile(Guid id) => this.ReconcileCore(id, true, false);
+
+  // PayNow only: a missing withdrawal, or any other method (a card refund), is NotAPayNowPayoutException and nothing is
+  // reconciled, so a webhook can never drive card-refund reconciliation
+  public Task<Result<WithdrawalPrincipal>> Poke(Guid id) => this.ReconcileCore(id, false, true);
+
+  private async Task<Result<WithdrawalPrincipal>> ReconcileCore(Guid id, bool countInconclusive, bool payNowOnly)
   {
-    var read = await repo.Get(id, null).NullToError(id.ToString());
+    var read = payNowOnly
+      ? await repo.Get(id, null)
+      : await repo.Get(id, null).NullToError(id.ToString());
     if (read.IsFailure())
       return read.FailureOrDefault();
     var w = read.SuccessOrDefault();
-    var payout = w.Principal.Payout;
+    if (payNowOnly && w?.Principal.Record.Method != WithdrawalMethod.PayNow)
+      return new NotAPayNowPayoutException();
+    var payout = w!.Principal.Payout;
     if (w.Principal.Status.Status != WithdrawStatus.Processing || payout == null)
       return new InvalidWithdrawalOperationException(
         "Reconcile requires a 'Processing' withdrawal with payout bookkeeping",
@@ -887,8 +897,8 @@ public class WithdrawalService(
           ? w.Principal
           : await reconciler.ResetStrikes(id, payout);
       default:
-        // inconclusive: count the sweep
-        return await reconciler.CountInconclusive(id, payout.Attempt);
+        // inconclusive: count the sweep (a webhook poke is not a sweep)
+        return countInconclusive ? await reconciler.CountInconclusive(id, payout.Attempt) : w.Principal;
     }
   }
 

@@ -92,6 +92,17 @@ public class AirwallexEventAdapter
   // hand in the Airwallex dashboard) — such events must be acknowledged and
   // ignored, never crash the webhook into a redelivery loop. Attempt is null
   // for a bare-guid id — the service then skips the attempt fence.
+  public static (Guid? WithdrawalId, int? Attempt) ParseTransferRequestId(string? requestId)
+  {
+    requestId ??= string.Empty;
+    var cut = requestId.LastIndexOf('-');
+    if (Guid.TryParse(requestId, out var bare))
+      return (bare, null);
+    if (cut > 0 && Guid.TryParse(requestId[..cut], out var prefixed))
+      return (prefixed, int.TryParse(requestId[(cut + 1)..], out var n) ? n : null);
+    return (null, null);
+  }
+
   public (
     Guid? WithdrawalId,
     string TransferId,
@@ -100,19 +111,7 @@ public class AirwallexEventAdapter
   ) ProcessTransferEvent(AirwallexEvent evt)
   {
     var requestId = evt.Data.Object.RequestId;
-    var cut = requestId.LastIndexOf('-');
-    Guid? withdrawalId = null;
-    int? attempt = null;
-    if (Guid.TryParse(requestId, out var bare))
-    {
-      withdrawalId = bare;
-    }
-    else if (cut > 0 && Guid.TryParse(requestId[..cut], out var prefixed))
-    {
-      withdrawalId = prefixed;
-      if (int.TryParse(requestId[(cut + 1)..], out var n))
-        attempt = n;
-    }
+    var (withdrawalId, attempt) = ParseTransferRequestId(requestId);
 
     var status = evt.Data.Object.Status.ToUpperInvariant();
     var outcome = SettledStatuses.Contains(status) ? TransferOutcome.Settled

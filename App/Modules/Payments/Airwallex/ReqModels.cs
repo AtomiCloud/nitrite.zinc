@@ -86,4 +86,12 @@ public record AirwallexTransferBankDetails
 
   [JsonPropertyName("account_routing_value1")]
   public string AccountRoutingValue1 { get; set; } = null!;
+
+  // required by the gateway for a PayNow phone payee (error 001 without it)
+  [JsonPropertyName("account_name")]
+  public string? AccountName { get; set; }
+
+  [JsonPropertyName("local_clearing_system")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? LocalClearingSystem { get; set; }
 }
