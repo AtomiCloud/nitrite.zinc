@@ -1,3 +1,4 @@
+using App.Modules.Payments.Data;
 using App.Modules.Pii.Data;
 using App.Modules.Transactions.Data;
 using App.Modules.Users.Data;
@@ -85,6 +86,50 @@ public class PiiOwnerProjectionPostgresTests
     db.Withdrawals.Add(w);
     await db.SaveChangesAsync();
     return w.Id;
+  }
+
+  [Fact]
+  public async Task The_deposit_status_filter_applies_the_safe_rule_before_paging()
+  {
+    if (Conn == null)
+      return;
+    var (_, wallet) = await Owner();
+    await using var db = NewDb();
+    PaymentData Row(string status) =>
+      new()
+      {
+        Id = Guid.NewGuid(),
+        ExternalReference = "int_" + Guid.NewGuid().ToString("N"),
+        Gateway = "Airwallex",
+        CreatedAt = DateTime.UtcNow,
+        Amount = 10m,
+        CapturedAmount = 0m,
+        Currency = "SGD",
+        LastUpdated = DateTime.UtcNow,
+        Status = status,
+        Statuses = new PaymentStatusData { Statuses = [] },
+        AdditionalData = System.Text.Json.JsonDocument.Parse("{}"),
+        WalletId = wallet,
+      };
+    var weird = Row("paying for jane.doe@example.com");
+    var lower = Row("succeeded");
+    var exact = Row("SUCCEEDED");
+    db.Payments.AddRange(weird, lower, exact);
+    await db.SaveChangesAsync();
+    var repo = new App.Modules.Payments.Data.PaymentRepository(
+      db,
+      NullLogger<App.Modules.Payments.Data.PaymentRepository>.Instance
+    );
+
+    var unrecognized = (await repo.Search(new Domain.Payment.PaymentSearch { WalletId = wallet, Status = "UNRECOGNIZED", Limit = 10 })).SuccessOrDefault()!;
+    var typedLeak = (await repo.Search(new Domain.Payment.PaymentSearch { WalletId = wallet, Status = "jane.doe@example.com", Limit = 10 })).SuccessOrDefault()!;
+    var succeeded = (await repo.Search(new Domain.Payment.PaymentSearch { WalletId = wallet, Status = "Succeeded", Limit = 10 })).SuccessOrDefault()!;
+    var paged = (await repo.Search(new Domain.Payment.PaymentSearch { WalletId = wallet, Status = "SUCCEEDED", Limit = 1, Skip = 1 })).SuccessOrDefault()!;
+
+    unrecognized.Select(x => x.Reference.Id).Should().BeEquivalentTo([weird.Id]);
+    typedLeak.Select(x => x.Reference.Id).Should().BeEquivalentTo([weird.Id], "unknown text means the unrecognized bucket");
+    succeeded.Select(x => x.Reference.Id).Should().BeEquivalentTo([lower.Id, exact.Id]);
+    paged.Should().HaveCount(1);
   }
 
   [Fact]

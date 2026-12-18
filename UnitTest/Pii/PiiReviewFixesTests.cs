@@ -28,7 +28,16 @@ public class PiiReviewFixesTests : IAsyncLifetime
   private const string PayNowDescription =
     "A withdrawal request of SGD 20.00 has been made to the PayNow account 91234567. SGD 20.00 has been moved.";
 
+  // the exact templates zinc v1.75.2 (Domain/Transaction/Generator.cs) stored
+  private const string OldBookingRequest =
+    "Purchased ticket booking service for SGD 20.00 for 'LIM MEI LING'. TheKTMB ticket is in the direction 'JB to Woodlands' on 01 Jan 2027 at 08:00. The amount, SGD 20.00 will be placed in reserve until the booking is completed or cancelled.";
+  private const string OldPriorityCharge =
+    "A priority fee of SGD 5.00 has been charged to move the booking for 'LIM MEI LING' in the direction 'JB to Woodlands' on 01 Jan 2027 at 08:00 to the front of its purchase queue. The fee has been collected from your Usable Account.";
+  private const string OldPriorityRefund =
+    "The prioritized booking for 'LIM MEI LING' in the direction 'JB to Woodlands' on 01 Jan 2027 at 08:00 was not fulfilled. The priority fee of SGD 5.00 has been fully refunded to your Usable Account.";
+
   private PiiHost host = null!;
+  private int detailRow;
   private int bookingSigned;
   private int withdrawalSigned;
 
@@ -55,7 +64,7 @@ public class PiiReviewFixesTests : IAsyncLifetime
           _ => Done.Of(
             (Domain.Transaction.Transaction?)new Domain.Transaction.Transaction
             {
-              Principal = LedgerRows()[0],
+              Principal = LedgerRows()[this.detailRow],
               Payment = null,
               Wallet = new WalletPrincipal
               {
@@ -159,9 +168,13 @@ public class PiiReviewFixesTests : IAsyncLifetime
     Ledger(TransactionType.Transfer, "Goodwill to LIM MEI LING passport E7612341B, call +6591234567"),
     Ledger(TransactionType.Promotional, "Promo for mei.ling@example.com"),
     Ledger(TransactionType.BookingComplete, "Your booking was completed"),
+    // rows written by zinc <= v1.75.2 carry the passenger's full name
+    Ledger(TransactionType.BookingRequest, OldBookingRequest, "Purchased Booking Service"),
+    Ledger(TransactionType.PriorityFee, OldPriorityCharge, "Priority Queue Fee"),
+    Ledger(TransactionType.PriorityFee, OldPriorityRefund, "Priority Queue Fee Refunded"),
   ];
 
-  private static TransactionPrincipal Ledger(TransactionType type, string description) =>
+  private static TransactionPrincipal Ledger(TransactionType type, string description, string name = "Entry") =>
     new()
     {
       Id = Guid.NewGuid(),
@@ -169,7 +182,7 @@ public class PiiReviewFixesTests : IAsyncLifetime
       OwnerUserId = PiiKit.Victim,
       Record = new TransactionRecord
       {
-        Name = "Entry",
+        Name = name,
         Description = description,
         Type = type,
         Amount = 20m,
@@ -220,6 +233,39 @@ public class PiiReviewFixesTests : IAsyncLifetime
   public void Safe_text_masks_destinations_in_historical_descriptions(string stored, string expected)
   {
     PiiText.SafeTransactionDescription(stored, TransactionType.WithdrawComplete).Should().Be(expected);
+  }
+
+  [Fact]
+  public async Task Historical_booking_and_priority_fee_descriptions_never_show_the_passenger_name_to_staff()
+  {
+    var staff = await this.host.Get($"/api/v1.0/Transaction?userId={PiiKit.Victim}", PiiKit.Staff, Admin);
+    var owner = await this.host.Get($"/api/v1.0/Transaction?userId={PiiKit.Victim}", PiiKit.Victim, NoRole);
+
+    staff.Raw.Should().NotContain("LIM MEI LING").And.NotContain("MEI");
+    staff.Body[4].GetProperty("description").GetString().Should().Be(PiiText.BookingRequestText);
+    staff.Body[5].GetProperty("description").GetString().Should().Be(PiiText.PriorityFeeChargeText);
+    staff.Body[6].GetProperty("description").GetString().Should().Be(PiiText.PriorityFeeRefundText);
+    owner.Body[4].GetProperty("description").GetString().Should().Be(OldBookingRequest, "the owner keeps their own text");
+    owner.Body[5].GetProperty("description").GetString().Should().Be(OldPriorityCharge);
+    owner.Body[6].GetProperty("description").GetString().Should().Be(OldPriorityRefund);
+  }
+
+  [Theory]
+  [InlineData(4, "BookingRequestText")]
+  [InlineData(5, "PriorityFeeChargeText")]
+  [InlineData(6, "PriorityFeeRefundText")]
+  public async Task Historical_booking_and_priority_fee_descriptions_are_fixed_in_the_detail_too(int row, string expectedConst)
+  {
+    this.detailRow = row;
+    var path = $"/api/v1.0/Transaction/{Guid.NewGuid()}?userId={PiiKit.Victim}";
+
+    var staff = await this.host.Get(path, PiiKit.Staff, Admin);
+    var tin = await this.host.Get(path, PiiKit.Victim, NoRole);
+
+    staff.Raw.Should().NotContain("LIM MEI LING");
+    staff.Body.GetProperty("principal").GetProperty("description").GetString()
+      .Should().Be((string)typeof(PiiText).GetField(expectedConst)!.GetValue(null)!);
+    tin.Body.GetProperty("principal").GetProperty("description").GetString().Should().Contain("LIM MEI LING", "the owner keeps the stored text");
   }
 
   // ---- H3: staff cannot search or sort on what they cannot read ----

@@ -6,6 +6,7 @@ using App.Modules.Transactions.API.V1;
 using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Modules.Withdrawals.API.V1;
+using Domain.Payment;
 using Domain.Pii;
 using Domain.Withdrawal;
 
@@ -54,7 +55,11 @@ public static class PiiMasking
   public static TransactionPrincipalRes Mask(this TransactionPrincipalRes t) =>
     t with
     {
-      Description = PiiText.SafeTransactionDescription(t.Description, t.TransactionType.ToTransactionType()),
+      Description = PiiText.SafeTransactionDescription(
+        t.Description,
+        t.TransactionType.ToTransactionType(),
+        t.Name
+      ),
     };
 
   public static TransactionPrincipalRes For(this TransactionPrincipalRes t, string? viewer) =>
@@ -63,10 +68,27 @@ public static class PiiMasking
   public static TransactionRes For(this TransactionRes t, string? viewer) =>
     SeesRaw(viewer, t.Wallet.UserId) ? t : t with { Principal = t.Principal.Mask() };
 
+  // Deposit status, its history keys and the currency are gateway free text. They
+  // are projected to the fixed vocabulary for every reader of these (admin-only)
+  // endpoints, historical rows included.
+  public static PaymentPrincipalRes Safe(this PaymentPrincipalRes p) =>
+    p with
+    {
+      Status = PaymentVocabulary.Status(p.Status),
+      Currency = PaymentVocabulary.Currency(p.Currency),
+      Statuses = PaymentVocabulary.History(p.Statuses),
+    };
+
+  public static CapturedPaymentRes Safe(this CapturedPaymentRes p) =>
+    p with { Status = PaymentVocabulary.Status(p.Status), Currency = PaymentVocabulary.Currency(p.Currency) };
+
   public static PaymentRes For(this PaymentRes p, string? viewer) =>
-    SeesRaw(viewer, p.Wallet.UserId) || p.Transaction == null
+    (SeesRaw(viewer, p.Wallet.UserId) || p.Transaction == null
       ? p
-      : p with { Transaction = p.Transaction.Mask() };
+      : p with { Transaction = p.Transaction.Mask() }) with
+    {
+      Principal = p.Principal.Safe(),
+    };
 
   public static PartnerUserRes Mask(this PartnerUserRes p) =>
     p with { Email = PiiMask.Email(p.Email) };
@@ -159,6 +181,8 @@ public static class PiiMasking
     [typeof(TransactionPrincipalRes)] = (v, viewer) => ((TransactionPrincipalRes)v).For(viewer),
     [typeof(TransactionRes)] = (v, viewer) => ((TransactionRes)v).For(viewer),
     [typeof(PaymentRes)] = (v, viewer) => ((PaymentRes)v).For(viewer),
+    [typeof(PaymentPrincipalRes)] = (v, _) => ((PaymentPrincipalRes)v).Safe(),
+    [typeof(CapturedPaymentRes)] = (v, _) => ((CapturedPaymentRes)v).Safe(),
     [typeof(PartnerUserRes)] = (v, viewer) => ((PartnerUserRes)v).For(viewer),
     [typeof(AnnouncementSentRes)] = (v, viewer) => ((AnnouncementSentRes)v).For(viewer),
   };

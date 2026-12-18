@@ -25,12 +25,13 @@ public class AirwallexEventAdapter
     {
       Amount = evt.Data.Object.Amount,
       CapturedAmount = evt.Data.Object.CapturedAmount,
-      Currency = evt.Data.Object.Currency,
+      // free gateway text never reaches storage: fixed vocabulary only
+      Currency = PaymentVocabulary.Currency(evt.Data.Object.Currency),
       LastUpdated = DateTimeOffset.UtcNow,
-      Status = evt.Data.Object.Status,
+      Status = PaymentVocabulary.Status(evt.Data.Object.Status),
       AdditionalData = JsonDocument.Parse("{}"),
     };
-    var complete = evt.Data.Object.Status == "SUCCEEDED";
+    var complete = PaymentVocabulary.Status(evt.Data.Object.Status) == "SUCCEEDED";
     return (id, record, complete);
   }
 

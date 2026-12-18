@@ -21,8 +21,23 @@ public static partial class PiiText
   [GeneratedRegex(@"\+?\d[\d \-]{6,}\d")]
   private static partial Regex LongNumber();
 
-  public static string SafeTransactionDescription(string? description, TransactionType type)
+  public const string BookingRequestText = "Booking service purchased (passenger details hidden)";
+  public const string PriorityFeeChargeText = "Priority queue fee charged (passenger details hidden)";
+  public const string PriorityFeeRefundText = "Priority queue fee refunded (passenger details hidden)";
+
+  // `name` is the entry's fixed title; it only tells a priority fee charge from its refund
+  public static string SafeTransactionDescription(string? description, TransactionType type, string? name = null)
   {
+    // Zinc <= v1.75.2 wrote the passenger's full name into these descriptions. A name
+    // cannot be recognised by pattern, so the whole text is replaced by a fixed one
+    // per kind (the amount, direction and date stay available on the booking).
+    if (type == TransactionType.BookingRequest)
+      return BookingRequestText;
+    if (type == TransactionType.PriorityFee)
+      return name != null && name.Contains("Refund", StringComparison.OrdinalIgnoreCase)
+        ? PriorityFeeRefundText
+        : PriorityFeeChargeText;
+
     // staff-typed text: replaced outright, it cannot be scrubbed reliably
     if (type is TransactionType.Transfer or TransactionType.Promotional)
       return AdjustmentText;
