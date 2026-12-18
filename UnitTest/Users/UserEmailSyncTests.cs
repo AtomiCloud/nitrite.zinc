@@ -362,6 +362,48 @@ public class UserEmailSnapshotPostgresTests
     r.Roles.Should().BeNull();
   }
 
+  // A reused context (identity resolution) must compare against the LOCKED row, not its stale copy.
+  [Fact]
+  public async Task A_reused_repository_never_compares_against_its_stale_tracked_copy()
+  {
+    if (Conn is null) return;
+    var id = await Seed("a@example.com", false, T0);
+    await using var dbA = NewDb();
+    var repoA = new UserRepository(dbA, NullLogger<UserRepository>.Instance);
+    (await repoA.Update(id, Rec(null, null, null, id))).IsSuccess().Should().BeTrue(); // tracks (a,false,T0)
+    await Sync(id, Rec("b@example.com", false, T2)); // another request moves the row to (b,false,T2)
+    (await repoA.Update(id, Rec("a@example.com", true, T1, id))).IsSuccess().Should().BeTrue(); // older token
+
+    var r = await Row(id);
+    r.Email.Should().Be("b@example.com");
+    r.EmailVerified.Should().BeFalse();
+    r.EmailSnapshotAt.Should().Be(T2);
+  }
+
+  // A caller's explicit EF transaction is joined (and left to the caller to commit or roll back).
+  [Fact]
+  public async Task Update_joins_a_callers_explicit_transaction()
+  {
+    if (Conn is null) return;
+    var id = await Seed("a@example.com", true, T0);
+    await using (var db = NewDb())
+    {
+      await using var outer = await db.Database.BeginTransactionAsync();
+      var res = await new UserRepository(db, NullLogger<UserRepository>.Instance).Update(id, Rec("b@example.com", true, T1, id));
+      res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
+      await outer.RollbackAsync();
+    }
+    (await Row(id)).Email.Should().Be("a@example.com");
+
+    await using (var db = NewDb())
+    {
+      await using var outer = await db.Database.BeginTransactionAsync();
+      (await new UserRepository(db, NullLogger<UserRepository>.Instance).Update(id, Rec("b@example.com", true, T1, id))).IsSuccess().Should().BeTrue();
+      await outer.CommitAsync();
+    }
+    (await Row(id)).Email.Should().Be("b@example.com");
+  }
+
   // The sync is one transaction: a snapshot that cannot be persisted (email beyond the column length)
   // rolls back the username/roles written in the same sync and keeps the old verified address.
   [Fact]

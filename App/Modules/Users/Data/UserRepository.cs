@@ -152,10 +152,12 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       logger.LogInformation("Updating User '{Id}'", id);
 
       // ONE transaction for the whole sync (username/roles + the email snapshot): either every
-      // column lands or none does. Joins the caller's ambient scope when there is one.
-      await using var tx = global::System.Transactions.Transaction.Current == null
-        ? await db.Database.BeginTransactionAsync()
-        : null;
+      // column lands or none does. Joins the caller's transaction when there is one (an ambient
+      // TransactionScope or an explicit EF transaction on this context); commits only its own.
+      await using var tx =
+        global::System.Transactions.Transaction.Current == null && db.Database.CurrentTransaction == null
+          ? await db.Database.BeginTransactionAsync()
+          : null;
 
       // Take the row lock FIRST, on the LIVE row only. A concurrent wipe (which updates this very row)
       // either commits before this lock is granted - Postgres re-checks WipedAt IS NULL on the locked
@@ -169,6 +171,10 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       var v1 = locked.FirstOrDefault();
       if (v1 == null)
         return (UserPrincipal?)null;
+      // EF identity resolution hands back an ALREADY tracked instance with the values this context
+      // read earlier (a reused repository/context), not the row just locked. Re-read it under the
+      // lock so the snapshot comparison below sees the database, never a stale copy.
+      await db.Entry(v1).ReloadAsync();
 
       v1.Update(v2);
 
