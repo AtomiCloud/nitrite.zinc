@@ -7,36 +7,56 @@ namespace App.StartUp.Smtp;
 public class SmtpClientFactory(
   IServiceProvider serviceProvider,
   Dictionary<string, SmtpOption> configurations
-  ): ISmtpClientFactory
+  ) : ISmtpClientFactory, IDisposable
 {
-  private readonly ConcurrentDictionary<string, ISmtpClient> _clientCache = [];
-  
+  // Lazy values + GetOrAdd: concurrent first Gets of one mailbox share ONE wrapper (and so one SDK
+  // client), never two
+  private readonly ConcurrentDictionary<string, Lazy<ISmtpClient>> _clientCache = [];
+
   public ISmtpClient Get(string key)
   {
-    // Return the cached client if available
-    if (this._clientCache.TryGetValue(key, out var cachedClient))
-      return cachedClient;
-
-    // Create a new client with logger if the configuration exists
     if (!configurations.TryGetValue(key, out var config)) throw new ApplicationException($"Mailbox not found: {key}");
-    
+
     // the transport is checked where the client is built too, not only at startup
     var landscape = serviceProvider.GetRequiredService<IOptions<AppOption>>().Value.Landscape;
     if (SmtpTransportPolicy.Violation(key, config, landscape) is { } violation)
       throw new ApplicationException(violation);
 
+    var lazy = this._clientCache.GetOrAdd(
+      key,
+      k => new Lazy<ISmtpClient>(() => this.Build(k, config), LazyThreadSafetyMode.ExecutionAndPublication)
+    );
+    try
+    {
+      return lazy.Value;
+    }
+    catch
+    {
+      // a failed build must not stick: the next Get retries
+      this._clientCache.TryRemove(new KeyValuePair<string, Lazy<ISmtpClient>>(key, lazy));
+      throw;
+    }
+  }
+
+  private ISmtpClient Build(string key, SmtpOption config)
+  {
     // the transport only changes how a message leaves; the Notification gate always wraps it
     ISmtpClient transport = config.IsSes
       ? new SesEmailClient(config, key, serviceProvider.GetRequiredService<ILogger<SesEmailClient>>())
       : new NativeSmtpClient(config, key, serviceProvider.GetRequiredService<ILogger<NativeSmtpClient>>());
-    ISmtpClient client = new GatedSmtpClient(
+    return new GatedSmtpClient(
       transport,
       serviceProvider.GetRequiredService<IOptionsMonitor<NotificationOption>>(),
       serviceProvider.GetRequiredService<ILogger<GatedSmtpClient>>()
     );
+  }
 
-    // Cache the client for future requests
-    this._clientCache[key] = client;
-    return client;
+  // shutdown: release the per-mailbox SDK clients
+  public void Dispose()
+  {
+    foreach (var (_, lazy) in this._clientCache)
+      if (lazy.IsValueCreated && lazy.Value is IDisposable d)
+        d.Dispose();
+    this._clientCache.Clear();
   }
 }

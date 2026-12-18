@@ -45,7 +45,7 @@ public class SesTransportTests
       Transport = "Ses",
       Region = "ap-southeast-1",
       ConfigurationSetName = set,
-      FromEmail = "no-reply@snatcherseal.com",
+      FromEmail = "noreply@snatcherseal.com",
       FromName = "SnatcherSeal",
     };
 
@@ -91,15 +91,29 @@ public class SesTransportTests
   public void Ses_needs_only_a_region_but_smtp_still_needs_host_and_credentials()
   {
     SmtpTransportPolicy.Shape("T", Ses()).Should().BeNull();
-    SmtpTransportPolicy.Shape("T", new SmtpOption { Transport = "Ses", FromEmail = "a@b.test", FromName = "n" })
-      .Should().Contain("Region");
+    var noRegion = Ses();
+    noRegion.Region = null;
+    SmtpTransportPolicy.Shape("T", noRegion).Should().Contain("Region");
 
-    var smtp = new SmtpOption { Host = "h", Username = "u", Password = "p" };
-    SmtpTransportPolicy.Shape("T", smtp).Should().BeNull();
-    SmtpTransportPolicy.Shape("T", new SmtpOption { Username = "u", Password = "p" }).Should().Contain("Host");
-    SmtpTransportPolicy.Shape("T", new SmtpOption { Host = "h", Password = "p" }).Should().Contain("Username");
-    SmtpTransportPolicy.Shape("T", new SmtpOption { Host = "h", Username = "u" }).Should().Contain("Password");
-    SmtpTransportPolicy.Shape("T", new SmtpOption { Transport = "Carrier", Host = "h" }).Should().Contain("Transport");
+    SmtpTransportPolicy.Shape("T", Smtp()).Should().BeNull();
+    SmtpTransportPolicy.Shape("T", Smtp(x => x.Host = "")).Should().Contain("Host");
+    SmtpTransportPolicy.Shape("T", Smtp(x => x.Username = "")).Should().Contain("Username");
+    SmtpTransportPolicy.Shape("T", Smtp(x => x.Password = "")).Should().Contain("Password");
+    SmtpTransportPolicy.Shape("T", Smtp(x => x.Transport = "Carrier")).Should().Contain("Transport");
+  }
+
+  private static SmtpOption Smtp(Action<SmtpOption>? tweak = null)
+  {
+    var o = new SmtpOption
+    {
+      Host = "smtp.example.test",
+      Username = "u",
+      Password = "p",
+      FromEmail = "noreply@snatcherseal.com",
+      FromName = "SnatcherSeal",
+    };
+    tweak?.Invoke(o);
+    return o;
   }
 
   [Fact]
@@ -129,18 +143,18 @@ public class SesTransportTests
     var req = stub.Sent.Single();
     req.Content.Simple.Body.Text.Data.Should().Be("plain");
     req.Content.Simple.Body.Html.Should().BeNull();
-    req.FromEmailAddress.Should().Be("\"SnatcherSeal\" <no-reply@snatcherseal.com>");
+    req.FromEmailAddress.Should().Be("\"SnatcherSeal\" <noreply@snatcherseal.com>");
     req.ConfigurationSetName.Should().BeNull();
   }
 
   [Theory]
-  [InlineData("SnatcherSeal", "\"SnatcherSeal\" <no-reply@snatcherseal.com>")]
-  [InlineData("Say \"hi\"\r\nBcc: x@y.z", "\"Say \\\"hi\\\"Bcc: x@y.z\" <no-reply@snatcherseal.com>")]
-  [InlineData("Kereta Ṣeal", "=?UTF-8?B?S2VyZXRhIOG5omVhbA==?= <no-reply@snatcherseal.com>")]
-  [InlineData("", "no-reply@snatcherseal.com")]
+  [InlineData("SnatcherSeal", "\"SnatcherSeal\" <noreply@snatcherseal.com>")]
+  [InlineData("Say \"hi\"\r\nBcc: x@y.z", "\"Say \\\"hi\\\"Bcc: x@y.z\" <noreply@snatcherseal.com>")]
+  [InlineData("Kereta Ṣeal", "=?UTF-8?B?S2VyZXRhIOG5omVhbA==?= <noreply@snatcherseal.com>")]
+  [InlineData("", "noreply@snatcherseal.com")]
   public void From_is_rfc2047_safe(string name, string expected)
   {
-    SesEmailClient.FormatFrom("no-reply@snatcherseal.com", name).Should().Be(expected);
+    SesEmailClient.FormatFrom("noreply@snatcherseal.com", name).Should().Be(expected);
   }
 
   [Fact]
@@ -212,7 +226,7 @@ public class SmtpClientFactoryTransportTests
     {
       Transport = "Ses",
       Region = "ap-southeast-1",
-      FromEmail = "no-reply@snatcherseal.com",
+      FromEmail = "noreply@snatcherseal.com",
       FromName = "SnatcherSeal",
     };
 

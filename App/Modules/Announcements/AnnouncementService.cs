@@ -140,6 +140,37 @@ public class AnnouncementService(
     };
   }
 
+  // The only users an announcement may reach: an address that is present AND verified (null counts as
+  // unverified). One predicate for the broadcast query and, via RecipientProblem, the single send.
+  public static readonly global::System.Linq.Expressions.Expression<Func<UserData, bool>> Mailable =
+    x => x.Email != null && x.Email != "" && x.EmailVerified == true;
+
+  public const string NoEmail = "no-email";
+  public const string NotVerified = "not-verified";
+
+  // why this user cannot be mailed (null = mailable)
+  public static string? RecipientProblem(UserData user) =>
+    string.IsNullOrWhiteSpace(user.Email) ? NoEmail
+    : user.EmailVerified != true ? NotVerified
+    : null;
+
+  private static ValidationError ProblemOf(string problem) =>
+    problem == NoEmail
+      ? new ValidationError(
+          "User does not have an email address",
+          new Dictionary<string, string[]>
+          {
+            ["Email"] = ["The user exists but has no email address to send to"],
+          }
+        )
+      : new ValidationError(
+          "User email address is not verified",
+          new Dictionary<string, string[]>
+          {
+            ["Email"] = ["The user's email address is not verified, so it cannot be mailed"],
+          }
+        );
+
   // user-facing emails always speak SGT (GMT+8), never UTC
   private static string FormatDate(DateTime utc) =>
     utc.AddHours(8).ToString("d MMMM yyyy, h:mm tt 'SGT'");
@@ -159,23 +190,8 @@ public class AnnouncementService(
       var user = await db.Users.Where(x => x.Id == userId).FirstOrDefaultAsync();
       if (user == null)
         return new EntityNotFound("User Not Found", typeof(UserPrincipal), userId).ToException();
-      if (string.IsNullOrWhiteSpace(user.Email))
-        return new ValidationError(
-          "User does not have an email address",
-          new Dictionary<string, string[]>
-          {
-            ["Email"] = ["The user exists but has no email address to send to"],
-          }
-        ).ToException();
-      // unverified addresses are never mailed
-      if (user.EmailVerified != true)
-        return new ValidationError(
-          "User email address is not verified",
-          new Dictionary<string, string[]>
-          {
-            ["Email"] = ["The user's email address is not verified, so it cannot be mailed"],
-          }
-        ).ToException();
+      if (RecipientProblem(user) is { } problem)
+        return ProblemOf(problem).ToException();
 
       var contentR = await this.Resolve(spec);
       if (contentR.IsFailure())
@@ -208,7 +224,7 @@ public class AnnouncementService(
         return contentR.FailureOrDefault();
       var content = contentR.SuccessOrDefault();
 
-      var users = await db.Users.Where(x => x.Email != null && x.Email != "" && x.EmailVerified == true).ToArrayAsync();
+      var users = await db.Users.Where(Mailable).ToArrayAsync();
       logger.LogInformation(
         "Broadcasting {Type} fee announcement to {Count} users",
         spec.Type,

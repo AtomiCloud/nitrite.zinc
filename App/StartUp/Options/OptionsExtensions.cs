@@ -189,20 +189,19 @@ public static class OptionsExtensions
       );
 
     // Register SMTP Options
+    services.AddSingleton<IValidateOptions<Dictionary<string, SmtpOption>>, SmtpOptionsValidator>();
     services
       .RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key)
       .Validate(
         c => c.All(x => SmtpProviders.Any(d => d == x.Key)),
         "Smtp.Key (Config File) must be in SmtpProviders (Class)"
       )
-      .Validate(
-        c => SmtpTransportPolicy.Shape(c) is null,
-        "Smtp mailbox is incomplete for its Transport (Smtp needs Host/Username/Password, Ses needs Region; see SmtpTransportPolicy)"
-      )
       .Validate<IOptions<AppOption>>(
         (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape) is null,
         "Smtp hosts must be loopback catchers and Ses is not allowed outside a serving landscape (see SmtpTransportPolicy)"
       );
+
+    SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
 
     return services;
   }

@@ -14,7 +14,7 @@ public class SmtpOption
 {
   public const string Key = "Smtp";
 
-  // "Smtp" (default, the classic relay) or "Ses" (AWS SES v2 through the default AWS credential
+  // Exactly "Smtp" (default, the classic relay) or "Ses" (AWS SES v2 through the default AWS credential
   // chain; no static keys). Host/Port/Username/Password are only read and required for "Smtp".
   public string Transport { get; set; } = SmtpTransports.Smtp;
 
@@ -47,5 +47,7 @@ public class SmtpOption
 
   public int Timeout { get; set; } = 30000;
 
-  public bool IsSes => string.Equals(this.Transport, SmtpTransports.Ses, StringComparison.OrdinalIgnoreCase);
+  // derived: keep it out of the generated config schema
+  [System.Text.Json.Serialization.JsonIgnore]
+  public bool IsSes => string.Equals(this.Transport, SmtpTransports.Ses, StringComparison.Ordinal);
 }

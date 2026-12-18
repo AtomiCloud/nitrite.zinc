@@ -280,8 +280,14 @@ Notification:
 #       Transport: Ses
 #       Region: ap-southeast-1
 #       # ConfigurationSetName: optional
-#       FromEmail: no-reply@snatcherseal.com
+#       FromEmail: noreply@snatcherseal.com
 #       FromName: SnatcherSeal
+# The effective From of every message is Brand:SenderEmail / Brand:SenderName (the senders override
+# the mailbox FromEmail/FromName per message). The infra IAM policy pins ses:FromAddress to EXACTLY
+# noreply@snatcherseal.com (no hyphen), so when activating Ses bind BOTH to that address:
+#   Brand:
+#     SenderEmail: noreply@snatcherseal.com
+#     SenderName: SnatcherSeal
 # Only VERIFIED user addresses are ever mailed, whatever the transport.
 Smtp:
   TRANSACTIONAL:

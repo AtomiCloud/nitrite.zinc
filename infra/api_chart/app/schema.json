@@ -1303,8 +1303,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "MultiTripSubmitEnabled": { "type": "boolean", "default": false },
-        "MaxLinesPerSubmit": { "type": "integer", "minimum": 1, "maximum": 10, "default": 10 }
+        "MultiTripSubmitEnabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "MaxLinesPerSubmit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 10
+        }
       }
     },
     "Payment": {
@@ -1521,13 +1529,16 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "Port",
             "FromEmail",
             "FromName"
           ],
           "properties": {
             "Transport": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "Smtp",
+                "Ses"
+              ]
             },
             "Region": {
               "type": [
@@ -1575,7 +1586,57 @@
               "type": "integer",
               "format": "int32"
             }
-          }
+          },
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Host",
+                "Port",
+                "Username",
+                "Password"
+              ],
+              "properties": {
+                "Transport": {
+                  "type": "string",
+                  "enum": [
+                    "Smtp"
+                  ]
+                },
+                "Host": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "Username": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "Password": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Transport",
+                "Region"
+              ],
+              "properties": {
+                "Transport": {
+                  "type": "string",
+                  "enum": [
+                    "Ses"
+                  ]
+                },
+                "Region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$"
+                }
+              }
+            }
+          ]
         }
       }
     },
