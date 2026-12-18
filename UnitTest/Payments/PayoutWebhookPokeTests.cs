@@ -8,6 +8,7 @@ using CSharp_Result;
 using Domain.Exceptions;
 using Domain.Withdrawal;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -56,6 +57,28 @@ public class PayoutEventShapeTests
   {
     var s = PayoutEventShape.Read("""{"data":{"object":{"id":"trf_1","request_id":"r1"}}}""");
     (s.TransferId, s.RequestId).Should().Be(("trf_1", "r1"));
+  }
+
+  [Fact]
+  public void FlatEventsKeepRequestIdAndTransferIdAtTheRoot()
+  {
+    var s = PayoutEventShape.Read("""{"id":"evt_1","name":"payout.transfer.paid","request_id":"r3","transfer_id":"trf_3"}""");
+    (s.TransferId, s.RequestId).Should().Be(("trf_3", "r3"));
+  }
+
+  [Fact]
+  public void ARootIdIsNeverATransferIdEvenInAFlatEvent()
+  {
+    var s = PayoutEventShape.Read("""{"id":"evt_1","name":"payout.transfer.paid","request_id":"r4"}""");
+    s.TransferId.Should().BeNull();
+    s.RequestId.Should().Be("r4");
+  }
+
+  [Fact]
+  public void NestedIdsWinOverRootOnes()
+  {
+    var s = PayoutEventShape.Read("""{"request_id":"root","transfer_id":"root_t","data":{"object":{"id":"trf_n","request_id":"nested"}}}""");
+    (s.TransferId, s.RequestId).Should().Be(("trf_n", "nested"));
   }
 
   [Fact]
@@ -115,7 +138,20 @@ public class PayoutWebhookPokeTests
       Payout = null,
     };
 
-  private static (AirwallexWebhookService svc, Spy spy, AirwallexHmacCalculator calc) Make()
+  private sealed class Lines : ILogger<AirwallexWebhookService>
+  {
+    public readonly List<string> All = [];
+
+    public IDisposable? BeginScope<TState>(TState state)
+      where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+      this.All.Add(formatter(state, exception) + " " + exception + " " + string.Join(",", (state as IEnumerable<KeyValuePair<string, object?>>)?.Select(kv => kv.Value) ?? []));
+  }
+
+  private static (AirwallexWebhookService svc, Spy spy, AirwallexHmacCalculator calc) Make(ILogger<AirwallexWebhookService>? logger = null)
   {
     AirwallexWebhookService.ResetBroadRecheckForTests();
     var spy = DispatchProxy.Create<IWithdrawalService, Spy>();
@@ -128,7 +164,7 @@ public class PayoutWebhookPokeTests
       )
     );
     return (
-      new AirwallexWebhookService(null!, (IWithdrawalService)spy, null!, new AirwallexEventAdapter(), calc, NullLogger<AirwallexWebhookService>.Instance),
+      new AirwallexWebhookService(null!, (IWithdrawalService)spy, null!, new AirwallexEventAdapter(), calc, logger ?? NullLogger<AirwallexWebhookService>.Instance),
       (Spy)(object)spy,
       calc
     );
@@ -191,6 +227,97 @@ public class PayoutWebhookPokeTests
     spy.Open = [a];
     await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"id":"trf_x","request_id":"made-by-hand"}}}""");
     spy.Calls.Should().Equal("Search", $"Poke:{a}");
+  }
+
+  [Fact]
+  public async Task AMissingOrForeignGuidRequestIdFallsBackToTheBoundedOpenPayoutRecheck()
+  {
+    var (svc, spy, calc) = Make();
+    var ghost = Guid.NewGuid();
+    var open = Guid.NewGuid();
+    spy.Open = [open];
+    spy.OnReconcile = id => id == ghost ? new NotAPayNowPayoutException() : new WithdrawalPrincipalStub(id).Value;
+    var r = await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"request_id":"@ID-1"}}}""".Replace("@ID", ghost.ToString()));
+    r.IsSuccess().Should().BeTrue();
+    spy.Calls.Should().Equal($"Poke:{ghost}", "Search", $"Poke:{open}");
+  }
+
+  [Fact]
+  public async Task ACardRefundTargetFallsBackToTheRecheckToo()
+  {
+    // Poke is PayNow-only: the service answers NotAPayNowPayoutException for a card refund, so the webhook falls back
+    var (svc, spy, calc) = Make();
+    var card = Guid.NewGuid();
+    var open = Guid.NewGuid();
+    spy.Open = [open];
+    spy.OnReconcile = id => id == card ? new NotAPayNowPayoutException() : new WithdrawalPrincipalStub(id).Value;
+    await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"request_id":"@ID"}}}""".Replace("@ID", card.ToString()));
+    spy.Calls.Should().Equal($"Poke:{card}", "Search", $"Poke:{open}");
+  }
+
+  [Fact]
+  public async Task AnAlreadyDecidedTargetOfOursDoesNotFallBack()
+  {
+    var (svc, spy, calc) = Make();
+    var id = Guid.NewGuid();
+    spy.OnReconcile = _ => new InvalidWithdrawalOperationException("done", WithdrawStatus.Completed, WithdrawalOperations.Reconcile);
+    await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"request_id":"@ID-1"}}}""".Replace("@ID", id.ToString()));
+    spy.Calls.Should().Equal($"Poke:{id}");
+  }
+
+  [Fact]
+  public async Task AFlatEventWithRootRequestIdPokesThatWithdrawal()
+  {
+    var (svc, spy, calc) = Make();
+    var id = Guid.NewGuid();
+    await Deliver(svc, calc, """{"id":"evt_1","name":"payout.transfer.paid","request_id":"@ID-1","transfer_id":"trf_1"}""".Replace("@ID", id.ToString()));
+    spy.Calls.Should().Equal($"Poke:{id}");
+  }
+
+  private const string Sentinel = "SENTINEL-9f3c";
+
+  [Theory]
+  [InlineData("""{"id":"evt_SENTINEL-9f3c","name":"payout.transfer.paid","request_id":"req_SENTINEL-9f3c","transfer_id":"trf_SENTINEL-9f3c"}""")]
+  [InlineData("""{"id":"evt_SENTINEL-9f3c","name":"payout.transfer.paid","data":{"object":{"id":"trf_SENTINEL-9f3c","request_id":"req_SENTINEL-9f3c","beneficiary":{"bank_details":{"account_name":"Name SENTINEL-9f3c"}}}}}""")]
+  [InlineData("""{"name":"payout.transfer.processing","data":{"id":"trf_SENTINEL-9f3c","request_id":"3f2504e0-4f89-11d3-9a0c-0305e82c3301-SENTINEL-9f3c"}}""")]
+  [InlineData("""{"id":"evt_SENTINEL-9f3c","name":"payout.transfer.funding.funded","data":{"object":{"id":"fund_SENTINEL-9f3c","request_id":"req_SENTINEL-9f3c"}}}""")]
+  [InlineData("""{"name":"payment_intent.succeeded","data":{"object":{"id":"int_SENTINEL-9f3c","request_id":"ssn_SENTINEL-9f3c"}}}""")]
+  public async Task NoLogLineEverCarriesAnIdValueFromAPayoutFundingOrSsnEvent(string body)
+  {
+    var logs = new Lines();
+    var (svc, spy, calc) = Make(logs);
+    spy.Open = [];
+    var r = await Deliver(svc, calc, body);
+    r.IsSuccess().Should().BeTrue();
+    logs.All.Should().NotBeEmpty("the route is logged");
+    logs.All.Should().NotContain(l => l.Contains(Sentinel, StringComparison.Ordinal), "no provider-controlled id value is logged");
+    logs.All.Should().NotContain(l => l.Contains("3f2504e0", StringComparison.Ordinal), "nor a withdrawal id");
+  }
+
+  [Fact]
+  public async Task NoLogLineCarriesAWithdrawalIdWhenTheRecheckFails()
+  {
+    var logs = new Lines();
+    var (svc, spy, calc) = Make(logs);
+    var id = Guid.NewGuid();
+    spy.OnReconcile = _ => new InvalidOperationException("gateway down");
+    await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"request_id":"@ID-1"}}}""".Replace("@ID", id.ToString()));
+    logs.All.Should().NotBeEmpty();
+    logs.All.Should().NotContain(l => l.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase));
+  }
+
+  private sealed record WithdrawalPrincipalStub(Guid Id)
+  {
+    public Result<WithdrawalPrincipal> Value =>
+      new WithdrawalPrincipal
+      {
+        Id = Id,
+        CreatedAt = DateTime.UtcNow,
+        Status = new WithdrawalStatus { Status = WithdrawStatus.Processing },
+        Record = new WithdrawalRecord { Amount = 1m, Method = WithdrawalMethod.PayNow, PayNowNumber = "91234567" },
+        Complete = null,
+        Payout = null,
+      }.ToResult();
   }
 
   [Fact]

@@ -31,6 +31,12 @@ public record PayoutEventShape(string Layout, string? TransferId, string? Reques
         transferId ??= Str(scope, "id") ?? Str(scope, "transfer_id");
         requestId ??= Str(scope, "request_id");
       }
+      // the root: only request_id / transfer_id, read by name (the root id is the EVENT id, never a transfer id)
+      if (root.ValueKind == JsonValueKind.Object)
+      {
+        transferId ??= Str(root, "transfer_id");
+        requestId ??= Str(root, "request_id");
+      }
       return new PayoutEventShape(layout, transferId, requestId);
     }
     catch (JsonException)

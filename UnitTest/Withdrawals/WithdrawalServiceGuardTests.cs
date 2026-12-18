@@ -622,6 +622,37 @@ public class WithdrawalServiceGuardTests
   }
 
   [Fact]
+  public async Task Poke_of_a_card_refund_withdrawal_is_refused_and_reconciles_nothing()
+  {
+    var w = WithdrawalWith(WithdrawStatus.Processing, new WithdrawalPayout { ConfirmationNumber = null, Fee = Fee, Attempt = 1 });
+    var card = w with
+    {
+      Principal = w.Principal with { Record = w.Principal.Record with { Method = WithdrawalMethod.CardRefund, PayNowNumber = null } },
+    };
+    var (service, repo, wallet, _, gateway) = Make(card);
+
+    var result = await service.Poke(card.Principal.Id);
+
+    result.FailureOrDefault().Should().BeOfType<NotAPayNowPayoutException>();
+    gateway.LastLookup.Should().BeNull("a webhook poke never drives card-refund reconciliation");
+    repo.StatusWrites.Should().BeEmpty();
+    repo.LastPayoutWritten.Should().BeNull();
+    wallet.WithdrawCalls.Should().Be(0);
+  }
+
+  [Fact]
+  public async Task Poke_of_a_missing_withdrawal_is_refused_and_looks_nothing_up()
+  {
+    var (service, repo, _, _, gateway) = Make(null);
+
+    var result = await service.Poke(Guid.NewGuid());
+
+    result.FailureOrDefault().Should().BeOfType<NotAPayNowPayoutException>();
+    gateway.LastLookup.Should().BeNull();
+    repo.StatusWrites.Should().BeEmpty();
+  }
+
+  [Fact]
   public async Task Poke_settled_transfer_completes_from_the_gateway_answer()
   {
     var w = WithdrawalWith(

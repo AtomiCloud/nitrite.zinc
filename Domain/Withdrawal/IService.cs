@@ -125,7 +125,8 @@ public interface IWithdrawalService
 
   // A gateway webhook said "look at your payouts": the same lookup as Reconcile and the same guarded settle/fail,
   // but an inconclusive or still-in-flight answer is NOT counted as a strike (a poke is not a sweep; counting it would
-  // park healthy payouts after a few status events).
+  // park healthy payouts after a few status events). PayNow only: a missing or non-PayNow target fails with
+  // NotAPayNowPayoutException and nothing is reconciled.
   Task<Result<WithdrawalPrincipal>> Poke(Guid id);
 
   // Admin only: RequireManualIntervention -> Pending, after verifying at the

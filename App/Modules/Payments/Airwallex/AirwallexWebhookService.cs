@@ -115,13 +115,8 @@ public class AirwallexWebhookService(
       case WebhookRoute.CardRefund:
         return this.ProcessCardRefund(evt);
       default:
-        logger.LogInformation(
-          "Airwallex event '{Name}' (id '{Id}', request '{RequestId}') routed to {Route}: acknowledged, no handler",
-          evt.Name,
-          evt.Data?.Object?.Id,
-          evt.Data?.Object?.RequestId,
-          route
-        );
+        // route only: the ids of payout / funding / ssn_ events are provider-controlled and never logged
+        logger.LogInformation("Airwallex event '{Name}' routed to {Route}: acknowledged, no handler", evt.Name, route);
         return Task.FromResult(new Unit().ToResult());
     }
   }
@@ -230,18 +225,22 @@ public class AirwallexWebhookService(
   {
     var shape = PayoutEventShape.Read(raw);
     var requestId = string.IsNullOrWhiteSpace(evt.Data?.Object?.RequestId) ? shape.RequestId : evt.Data!.Object.RequestId;
-    logger.LogInformation(
-      "Airwallex payout event '{Name}': keys [{Layout}], transfer '{TransferId}', request '{RequestId}'",
-      evt.Name,
-      shape.Layout,
-      shape.TransferId ?? evt.Data?.Object?.Id,
-      requestId
-    );
+    // fixed route + key names only: no id value (transfer, request, withdrawal) ever reaches a log line
+    logger.LogInformation("Airwallex payout event '{Name}' routed to {Route}: keys [{Layout}]", evt.Name, WebhookRoute.PayoutTransfer, shape.Layout);
+
+    // a request id of ours is only a hint of WHICH withdrawal to look at: Poke is PayNow-only, so a missing, foreign
+    // or non-PayNow (card refund) target falls back to the bounded open-payout recheck like a body naming nothing
+    var fallback = true;
+    if (AirwallexEventAdapter.ParseTransferRequestId(requestId).WithdrawalId is { } mine)
+    {
+      var r = await withdrawalService.Poke(mine);
+      fallback = r.IsFailure() && r.FailureOrDefault() is NotAPayNowPayoutException;
+      if (r.IsFailure() && !fallback && r.FailureOrDefault() is not InvalidWithdrawalOperationException)
+        logger.LogWarning("Re-check of a payout after '{Name}' failed: {Error}", evt.Name, r.FailureOrDefault()?.GetType().Name);
+    }
 
     var targets = new List<Guid>();
-    if (AirwallexEventAdapter.ParseTransferRequestId(requestId).WithdrawalId is { } mine)
-      targets.Add(mine);
-    else
+    if (fallback)
     {
       var now = DateTime.UtcNow.Ticks;
       var last = Interlocked.Read(ref lastBroadRecheckTicks);
@@ -266,12 +265,7 @@ public class AirwallexWebhookService(
     {
       var r = await withdrawalService.Poke(id);
       if (r.IsFailure() && r.FailureOrDefault() is not InvalidWithdrawalOperationException)
-        logger.LogWarning(
-          "Re-check of payout {WithdrawalId} after '{Name}' failed: {Error}",
-          id,
-          evt.Name,
-          r.FailureOrDefault()?.GetType().Name
-        );
+        logger.LogWarning("Re-check of a payout after '{Name}' failed: {Error}", evt.Name, r.FailureOrDefault()?.GetType().Name);
     }
     return new Unit();
   }
