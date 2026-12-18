@@ -1,6 +1,7 @@
 using App.Modules.Discounts.API.V1;
 using App.Utility;
 using Domain.Booking;
+using Domain.Pii;
 using FluentValidation;
 
 namespace App.Modules.Bookings.API.V1;
@@ -411,8 +412,32 @@ public class BookingKtmbCheckResultReqValidator : AbstractValidator<BookingKtmbC
       .NotEmpty()
       .When(x => x.Status == "Found")
       .WithMessage("KtmbBookingNo is required when Status is Found");
-    this.RuleFor(x => x.KtmbBookingNo).MaximumLength(128);
-    this.RuleFor(x => x.KtmbTicketNo).MaximumLength(128);
+    this.RuleFor(x => x.KtmbBookingNo)
+      .Must(ProviderRefs.IsRef)
+      .When(x => !string.IsNullOrEmpty(x.KtmbBookingNo))
+      .WithMessage("KtmbBookingNo is not a valid booking reference");
+    this.RuleFor(x => x.KtmbTicketNo)
+      .Must(ProviderRefs.IsRef)
+      .When(x => !string.IsNullOrEmpty(x.KtmbTicketNo))
+      .WithMessage("KtmbTicketNo is not a valid ticket reference");
+  }
+}
+
+// the booking / ticket numbers typed or sent when a ticket is attached or repaired
+public record TicketNumbersReq(string? BookingNo, string? TicketNo);
+
+public class TicketNumbersReqValidator : AbstractValidator<TicketNumbersReq>
+{
+  public TicketNumbersReqValidator()
+  {
+    this.RuleFor(x => x.BookingNo)
+      .Must(ProviderRefs.IsRef)
+      .When(x => !string.IsNullOrEmpty(x.BookingNo))
+      .WithMessage("BookingNo is not a valid booking reference");
+    this.RuleFor(x => x.TicketNo)
+      .Must(ProviderRefs.IsRef)
+      .When(x => !string.IsNullOrEmpty(x.TicketNo))
+      .WithMessage("TicketNo is not a valid ticket reference");
   }
 }
 

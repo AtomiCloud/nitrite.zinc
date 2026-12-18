@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Domain.Payment;
+using Domain.Pii;
 
 namespace App.Modules.Payments.Airwallex;
 
@@ -80,9 +81,7 @@ public class AirwallexEventAdapter
     // normalize an empty string to null: "absent" and "blank" both mean the
     // network has not issued a reference yet, and only null leaves a
     // previously-captured value untouched downstream
-    var arn = string.IsNullOrWhiteSpace(evt.Data.Object.AcquirerReferenceNumber)
-      ? null
-      : evt.Data.Object.AcquirerReferenceNumber;
+    var arn = ProviderRefs.Arn(evt.Data.Object.AcquirerReferenceNumber);
 
     return (withdrawalId, requestId, evt.Data.Object.Id, attempt, outcome, arn);
   }

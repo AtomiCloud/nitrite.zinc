@@ -26,6 +26,19 @@ public static partial class PiiText
   public const string PriorityFeeRefundText = "Priority queue fee refunded (passenger details hidden)";
 
   // `name` is the entry's fixed title; it only tells a priority fee charge from its refund
+  // staff-typed free text that is not a ledger entry (discount names, descriptions): emails
+  // and long numbers are masked. A bare name cannot be recognised by pattern, so such text
+  // is also refused at write time (LooksPersonal); this read-side scrub covers older rows.
+  public static string SafeText(string? text)
+  {
+    var value = text ?? string.Empty;
+    value = EmailLike().Replace(value, m => PiiMask.Email(m.Value));
+    return LongNumber().Replace(value, m => PiiMask.Phone(m.Value));
+  }
+
+  public static bool LooksPersonal(string? text) =>
+    !string.IsNullOrEmpty(text) && (EmailLike().IsMatch(text) || LongNumber().IsMatch(text));
+
   public static string SafeTransactionDescription(string? description, TransactionType type, string? name = null)
   {
     // Zinc <= v1.75.2 wrote the passenger's full name into these descriptions. A name

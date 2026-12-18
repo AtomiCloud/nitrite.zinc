@@ -4,6 +4,7 @@ using App.Modules.Pii;
 using App.Modules.Withdrawals.API.V1;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Pii;
 using Domain.Wallet;
 using Domain.Withdrawal;
 using FluentAssertions;
@@ -254,5 +255,135 @@ public class PiiProviderTextTests : IAsyncLifetime
     var res = App.Modules.Cards.API.V1.CardMapper.ToRes(charge);
 
     res.DeclineCode.Should().Be("other");
+  }
+
+  [Theory]
+  [InlineData("Visa", "visa")]
+  [InlineData("American Express", "amex")]
+  [InlineData("jane.doe@example.com", "other")]
+  [InlineData("MASTERCARD ", "mastercard")]
+  [InlineData("", null)]
+  [InlineData(null, null)]
+  public void A_card_brand_is_a_known_word_or_other(string? stored, string? expected)
+  {
+    ProviderRefs.CardBrand(stored).Should().Be(expected);
+  }
+
+  [Theory]
+  [InlineData("4242", "4242")]
+  [InlineData("42424", null)]
+  [InlineData("abcd", null)]
+  [InlineData("٤٢٤٢", null)]
+  [InlineData("jane", null)]
+  public void The_last_four_are_four_ascii_digits(string stored, string? expected)
+  {
+    ProviderRefs.Last4(stored).Should().Be(expected);
+  }
+
+  [Theory]
+  [InlineData("BK1234567", true)]
+  [InlineData("T-2026/0042", true)]
+  [InlineData("LIM MEI LING", false)]
+  [InlineData("jane.doe@example.com", false)]
+  [InlineData("Lim", false)]
+  [InlineData("NAMEONLY", false)]
+  [InlineData("", false)]
+  public void A_booking_or_ticket_reference_has_a_canonical_shape(string value, bool valid)
+  {
+    ProviderRefs.IsRef(value).Should().Be(valid);
+    ProviderRefs.Ref(value).Should().Be(valid ? value : null);
+  }
+
+  [Theory]
+  [InlineData("12345678901234567890123", "12345678901234567890123")]
+  [InlineData("1234567890123456789012", null)]
+  [InlineData("ARN jane.doe@example.com", null)]
+  [InlineData(" 12345678901234567890123", null)]
+  public void A_refund_arn_is_exactly_23_digits(string stored, string? expected)
+  {
+    ProviderRefs.Arn(stored).Should().Be(expected);
+  }
+
+  [Theory]
+  [InlineData("Goodwill for jane.doe@example.com", true)]
+  [InlineData("call 91234567 about it", true)]
+  [InlineData("Early bird 10% off", false)]
+  public void Discount_text_with_an_email_or_a_long_number_is_personal(string text, bool personal)
+  {
+    PiiText.LooksPersonal(text).Should().Be(personal);
+    if (personal)
+      PiiText.SafeText(text).Should().NotContain("jane.doe").And.NotContain("91234567");
+  }
+
+  [Fact]
+  public void Staff_see_a_booking_and_ticket_number_only_when_it_has_a_canonical_shape()
+  {
+    var b = PiiKit.BookingPrincipalOf();
+    var bad = (b with { Complete = b.Complete with { BookingNumber = "jane.doe@example.com", TicketNumber = "LIM MEI LING" } })
+      .ToRes();
+    var good = b.ToRes();
+
+    var staffBad = bad.For(PiiKit.Staff);
+    var staffGood = good.For(PiiKit.Staff);
+    var ownerBad = bad.For(PiiKit.Victim);
+
+    staffBad.BookingNo.Should().BeNull();
+    staffBad.TicketNo.Should().BeNull();
+    staffGood.BookingNo.Should().Be("B-1");
+    staffGood.TicketNo.Should().Be("T-1");
+    ownerBad.BookingNo.Should().Be("jane.doe@example.com", "the owner keeps their own stored value");
+  }
+
+  [Fact]
+  public void The_ktmb_check_references_follow_the_same_rule_for_staff_but_not_the_machine_route()
+  {
+    var check = new BookingKtmbCheck
+    {
+      Id = Guid.NewGuid(),
+      BookingId = Guid.NewGuid(),
+      Status = KtmbCheckStatus.Found,
+      RequestedAt = DateTime.UtcNow,
+      RequestedBy = "staff-1",
+      KtmbBookingNo = "LIM MEI LING",
+      KtmbTicketNo = "T-2026/42",
+      CheckedAt = null,
+      ClaimedByBookingId = null,
+      Error = null,
+    };
+
+    var staff = check.ToRes();
+    var machine = check.ToMachineRes();
+
+    staff.KtmbBookingNo.Should().BeNull();
+    staff.KtmbTicketNo.Should().Be("T-2026/42");
+    machine.KtmbBookingNo.Should().Be("LIM MEI LING", "tin's own result route is unchanged");
+  }
+
+  [Fact]
+  public void The_ktmb_result_and_ticket_number_validators_refuse_free_text()
+  {
+    var result = new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReqValidator();
+    var numbers = new App.Modules.Bookings.API.V1.TicketNumbersReqValidator();
+
+    result
+      .Validate(new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReq("Found", "jane.doe@example.com", "T-1", null, null))
+      .IsValid.Should().BeFalse();
+    result
+      .Validate(new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReq("Found", "B-1", "T-1", null, null))
+      .IsValid.Should().BeTrue();
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("LIM MEI LING", null)).IsValid.Should().BeFalse();
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq(null, "")).IsValid.Should().BeTrue();
+  }
+
+  [Fact]
+  public void A_discount_name_or_description_with_an_email_or_long_number_is_refused_at_write()
+  {
+    var v = new App.Modules.Discounts.API.V1.DiscountRecordReqValidator();
+    static App.Modules.Discounts.API.V1.DiscountRecordReq Req(string name, string desc) =>
+      new(name, desc, 5m, "Flat", null, null, null, null, null, null, null, null);
+
+    v.Validate(Req("Goodwill jane.doe@example.com", "ok")).Errors.Should().Contain(e => e.PropertyName == "Name");
+    v.Validate(Req("Goodwill", "call 91234567")).Errors.Should().Contain(e => e.PropertyName == "Description");
+    v.Validate(Req("Early bird", "10 off weekday trains")).Errors.Should().NotContain(e => e.PropertyName == "Name" || e.PropertyName == "Description");
   }
 }

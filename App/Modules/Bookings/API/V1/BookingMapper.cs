@@ -6,6 +6,7 @@ using App.Utility;
 using Domain.Booking;
 using Domain.Card;
 using Domain.Passenger;
+using Domain.Pii;
 using Domain.Timings;
 
 namespace App.Modules.Bookings.API.V1;
@@ -63,8 +64,9 @@ public static class BookingMapper
     {
       PaymentState = s.PaymentState?.ToString(),
       PaymentAmount = s.PaymentAmount,
-      CardBrand = s.CardBrand,
-      CardLast4 = s.CardLast4,
+      // gateway-supplied text: a known brand and exactly four ASCII digits, or nothing
+      CardBrand = ProviderRefs.CardBrand(s.CardBrand),
+      CardLast4 = ProviderRefs.Last4(s.CardLast4),
       RefundState = s.RefundState.ToString(),
       RefundAmount = s.RefundAmount,
     };
@@ -172,7 +174,7 @@ public static class BookingMapper
       a.Monthly.Select(m => m.ToRes()),
       a.Components.Select(c => new PriceComponentRes(
         c.Kind,
-        c.Name,
+        PiiText.SafeText(c.Name),
         c.TimesApplied,
         c.TotalDelta
       )),
@@ -309,7 +311,7 @@ public static class BookingMapper
     new(id, r.Amount, r.Currency);
 
   public static KtmbCostMissingRes ToRes(this BookingKtmbCostMissing m) =>
-    new(m.Id, m.BookingNo, m.TicketNo, m.CompletedAt.ToUtc());
+    new(m.Id, ProviderRefs.Ref(m.BookingNo) ?? string.Empty, ProviderRefs.Ref(m.TicketNo) ?? string.Empty, m.CompletedAt.ToUtc());
 
   // KTMB MYR -> SGD FX rate
   public static KtmbFxRateRowRes ToRes(this KtmbFxRateChange c) =>
@@ -465,12 +467,12 @@ public static class BookingKtmbCheckApiMapper
 {
   // the staff view: error text is limited to our own fixed messages
   public static BookingKtmbCheckRes ToRes(this BookingKtmbCheck c) =>
-    c.Project(SafeCheckError(c.Error));
+    c.Project(SafeCheckError(c.Error), true);
 
   // the machine route (tin reports the result): its own text, unchanged
-  public static BookingKtmbCheckRes ToMachineRes(this BookingKtmbCheck c) => c.Project(c.Error);
+  public static BookingKtmbCheckRes ToMachineRes(this BookingKtmbCheck c) => c.Project(c.Error, false);
 
-  private static BookingKtmbCheckRes Project(this BookingKtmbCheck c, string? error) =>
+  private static BookingKtmbCheckRes Project(this BookingKtmbCheck c, string? error, bool safeRefs) =>
     new(
       c.Id,
       c.BookingId,
@@ -478,8 +480,8 @@ public static class BookingKtmbCheckApiMapper
       c.RequestedAt,
       c.RequestedBy,
       c.CheckedAt,
-      c.KtmbBookingNo,
-      c.KtmbTicketNo,
+      safeRefs ? ProviderRefs.Ref(c.KtmbBookingNo) : c.KtmbBookingNo,
+      safeRefs ? ProviderRefs.Ref(c.KtmbTicketNo) : c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
       error

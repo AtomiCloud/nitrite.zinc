@@ -158,7 +158,8 @@ public class PiiController(
     IFormFile file,
     // multipart FIELDS (the admin client sends them next to the file), not query
     [FromForm] string? bookingNo = null,
-    [FromForm] string? ticketNo = null
+    [FromForm] string? ticketNo = null,
+    [FromServices] TicketNumbersReqValidator numbersValidator = null!
   )
   {
     var actor = this.Sub();
@@ -175,6 +176,16 @@ public class PiiController(
     if (!this.Request.Form.ContainsKey("ticketNo"))
       ticketNo = this.Request.Query["ticketNo"].FirstOrDefault();
     var ip = this.RequesterIp();
+    var numbers = await numbersValidator.ValidateAsyncResult(
+      new TicketNumbersReq(bookingNo, ticketNo),
+      "Invalid ticket numbers"
+    );
+    if (numbers.IsFailure())
+    {
+      // a malformed reference is refused before anything is read or changed, and is on record
+      await scoped.RecordRejected(actor, id, ip, PiiAccessKind.TicketRepair);
+      return this.ReturnResult((Result<BookingPrincipalRes>)numbers.FailureOrDefault()!);
+    }
     using var stream = new MemoryStream();
     try
     {

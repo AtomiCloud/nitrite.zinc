@@ -30,7 +30,14 @@ public static class PiiMasking
   // A ticket PDF carries the full name and passport and cannot be masked, so
   // the link is withheld; it comes back only through the audited reveal.
   public static BookingPrincipalRes Mask(this BookingPrincipalRes b) =>
-    b with { Passenger = b.Passenger.Mask(), TicketLink = null };
+    b with
+    {
+      Passenger = b.Passenger.Mask(),
+      TicketLink = null,
+      // worker-supplied references: only a canonical shape is shown to staff
+      TicketNo = ProviderRefs.Ref(b.TicketNo),
+      BookingNo = ProviderRefs.Ref(b.BookingNo),
+    };
 
   public static UserPrincipalRes Mask(this UserPrincipalRes u) =>
     u with { Email = u.Email == null ? null : PiiMask.Email(u.Email) };

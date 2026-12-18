@@ -1,5 +1,6 @@
 using App.Modules.Payments.Airwallex;
 using CSharp_Result;
+using Domain.Pii;
 using Domain.Withdrawal;
 
 namespace App.Modules.Withdrawals.Data;
@@ -43,9 +44,7 @@ public class AirwallexRefundGateway(AirWallexClient client) : IRefundGateway
         Amount = r.Amount,
         Outcome = Classify(r.Status),
         // a blank ARN is the same fact as an absent one
-        AcquirerReferenceNumber = string.IsNullOrWhiteSpace(r.AcquirerReferenceNumber)
-          ? null
-          : r.AcquirerReferenceNumber,
+        AcquirerReferenceNumber = ProviderRefs.Arn(r.AcquirerReferenceNumber),
         CreatedAt = r.CreatedAt,
         UpdatedAt = r.UpdatedAt,
         RequestId = string.IsNullOrWhiteSpace(r.RequestId) ? null : r.RequestId,
@@ -83,9 +82,7 @@ public class AirwallexRefundGateway(AirWallexClient client) : IRefundGateway
               : RefundProgress.Normalize(refund.Status),
             // a blank ARN is the same fact as an absent one: the network has
             // not issued a reference, and only null leaves a stored value alone
-            AcquirerReferenceNumber = string.IsNullOrWhiteSpace(refund.AcquirerReferenceNumber)
-              ? null
-              : refund.AcquirerReferenceNumber,
+            AcquirerReferenceNumber = ProviderRefs.Arn(refund.AcquirerReferenceNumber),
           };
         },
         Errors.MapNone

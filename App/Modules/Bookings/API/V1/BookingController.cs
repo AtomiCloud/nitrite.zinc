@@ -702,9 +702,16 @@ public class BookingController(
     Guid id,
     IFormFile file,
     string? bookingNo = null,
-    string? ticketNo = null
+    string? ticketNo = null,
+    [FromServices] TicketNumbersReqValidator numbersValidator = null!
   )
   {
+    var numbers = await numbersValidator.ValidateAsyncResult(
+      new TicketNumbersReq(bookingNo, ticketNo),
+      "Invalid ticket numbers"
+    );
+    if (numbers.IsFailure())
+      return this.ReturnResult((Result<BookingPrincipalRes>)numbers.FailureOrDefault()!);
     using var stream = new MemoryStream();
     await file.CopyToAsync(stream);
     logger.LogInformation("Stream Size: {StreamSize}", stream.Length);
