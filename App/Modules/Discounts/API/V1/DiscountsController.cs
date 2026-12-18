@@ -35,23 +35,31 @@ public class DiscountController(
     var x = await searchQueryValidator
       .ValidateAsyncResult(query, "Invalid DiscountSearchQuery")
       .Then(x => x.ToDomain(), Errors.MapNone)
+      // the database never sees a text term for a caller that gets masked rows: it would
+      // match the raw stored text (a partial email or passport confirms a hidden value)
+      .Then(q => this.CallerIsTin() ? q : q with { Search = null }, Errors.MapNone)
       .ThenAwait(q => service.Search(q))
       .Then(
         x =>
         {
-          var rows = x.Select(u => u.ToRes());
-          // A text search must not reveal anything about hidden text: user-targeted
-          // discounts are left out of it unless the caller is one of the targeted users
-          // (or tin). Other filters are unaffected.
+          var rows = x.Select(u => u.ToRes()).ToArray();
+          // A text search matches only what the caller may READ: the masked projection
+          // (fixed text for targeted discounts, emails / passports / phones masked), never
+          // the stored text. Tin keeps the raw search.
           if (!string.IsNullOrWhiteSpace(query.Search) && !this.CallerIsTin())
           {
             var me = this.Sub();
-            rows = rows.Where(d =>
-              !PiiMasking.IsUserTargeted(d)
-              || d.Target.Matches.Any(m => m.MatchType == "UserId" && m.Value == me)
-            );
+            var term = query.Search.Trim();
+            rows = rows
+              .Where(d =>
+              {
+                var shown = d.For(me);
+                return shown.Record.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                  || shown.Record.Description.Contains(term, StringComparison.OrdinalIgnoreCase);
+              })
+              .ToArray();
           }
-          return rows.ToArray().AsEnumerable();
+          return rows.AsEnumerable();
         },
         Errors.MapNone
       );

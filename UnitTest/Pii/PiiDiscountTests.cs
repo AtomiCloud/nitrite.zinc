@@ -12,6 +12,7 @@ public class PiiDiscountTests : IAsyncLifetime
   private const string Admin = "admin";
   private PiiHost host = null!;
   private DiscountSearch? lastSearch;
+  private Guid sharedId;
 
   private static DiscountPrincipal Discount(string name, string description, params DiscountMatch[] matches) =>
     new()
@@ -36,13 +37,21 @@ public class PiiDiscountTests : IAsyncLifetime
       "call 91234567 to claim",
       new DiscountMatch { Type = DiscountMatchType.Role, Value = "jane.doe@example.com" }
     );
+    // shared target: the viewer and another staff-typed (malformed) value
+    var shared = Discount(
+      "Team goodwill for bob@@example",
+      "typed by staff",
+      new DiscountMatch { Type = DiscountMatchType.UserId, Value = PiiKit.Victim },
+      new DiscountMatch { Type = DiscountMatchType.UserId, Value = "bob.lee@@example.com" }
+    );
+    this.sharedId = shared.Id;
     var service = StubProxy.Of<IDiscountService>(s =>
       s.On(
           nameof(IDiscountService.Search),
           a =>
           {
             this.lastSearch = (DiscountSearch)a[0]!;
-            return Done.Of((IEnumerable<DiscountPrincipal>)[targeted, general, historical]);
+            return Done.Of((IEnumerable<DiscountPrincipal>)[targeted, general, historical, shared]);
           }
         )
         .On(nameof(IDiscountService.Get), _ => Done.Of((DiscountPrincipal?)targeted))
@@ -99,14 +108,44 @@ public class PiiDiscountTests : IAsyncLifetime
     targetedUser.Body.GetProperty("record").GetProperty("name").GetString().Should().Be("Alice Tan goodwill");
   }
 
-  [Fact]
-  public async Task A_text_search_is_never_an_oracle_over_the_hidden_text_of_targeted_discounts()
+  [Theory]
+  [InlineData("Alice", 0)]
+  [InlineData("E7612341B", 0)]
+  [InlineData("jane", 0)]
+  [InlineData("example.com", 0)]
+  [InlineData("bob", 0)]
+  [InlineData("Early", 1)]
+  [InlineData("early BIRD", 1)]
+  [InlineData("Promo for", 1)]
+  public async Task A_text_search_matches_only_the_projected_text_never_the_stored_text(string term, int hits)
   {
-    var res = await this.host.Get("/api/v1.0/Discount?search=Alice", PiiKit.Staff, Admin);
+    var res = await this.host.Get($"/api/v1.0/Discount?search={Uri.EscapeDataString(term)}", PiiKit.Staff, Admin);
 
     res.Status.Should().Be(200);
-    this.lastSearch!.Search.Should().Be("Alice");
-    res.Body.GetArrayLength().Should().Be(2, "the targeted discount is left out of a text search");
-    res.Body[0].GetProperty("record").GetProperty("name").GetString().Should().Be("Early bird");
+    this.lastSearch!.Search.Should().BeNull("the database never gets a text term for a masked caller");
+    res.Body.GetArrayLength().Should().Be(hits);
+  }
+
+  [Fact]
+  public async Task A_shared_target_shows_the_viewer_only_their_own_match_and_never_the_text()
+  {
+    var res = await this.host.Get("/api/v1.0/Discount", PiiKit.Victim, Admin);
+
+    res.Raw.Should().NotContain("bob").And.NotContain("example").And.NotContain("typed by staff");
+    var shared = res.Body[3];
+    shared.GetProperty("record").GetProperty("name").GetString().Should().Be($"Discount {this.sharedId}");
+    shared.GetProperty("record").GetProperty("description").GetString().Should().Be(App.Modules.Pii.PiiMasking.TargetedDiscountText);
+    shared.GetProperty("target").GetProperty("matches").EnumerateArray().Select(m => m.GetProperty("value").GetString())
+      .Should().Equal(PiiKit.Victim, this.sharedId.ToString());
+  }
+
+  [Fact]
+  public async Task A_shared_target_is_fully_hidden_from_everyone_else()
+  {
+    var res = await this.host.Get("/api/v1.0/Discount", PiiKit.Staff, Admin);
+
+    res.Raw.Should().NotContain("bob").And.NotContain("example").And.NotContain(PiiKit.Victim);
+    res.Body[3].GetProperty("target").GetProperty("matches").EnumerateArray().Select(m => m.GetProperty("value").GetString())
+      .Should().Equal(this.sharedId.ToString(), this.sharedId.ToString());
   }
 }

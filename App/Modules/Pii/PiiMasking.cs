@@ -129,16 +129,25 @@ public static class PiiMasking
           Matches = d.Target.Matches.Select(m => m with { Value = PiiText.SafeText(m.Value) }).ToArray(),
         },
       }
-      : d.Target.Matches.Any(m => m.MatchType == "UserId" && SeesRaw(viewer, m.Value))
-        ? d
-        : d with
+      : d with
       {
-        Record = d.Record with { Name = DiscountPrivacy.HiddenName(d.Id), Description = TargetedDiscountText },
-        // the typed value of a user match is staff-entered text: the discount id stands in
+        // typed text stays only when the viewer is the single user it is aimed at; a shared
+        // target never shows its text, even to one of the users
+        Record = d
+          .Target.Matches.Where(m => m.MatchType == "UserId")
+          .All(m => SeesRaw(viewer, m.Value))
+          ? d.Record
+          : d.Record with { Name = DiscountPrivacy.HiddenName(d.Id), Description = TargetedDiscountText },
+        // row by row: the viewer keeps only their OWN user match; every other user value
+        // (typed by staff, possibly malformed) is replaced by the discount id
         Target = d.Target with
         {
-          Matches = d.Target.Matches
-            .Select(m => m.MatchType == "UserId" ? m with { Value = d.Id.ToString() } : m with { Value = PiiText.SafeText(m.Value) })
+          Matches = d
+            .Target.Matches.Select(m =>
+              m.MatchType == "UserId"
+                ? SeesRaw(viewer, m.Value) ? m : m with { Value = d.Id.ToString() }
+                : m with { Value = PiiText.SafeText(m.Value) }
+            )
             .ToArray(),
         },
       };

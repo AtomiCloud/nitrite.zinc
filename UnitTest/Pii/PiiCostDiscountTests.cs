@@ -124,6 +124,21 @@ public class PiiCostDiscountTests : IAsyncLifetime
   }
 
   [Fact]
+  public void A_shared_user_target_never_shows_its_text_even_to_one_of_the_users()
+  {
+    var shared = Make(
+      "Team goodwill",
+      DiscountMatchMode.Any,
+      new DiscountMatch { Type = DiscountMatchType.UserId, Value = PiiKit.Victim },
+      new DiscountMatch { Type = DiscountMatchType.UserId, Value = "bob.lee@@example.com" }
+    );
+
+    DiscountPrivacy.ForViewer(shared, PiiKit.Victim).Name.Should().Be(DiscountPrivacy.HiddenName(shared.Id));
+    DiscountPrivacy.IsOnlyTargetedAt(shared.Target, PiiKit.Victim).Should().BeFalse();
+    DiscountPrivacy.IsOnlyTargetedAt(this.combined.Target, PiiKit.Victim).Should().BeTrue("the role entry is not a user");
+  }
+
+  [Fact]
   public async Task The_discount_list_shows_the_id_instead_of_a_typed_user_match_value()
   {
     var discounts = StubProxy.Of<IDiscountService>(s =>
