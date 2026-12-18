@@ -1,3 +1,10 @@
+## [1.83.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.83.0...v1.83.1) (2026-12-18)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **payout:** payout.transfer.* webhook poke + phone_number PayNow routing (flags off) ([#37](https://github.com/AtomiCloud/nitrite.zinc/issues/37)) ([1d68942](https://github.com/AtomiCloud/nitrite.zinc/commit/1d68942a1db56c63230555c69085ef30ea94710e))
+
 ## [1.83.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.82.0...v1.83.0) (2026-12-18)
 
 
