@@ -225,7 +225,9 @@ public class AirwallexWebhookService(
   {
     var shape = PayoutEventShape.Read(raw);
     var requestId = string.IsNullOrWhiteSpace(evt.Data?.Object?.RequestId) ? shape.RequestId : evt.Data!.Object.RequestId;
-    // fixed route + key names only: no id value (transfer, request, withdrawal) ever reaches a log line
+    // fixed route + key names only: this handler logs no id value (transfer, request, withdrawal). Scope: only a request id
+    // that parses as a GUID is ever looked up, and the withdrawal repository logs that lookup like any withdrawal read
+    // (a parsed GUID, never free text); the key names are the provider's, bounded in depth and length
     logger.LogInformation("Airwallex payout event '{Name}' routed to {Route}: keys [{Layout}]", evt.Name, WebhookRoute.PayoutTransfer, shape.Layout);
 
     // a request id of ours is only a hint of WHICH withdrawal to look at: Poke is PayNow-only, so a missing, foreign
