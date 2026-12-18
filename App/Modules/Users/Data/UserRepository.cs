@@ -305,6 +305,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     data.Username = UserWipeService.AnonymizedUsername(data.Id);
     data.Email = "";
     data.EmailVerified = false;
+    data.EmailSnapshotAt = null;
     data.Roles = null;
     data.ExtraRoles = [];
     // erasure withdraws consent: nobody markets to an anonymized ghost

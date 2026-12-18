@@ -7,7 +7,7 @@ public record UserSearch
   public string? Id { get; init; }
 
   public string? Username { get; init; }
-  
+
   public string? Email { get; init; }
 
   public int Limit { get; init; }
@@ -48,6 +48,12 @@ public record UserRecord
   public required string Username { get; init; }
   public string? Email { get; init; }
   public bool? EmailVerified { get; init; }
+
+  // iat of the validated ID token the Email/EmailVerified pair was taken from. NULL on a record = no
+  // ID token was supplied (a token sync then keeps the stored pair); non-null = authoritative snapshot
+  // (even with an absent email, which clears it). Stored so an older same-sub token cannot roll back
+  // a newer snapshot.
+  public DateTime? EmailSnapshotAt { get; init; }
   public string[]? Roles { get; init; }
 
   // Admin-managed roles for discount/pricing targeting. Roles above mirrors

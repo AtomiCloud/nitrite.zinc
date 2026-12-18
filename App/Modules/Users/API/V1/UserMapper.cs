@@ -42,6 +42,7 @@ public static class UserMapper
       Username = req.Username,
       Email = token.Email,
       EmailVerified = token.EmailVerified,
+      EmailSnapshotAt = token.EmailSnapshotAt,
       Roles = token.Roles,
       // opt-in: absent/null means NOT consented; the stamp is the decision time
       MarketingConsent = req.MarketingConsent ?? false,
@@ -54,6 +55,7 @@ public static class UserMapper
       Username = req.Username,
       Email = token.Email,
       EmailVerified = token.EmailVerified,
+      EmailSnapshotAt = token.EmailSnapshotAt,
       Roles = token.Roles,
     };
 

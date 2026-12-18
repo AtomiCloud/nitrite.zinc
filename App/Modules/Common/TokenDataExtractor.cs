@@ -62,6 +62,7 @@ public class TokenDataExtractor(
 
       string? email = null;
       bool? emailVerified = null;
+      DateTime? emailSnapshotAt = null;
 
       if (hasId)
       {
@@ -80,6 +81,11 @@ public class TokenDataExtractor(
         email = id.Claims.FirstOrDefault(c => c.Type == "email" || c.Type == ClaimTypes.Email)?.Value;
         var ev = id.Claims.FirstOrDefault(c => c.Type == "email_verified")?.Value;
         emailVerified = ev != null && bool.TryParse(ev, out var verified) ? verified : null;
+        // iat orders snapshots (an older still-valid token must not roll a newer one back); a token
+        // with no iat counts as the oldest possible snapshot
+        emailSnapshotAt = id.IssuedAt > DateTime.UnixEpoch
+          ? DateTime.SpecifyKind(id.IssuedAt, DateTimeKind.Utc)
+          : DateTime.UnixEpoch;
       }
 
       if (hasAccess)
@@ -102,7 +108,7 @@ public class TokenDataExtractor(
         emailVerified,
         roles.Length
       );
-      return new UserToken(email, emailVerified, roles);
+      return new UserToken(email, emailVerified, roles, emailSnapshotAt);
     }
     catch (Exception ex)
     {

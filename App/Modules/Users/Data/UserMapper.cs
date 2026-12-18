@@ -11,6 +11,7 @@ public static class UserMapper
       Username = principal.Username,
       Email = principal.Email,
       EmailVerified = principal.EmailVerified,
+      EmailSnapshotAt = principal.EmailSnapshotAt,
       Roles = principal.Roles,
       ExtraRoles = principal.ExtraRoles,
       EmailNotifications = principal.EmailNotifications,
@@ -42,6 +43,7 @@ public static class UserMapper
       Username = record.Username,
       Email = record.Email,
       EmailVerified = record.EmailVerified,
+      EmailSnapshotAt = record.EmailSnapshotAt,
       Roles = record.Roles,
       ExtraRoles = record.ExtraRoles,
       EmailNotifications = record.EmailNotifications,
@@ -52,15 +54,17 @@ public static class UserMapper
   public static UserData Update(this UserData data, UserRecord record)
   {
     data.Username = record.Username;
-    // The token sync sends no ID token when the frontend's is stale (argon
-    // syncBody), so the record then carries NO email information at all: keep
-    // the stored address. Blanking it would stop every booking/ticket email
-    // (only verified addresses are mailed) until the next fresh sign-in.
-    // An ID token with an email (new or changed) always overwrites.
-    if (record.Email is not null || record.EmailVerified is not null)
+    // The token sync sends no ID token when the frontend's is stale (argon syncBody): the record
+    // then has no EmailSnapshotAt and carries NO email information, so the stored address (and its
+    // verification) is kept; blanking it would stop every booking/ticket email until the next fresh
+    // sign-in. A validated ID token IS authoritative: its email claims overwrite the pair, and an
+    // ABSENT email claim clears it (the address was removed at the identity provider). An older
+    // still-valid token must not roll back a newer snapshot, so it is ignored by its iat.
+    if (record.EmailSnapshotAt is { } at && (data.EmailSnapshotAt is not { } stored || at >= stored))
     {
       data.Email = record.Email;
       data.EmailVerified = record.EmailVerified;
+      data.EmailSnapshotAt = at;
     }
     data.Roles = record.Roles;
     // ExtraRoles is deliberately NOT copied: the frontend token sync drives
