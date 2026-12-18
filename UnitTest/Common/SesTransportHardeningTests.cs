@@ -218,13 +218,36 @@ public class SmtpConfigSchemaTests
   [InlineData("""{ "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")] // smtp, no Host
   [InlineData("""{ "Host": "h", "Port": 587, "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")] // no Username
   [InlineData("""{ "Host": "h", "Port": 587, "Username": "u", "FromEmail": "a@b.test", "FromName": "n" }""")] // no Password
-  [InlineData("""{ "Host": "h", "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")] // no Port
   [InlineData("""{ "Host": "h", "Port": 0, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")]
   [InlineData("""{ "Host": "h", "Port": 65536, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")]
   [InlineData("""{ "Host": "", "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "   " }""")]
+  [InlineData("""{ "Transport": "Ses", "Region": "ap-southeast-1", "FromEmail": "a@b.test", "FromName": " " }""")]
+  [InlineData("""{ "Host": "  ", "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": " ", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""")]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": "u", "Password": "\t", "FromEmail": "a@b.test", "FromName": "n" }""")]
   public async Task A_bad_block_does_not_validate(string mailbox)
   {
     Valid(await Smtp(), mailbox).Should().BeFalse();
+  }
+
+  // schema and the startup validator (SmtpTransportPolicy.Shape) must agree on every case below
+  [Theory]
+  [InlineData("""{ "Host": "h", "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""", true)] // Port omitted: default 587
+  [InlineData("""{ "Transport": "Ses", "Region": "ap-southeast-1", "Port": 0, "FromEmail": "a@b.test", "FromName": "n" }""", true)] // Ses ignores Port
+  [InlineData("""{ "Transport": "Ses", "Region": "ap-southeast-1", "Port": 99999, "FromEmail": "a@b.test", "FromName": "n" }""", true)]
+  [InlineData("""{ "Host": "h", "Port": 0, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""", false)]
+  [InlineData("""{ "Host": "h", "Port": 65536, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""", false)]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "  " }""", false)]
+  [InlineData("""{ "Transport": "Ses", "Region": "ap-southeast-1", "FromEmail": "a@b.test", "FromName": "\t" }""", false)]
+  [InlineData("""{ "Host": " ", "Port": 587, "Username": "u", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""", false)]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": " ", "Password": "p", "FromEmail": "a@b.test", "FromName": "n" }""", false)]
+  [InlineData("""{ "Host": "h", "Port": 587, "Username": "u", "Password": " ", "FromEmail": "a@b.test", "FromName": "n" }""", false)]
+  public async Task Schema_and_the_startup_validator_agree(string mailbox, bool valid)
+  {
+    Valid(await Smtp(), mailbox).Should().Be(valid);
+    var option = Newtonsoft.Json.JsonConvert.DeserializeObject<SmtpOption>(mailbox)!;
+    (SmtpTransportPolicy.Shape("TRANSACTIONAL", option) is null).Should().Be(valid);
   }
 
   [Fact]

@@ -1,5 +1,11 @@
 using App.Modules.Users.Data;
+using App.StartUp.Database;
+using App.StartUp.Options;
 using Domain.User;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using UnitTest.Cards;
 using DataMapper = App.Modules.Users.Data.UserMapper;
 
 namespace UnitTest.Users;
@@ -8,117 +14,301 @@ namespace UnitTest.Users;
 // when its ID token is stale) must not blank the address, or no booking/ticket email reaches the
 // user (verified-only rule). A validated ID token WITHOUT email claims IS authoritative and clears
 // the pair (the address was removed at the identity provider). An older still-valid token must not
-// roll a newer snapshot back.
-public class UserEmailSyncTests
+// roll a newer snapshot back. The email pair is written by ONE atomic conditional UPDATE in
+// UserRepository (never through in-memory change tracking), so these run against a real Postgres.
+public class UserEmailSyncMapperTests
 {
-  private static readonly DateTime T1 = new(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
-  private static readonly DateTime T2 = T1.AddMinutes(30);
-
-  private static UserData Stored() =>
-    new()
+  [Fact]
+  public void The_mapper_never_touches_the_email_pair_the_repository_owns_it()
+  {
+    var stored = new UserData
     {
       Id = "user-1",
-      Username = "seal",
+      Username = "old",
       Email = "seal@example.com",
       EmailVerified = true,
-      EmailSnapshotAt = T1,
+      EmailSnapshotAt = new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc),
     };
-
-  private static UserRecord Rec(string? email, bool? verified, DateTime? at) =>
-    new()
+    var rec = new UserRecord
     {
       Username = "seal",
+      Email = "other@example.com",
+      EmailVerified = false,
+      EmailSnapshotAt = stored.EmailSnapshotAt!.Value.AddHours(1),
+      Roles = ["r"],
+    };
+
+    var data = DataMapper.Update(stored, rec);
+
+    data.Username.Should().Be("seal");
+    data.Roles.Should().BeEquivalentTo("r");
+    data.Email.Should().Be("seal@example.com");
+    data.EmailVerified.Should().BeTrue();
+    data.EmailSnapshotAt.Should().Be(new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc));
+  }
+}
+
+// Opt-in like the other *PostgresTests: set ZINC_TEST_PG; without it every test returns immediately.
+public class UserEmailSnapshotPostgresTests
+{
+  private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
+
+  private static readonly DateTime T0 = new(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+  private static readonly DateTime T1 = T0.AddSeconds(10);
+  private static readonly DateTime T2 = T0.AddSeconds(20);
+
+  private sealed class Monitor(Dictionary<string, DatabaseOption> v) : IOptionsMonitor<Dictionary<string, DatabaseOption>>
+  {
+    public Dictionary<string, DatabaseOption> CurrentValue => v;
+
+    public Dictionary<string, DatabaseOption> Get(string? name) => v;
+
+    public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
+  }
+
+  private static MainDbContext NewDb()
+  {
+    var p = Conn!
+      .Split(';', StringSplitOptions.RemoveEmptyEntries)
+      .Select(x => x.Split('=', 2))
+      .ToDictionary(x => x[0].Trim(), x => x[1].Trim(), StringComparer.OrdinalIgnoreCase);
+    var o = new Dictionary<string, DatabaseOption>
+    {
+      [MainDbContext.Key] = new()
+      {
+        Host = p["Host"],
+        Port = int.Parse(p["Port"]),
+        Database = p["Database"],
+        User = p["Username"],
+        Password = p["Password"],
+      },
+    };
+    return new MainDbContext(new Monitor(o), NullLoggerFactory.Instance);
+  }
+
+  private static async Task<string> Seed(string? email, bool? verified, DateTime? at, DateTime? wipedAt = null)
+  {
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    var id = "u_" + Guid.NewGuid().ToString("N");
+    db.Users.Add(
+      new UserData
+      {
+        Id = id,
+        Username = id,
+        Email = email,
+        EmailVerified = verified,
+        EmailSnapshotAt = at,
+        WipedAt = wipedAt,
+      }
+    );
+    await db.SaveChangesAsync();
+    return id;
+  }
+
+  private static UserRecord Rec(string? email, bool? verified, DateTime? at, string username = "seal") =>
+    new()
+    {
+      Username = username,
       Email = email,
       EmailVerified = verified,
       EmailSnapshotAt = at,
+      Roles = ["r"],
     };
 
-  [Fact]
-  public void No_id_token_keeps_the_stored_address_and_verification()
+  // every call gets its own context + repository, like separate requests
+  private static async Task Sync(string id, UserRecord r)
   {
-    var data = DataMapper.Update(Stored(), Rec(null, null, null));
+    await using var db = NewDb();
+    var res = await new UserRepository(db, NullLogger<UserRepository>.Instance).Update(id, r with { Username = r.Username == "seal" ? id : r.Username });
+    res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
+  }
 
-    data.Email.Should().Be("seal@example.com");
-    data.EmailVerified.Should().BeTrue();
-    data.EmailSnapshotAt.Should().Be(T1);
+  private static async Task<UserData> Row(string id)
+  {
+    await using var db = NewDb();
+    return await db.Users.AsNoTracking().SingleAsync(x => x.Id == id);
+  }
+
+  private static async Task Race(string id, params UserRecord[] syncs)
+  {
+    using var barrier = new Barrier(syncs.Length);
+    await Task.WhenAll(
+      syncs.Select(s =>
+        Task.Run(async () =>
+        {
+          await using var db = NewDb();
+          var repo = new UserRepository(db, NullLogger<UserRepository>.Instance);
+          barrier.SignalAndWait();
+          var res = await repo.Update(id, s with { Username = id });
+          res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
+        })
+      )
+    );
   }
 
   [Fact]
-  public void Id_token_without_email_claims_clears_both_as_an_authoritative_snapshot()
+  public async Task No_id_token_keeps_the_stored_address_and_verification()
   {
-    var data = DataMapper.Update(Stored(), Rec(null, null, T2));
-
-    data.Email.Should().BeNull();
-    data.EmailVerified.Should().BeNull();
-    data.EmailSnapshotAt.Should().Be(T2);
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await Sync(id, Rec(null, null, null));
+    var r = await Row(id);
+    r.Email.Should().Be("seal@example.com");
+    r.EmailVerified.Should().BeTrue();
+    r.EmailSnapshotAt.Should().Be(T1);
   }
 
   [Fact]
-  public void Id_token_with_a_new_email_overwrites_it()
+  public async Task Id_token_without_email_claims_clears_both_as_an_authoritative_snapshot()
   {
-    var data = DataMapper.Update(Stored(), Rec("new@example.com", true, T2));
-
-    data.Email.Should().Be("new@example.com");
-    data.EmailVerified.Should().BeTrue();
-    data.EmailSnapshotAt.Should().Be(T2);
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await Sync(id, Rec(null, null, T2));
+    var r = await Row(id);
+    r.Email.Should().BeNull();
+    r.EmailVerified.Should().BeNull();
+    r.EmailSnapshotAt.Should().Be(T2);
   }
 
   [Fact]
-  public void Id_token_with_an_unverified_email_records_it_as_unverified()
+  public async Task A_newer_snapshot_overwrites_all_three_columns_and_the_username_and_roles_still_sync()
   {
-    var data = DataMapper.Update(Stored(), Rec("other@example.com", false, T2));
-
-    data.Email.Should().Be("other@example.com");
-    data.EmailVerified.Should().BeFalse();
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await Sync(id, Rec("new@example.com", false, T2, "renamed_" + Guid.NewGuid().ToString("N")));
+    var r = await Row(id);
+    r.Email.Should().Be("new@example.com");
+    r.EmailVerified.Should().BeFalse();
+    r.EmailSnapshotAt.Should().Be(T2);
+    r.Username.Should().StartWith("renamed_");
+    r.Roles.Should().BeEquivalentTo("r");
   }
 
   [Fact]
-  public void An_older_token_after_a_newer_one_does_not_roll_the_snapshot_back()
+  public async Task An_older_token_after_a_newer_one_does_not_roll_the_snapshot_back()
   {
-    var data = DataMapper.Update(Stored(), Rec(null, null, T2)); // newer: address removed
-    data = DataMapper.Update(data, Rec("seal@example.com", true, T1)); // older, still-valid token
-
-    data.Email.Should().BeNull();
-    data.EmailVerified.Should().BeNull();
-    data.EmailSnapshotAt.Should().Be(T2);
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await Sync(id, Rec(null, null, T2)); // newer: address removed
+    await Sync(id, Rec("seal@example.com", true, T1)); // older, still-valid token
+    var r = await Row(id);
+    r.Email.Should().BeNull();
+    r.EmailVerified.Should().BeNull();
+    r.EmailSnapshotAt.Should().Be(T2);
   }
 
   [Fact]
-  public void An_older_token_cannot_overwrite_a_newer_changed_address()
+  public async Task First_email_added_later_in_logto_reaches_a_user_who_had_none_and_a_legacy_row_accepts_any_snapshot()
   {
-    var data = DataMapper.Update(Stored(), Rec("new@example.com", true, T2));
-    data = DataMapper.Update(data, Rec("seal@example.com", true, T1));
+    if (Conn is null) return;
+    var none = await Seed(null, null, null);
+    await Sync(none, Rec("old@example.com", true, T1));
+    (await Row(none)).Email.Should().Be("old@example.com");
 
-    data.Email.Should().Be("new@example.com");
+    var legacy = await Seed("x@example.com", true, null);
+    await Sync(legacy, Rec(null, null, T1));
+    var r = await Row(legacy);
+    r.Email.Should().BeNull();
+    r.EmailSnapshotAt.Should().Be(T1);
   }
 
   [Fact]
-  public void A_newer_token_after_an_older_one_applies()
+  public async Task A_wiped_row_is_never_repopulated_and_reads_as_not_found()
   {
-    var data = DataMapper.Update(Stored(), Rec("new@example.com", true, T2));
+    if (Conn is null) return;
+    var id = await Seed(null, null, null, wipedAt: T0);
+    await using var db = NewDb();
+    var res = await new UserRepository(db, NullLogger<UserRepository>.Instance).Update(id, Rec("a@example.com", true, T2) with { Username = id });
+    res.SuccessOrDefault().Should().BeNull();
+    var r = await Row(id);
+    r.Email.Should().BeNull();
+    r.EmailSnapshotAt.Should().BeNull();
+  }
 
-    data.Email.Should().Be("new@example.com");
-    data.EmailSnapshotAt.Should().Be(T2);
+  // Equal iat has second precision, so two same-sub tokens can share it.
+  [Fact]
+  public async Task Equal_iat_with_identical_claims_is_an_idempotent_no_op()
+  {
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await Sync(id, Rec("seal@example.com", true, T1));
+    var r = await Row(id);
+    r.Email.Should().Be("seal@example.com");
+    r.EmailVerified.Should().BeTrue();
+    r.EmailSnapshotAt.Should().Be(T1);
   }
 
   [Fact]
-  public void First_email_added_later_in_logto_reaches_a_user_who_had_none()
+  public async Task Equal_iat_with_conflicting_claims_fails_closed_until_a_strictly_newer_snapshot()
   {
-    var none = new UserData { Id = "user-2", Username = "old" };
-    var data = DataMapper.Update(none, Rec("old@example.com", true, T1));
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
 
-    data.Email.Should().Be("old@example.com");
-    data.EmailVerified.Should().BeTrue();
-    data.EmailSnapshotAt.Should().Be(T1);
+    await Sync(id, Rec("other@example.com", true, T1)); // same second, different address
+    var r = await Row(id);
+    r.EmailVerified.Should().NotBe(true);
+    r.EmailSnapshotAt.Should().Be(T1);
+
+    // replaying the earlier verified token must not restore the verification
+    await Sync(id, Rec("seal@example.com", true, T1));
+    (await Row(id)).EmailVerified.Should().NotBe(true);
+
+    // removal at the identity provider at the SAME second is conflicting too
+    var removed = await Seed("seal@example.com", true, T1);
+    await Sync(removed, Rec(null, null, T1));
+    (await Row(removed)).EmailVerified.Should().NotBe(true);
+
+    // a strictly newer snapshot is authoritative again
+    await Sync(id, Rec("final@example.com", true, T2));
+    var f = await Row(id);
+    f.Email.Should().Be("final@example.com");
+    f.EmailVerified.Should().BeTrue();
+    f.EmailSnapshotAt.Should().Be(T2);
+  }
+
+  // The reviewed race: a stale verified snapshot and a newer address change both read (a, false, T0)
+  [Fact]
+  public async Task Concurrent_older_verified_and_newer_other_address_never_verify_the_new_address()
+  {
+    if (Conn is null) return;
+    for (var i = 0; i < 25; i++)
+    {
+      var id = await Seed("a@example.com", false, T0);
+      await Race(id, Rec("a@example.com", true, T1), Rec("b@example.com", false, T2));
+      var r = await Row(id);
+      r.Email.Should().Be("b@example.com", $"iteration {i}");
+      r.EmailVerified.Should().BeFalse($"iteration {i}");
+      r.EmailSnapshotAt.Should().Be(T2, $"iteration {i}");
+    }
   }
 
   [Fact]
-  public void A_legacy_row_with_no_stored_snapshot_accepts_any_snapshot()
+  public async Task Concurrent_newer_clear_and_older_verified_snapshot_end_cleared()
   {
-    var legacy = new UserData { Id = "user-3", Username = "old", Email = "x@example.com", EmailVerified = true };
-    var data = DataMapper.Update(legacy, Rec(null, null, T1));
+    if (Conn is null) return;
+    for (var i = 0; i < 25; i++)
+    {
+      var id = await Seed("a@example.com", false, T0);
+      await Race(id, Rec("a@example.com", true, T1), Rec(null, null, T2), Rec("a@example.com", true, T1));
+      var r = await Row(id);
+      r.Email.Should().BeNull($"iteration {i}");
+      r.EmailVerified.Should().BeNull($"iteration {i}");
+      r.EmailSnapshotAt.Should().Be(T2, $"iteration {i}");
+    }
+  }
 
-    data.Email.Should().BeNull();
-    data.EmailSnapshotAt.Should().Be(T1);
+  [Fact]
+  public async Task Concurrent_equal_iat_conflicting_snapshots_never_end_verified()
+  {
+    if (Conn is null) return;
+    for (var i = 0; i < 25; i++)
+    {
+      var id = await Seed("a@example.com", false, T0);
+      await Race(id, Rec("a@example.com", true, T1), Rec("b@example.com", false, T1));
+      var r = await Row(id);
+      r.EmailVerified.Should().NotBe(true, $"iteration {i}");
+      r.EmailSnapshotAt.Should().Be(T1, $"iteration {i}");
+    }
   }
 }

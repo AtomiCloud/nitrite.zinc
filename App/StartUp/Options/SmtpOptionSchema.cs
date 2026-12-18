@@ -10,6 +10,9 @@ public static class SmtpOptionSchema
 {
   public const string Definition = "SmtpOption";
 
+  // JSON Schema patterns are unanchored: this matches any string with a non-whitespace character
+  public const string NonBlank = "\\S";
+
   public static void Apply(JsonSchema dictionarySchema)
   {
     var option = dictionarySchema.Definitions[Definition];
@@ -18,15 +21,28 @@ public static class SmtpOptionSchema
     option.RequiredProperties.Add("FromEmail");
     option.RequiredProperties.Add("FromName");
 
+    // same rule as the runtime (IsNullOrWhiteSpace): at least one non-whitespace character
+    option.Properties["FromName"].MinLength = null;
+    option.Properties["FromName"].Pattern = NonBlank;
+
     option.Properties["Transport"].Enumeration.Clear();
     option.Properties["Transport"].Enumeration.Add(SmtpTransports.Smtp);
     option.Properties["Transport"].Enumeration.Add(SmtpTransports.Ses);
 
     var smtp = Branch(SmtpTransports.Smtp);
-    foreach (var required in new[] { "Host", "Port", "Username", "Password" })
+    // Port is not required: an omitted Port binds the 587 default, as at runtime
+    foreach (var required in new[] { "Host", "Username", "Password" })
       smtp.RequiredProperties.Add(required);
     foreach (var text in new[] { "Host", "Username", "Password" })
-      smtp.Properties[text] = new JsonSchemaProperty { Type = JsonObjectType.String, MinLength = 1 };
+      smtp.Properties[text] = new JsonSchemaProperty { Type = JsonObjectType.String, Pattern = NonBlank };
+    // the Port range only applies to the SMTP relay; the Ses transport ignores Port
+    smtp.Properties["Port"] = new JsonSchemaProperty
+    {
+      Type = JsonObjectType.Integer,
+      Format = "int32",
+      Minimum = 1,
+      Maximum = 65535,
+    };
 
     var ses = Branch(SmtpTransports.Ses);
     ses.RequiredProperties.Add("Transport");

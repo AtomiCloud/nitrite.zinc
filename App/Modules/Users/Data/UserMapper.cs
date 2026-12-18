@@ -54,18 +54,9 @@ public static class UserMapper
   public static UserData Update(this UserData data, UserRecord record)
   {
     data.Username = record.Username;
-    // The token sync sends no ID token when the frontend's is stale (argon syncBody): the record
-    // then has no EmailSnapshotAt and carries NO email information, so the stored address (and its
-    // verification) is kept; blanking it would stop every booking/ticket email until the next fresh
-    // sign-in. A validated ID token IS authoritative: its email claims overwrite the pair, and an
-    // ABSENT email claim clears it (the address was removed at the identity provider). An older
-    // still-valid token must not roll back a newer snapshot, so it is ignored by its iat.
-    if (record.EmailSnapshotAt is { } at && (data.EmailSnapshotAt is not { } stored || at >= stored))
-    {
-      data.Email = record.Email;
-      data.EmailVerified = record.EmailVerified;
-      data.EmailSnapshotAt = at;
-    }
+    // The email pair (Email, EmailVerified, EmailSnapshotAt) is deliberately NOT copied here: it is
+    // written as one atomic conditional UPDATE by UserRepository.Update (snapshot ordering needs the
+    // database to arbitrate concurrent token syncs, not this in-memory copy).
     data.Roles = record.Roles;
     // ExtraRoles is deliberately NOT copied: the frontend token sync drives
     // Update with a record built from the JWT (which knows nothing about

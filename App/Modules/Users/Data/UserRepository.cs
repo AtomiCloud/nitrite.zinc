@@ -161,14 +161,26 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       if (v1.WipedAt != null)
         return (UserPrincipal?)null;
 
-      var v3 = v1.Update(v2);
+      v1.Update(v2);
 
       // v1 is already tracked — change tracking writes ONLY the columns the
       // mapper touched. An explicit db.Users.Update() would mark EVERY column
       // Modified, making this token-sync path rewrite ExtraRoles with the
       // stale value it SELECTed, silently clobbering a concurrent admin grant
       await db.SaveChangesAsync();
-      return v3.ToPrincipal();
+
+      // The email pair is NOT written through the tracked entity: two concurrent syncs would each
+      // read the row, compare in memory and write their columns independently, so a stale snapshot
+      // could mark a newer address verified. A single conditional UPDATE lets Postgres arbitrate.
+      if (v2.EmailSnapshotAt is { } at)
+      {
+        await ApplyEmailSnapshot(id, v2.Email, v2.EmailVerified, at);
+        await db.Entry(v1).ReloadAsync();
+        if (v1.WipedAt != null)
+          return (UserPrincipal?)null;
+      }
+
+      return v1.ToPrincipal();
     }
     catch (UniqueConstraintException e)
     {
@@ -187,6 +199,30 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       logger.LogError(e, "Failed to update User for JWT sub '{Sub}'", id);
       throw;
     }
+  }
+
+  // Atomic, order-independent snapshot write (all three columns as a unit, never on a wiped row):
+  //  - strictly newer iat than the stored one (or none stored): Email + EmailVerified + EmailSnapshotAt;
+  //  - SAME iat (second precision) and identical claims: no-op (idempotent replay);
+  //  - SAME iat but conflicting claims: fail closed - EmailVerified=false, timestamp kept, until a
+  //    strictly newer snapshot arrives;
+  //  - older iat: nothing (never rolls the snapshot back).
+  private async Task ApplyEmailSnapshot(string id, string? email, bool? verified, DateTime at)
+  {
+    await db.Users
+      .Where(x => x.Id == id && x.WipedAt == null && (x.EmailSnapshotAt == null || x.EmailSnapshotAt < at))
+      .ExecuteUpdateAsync(s => s
+        .SetProperty(x => x.Email, email)
+        .SetProperty(x => x.EmailVerified, verified)
+        .SetProperty(x => x.EmailSnapshotAt, at));
+
+    var closed = await db.Users
+      .Where(x => x.Id == id && x.WipedAt == null && x.EmailSnapshotAt == at
+        && (x.EmailVerified == null || x.EmailVerified == true)
+        && (x.Email != email || x.EmailVerified != verified))
+      .ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailVerified, false));
+    if (closed > 0)
+      logger.LogWarning("Conflicting email snapshots share iat {At} for User '{Id}': verification cleared", at, id);
   }
 
   public async Task<Result<UserPrincipal?>> AddExtraRole(string id, string role)
