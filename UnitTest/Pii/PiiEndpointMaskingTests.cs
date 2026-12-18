@@ -135,7 +135,7 @@ public class PiiEndpointMaskingTests : IAsyncLifetime
     passenger.GetProperty("passportNumber").GetString().Should().Be(MaskedPassport);
     passenger.GetProperty("passportExpiry").GetString().Should().Be("04-05-2031", "the expiry is not masked");
     body[0].GetProperty("ticketLink").ValueKind.Should().Be(JsonValueKind.Null);
-    body[0].GetProperty("ticketNo").GetString().Should().Be("T-1", "the ticket's existence stays visible");
+    body[0].GetProperty("ticketNo").ValueKind.Should().Be(JsonValueKind.Null, "the worker reference has no established format, so staff read none");
     raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport);
   }
 

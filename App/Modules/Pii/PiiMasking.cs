@@ -1,5 +1,6 @@
 using App.Modules.Announcements.API.V1;
 using App.Modules.Bookings.API.V1;
+using App.Modules.Discounts.API.V1;
 using App.Modules.Passengers.API.V1;
 using App.Modules.Payments.API.V1;
 using App.Modules.Transactions.API.V1;
@@ -34,9 +35,15 @@ public static class PiiMasking
     {
       Passenger = b.Passenger.Mask(),
       TicketLink = null,
-      // worker-supplied references: only a canonical shape is shown to staff
-      TicketNo = ProviderRefs.Ref(b.TicketNo),
-      BookingNo = ProviderRefs.Ref(b.BookingNo),
+      // worker-supplied references have no established canonical format, so they are
+      // not shown to staff at all (the booking id, status and the audited ticket door
+      // remain); the owner and tin keep theirs
+      TicketNo = null,
+      BookingNo = null,
+      // gateway-supplied text: a known brand word and exactly four ASCII digits for staff;
+      // the owner and tin keep what was stored
+      CardBrand = ProviderRefs.CardBrand(b.CardBrand),
+      CardLast4 = ProviderRefs.Last4(b.CardLast4),
     };
 
   public static UserPrincipalRes Mask(this UserPrincipalRes u) =>
@@ -99,6 +106,36 @@ public static class PiiMasking
         Principal = p.Principal.Safe(),
         Transaction = p.Transaction?.Mask(),
       };
+
+  // A discount aimed at specific users can carry staff-typed text about them (a name, a
+  // passport, a reason). No pattern can find every such text, so the rule is structural:
+  // for a user-targeted discount the free text is NOT returned to anyone but a targeted
+  // user (or tin, which the filter never touches); staff get the discount's id instead.
+  public static bool IsUserTargeted(DiscountPrincipalRes d) =>
+    d.Target.Matches.Any(m => m.MatchType == "UserId");
+
+  public const string TargetedDiscountText = "Targeted discount (details hidden)";
+
+  public static DiscountPrincipalRes For(this DiscountPrincipalRes d, string? viewer) =>
+    !IsUserTargeted(d) || d.Target.Matches.Any(m => m.MatchType == "UserId" && SeesRaw(viewer, m.Value))
+      ? d
+      : d with { Record = d.Record with { Name = $"Discount {d.Id}", Description = TargetedDiscountText } };
+
+  public const string OtherDiscountsName = "Other discounts (details hidden)";
+
+  // Revenue-by-component rows copy the discount's NAME at purchase time. Only names of
+  // discounts that exist and are NOT aimed at specific users stay; every other discount
+  // line (targeted, deleted, renamed) is merged into one row without a name.
+  public static BookingAnalysisRes WithPublicDiscountNames(this BookingAnalysisRes a, IReadOnlySet<string> publicNames)
+  {
+    var rows = a.Components.ToArray();
+    var hidden = rows.Where(c => c.Kind == "discount" && !publicNames.Contains(c.Name)).ToArray();
+    if (hidden.Length == 0)
+      return a;
+    var kept = rows.Except(hidden);
+    var merged = new PriceComponentRes("discount", OtherDiscountsName, hidden.Sum(c => c.TimesApplied), hidden.Sum(c => c.TotalDelta));
+    return a with { Components = kept.Append(merged).ToArray() };
+  }
 
   // the boost ledger names the booker by email when known, else username: an email is
   // masked for everyone but the booker themselves
@@ -203,6 +240,7 @@ public static class PiiMasking
     [typeof(PaymentRes)] = (v, viewer) => ((PaymentRes)v).For(viewer),
     [typeof(PaymentPrincipalRes)] = (v, _) => ((PaymentPrincipalRes)v).Safe(),
     [typeof(CapturedPaymentRes)] = (v, _) => ((CapturedPaymentRes)v).Safe(),
+    [typeof(DiscountPrincipalRes)] = (v, viewer) => ((DiscountPrincipalRes)v).For(viewer),
     [typeof(BookingBoostPageRes)] = (v, viewer) => ((BookingBoostPageRes)v).For(viewer),
     [typeof(PartnerUserRes)] = (v, viewer) => ((PartnerUserRes)v).For(viewer),
     [typeof(AnnouncementSentRes)] = (v, viewer) => ((AnnouncementSentRes)v).For(viewer),

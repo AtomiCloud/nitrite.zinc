@@ -64,9 +64,8 @@ public static class BookingMapper
     {
       PaymentState = s.PaymentState?.ToString(),
       PaymentAmount = s.PaymentAmount,
-      // gateway-supplied text: a known brand and exactly four ASCII digits, or nothing
-      CardBrand = ProviderRefs.CardBrand(s.CardBrand),
-      CardLast4 = ProviderRefs.Last4(s.CardLast4),
+      CardBrand = s.CardBrand,
+      CardLast4 = s.CardLast4,
       RefundState = s.RefundState.ToString(),
       RefundAmount = s.RefundAmount,
     };
@@ -311,7 +310,8 @@ public static class BookingMapper
     new(id, r.Amount, r.Currency);
 
   public static KtmbCostMissingRes ToRes(this BookingKtmbCostMissing m) =>
-    new(m.Id, ProviderRefs.Ref(m.BookingNo) ?? string.Empty, ProviderRefs.Ref(m.TicketNo) ?? string.Empty, m.CompletedAt.ToUtc());
+    // tin-only worklists: the raw payload, exactly as before
+    new(m.Id, m.BookingNo, m.TicketNo, m.CompletedAt.ToUtc());
 
   // KTMB MYR -> SGD FX rate
   public static KtmbFxRateRowRes ToRes(this KtmbFxRateChange c) =>
@@ -480,8 +480,8 @@ public static class BookingKtmbCheckApiMapper
       c.RequestedAt,
       c.RequestedBy,
       c.CheckedAt,
-      safeRefs ? ProviderRefs.Ref(c.KtmbBookingNo) : c.KtmbBookingNo,
-      safeRefs ? ProviderRefs.Ref(c.KtmbTicketNo) : c.KtmbTicketNo,
+      safeRefs ? null : c.KtmbBookingNo,
+      safeRefs ? null : c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
       error

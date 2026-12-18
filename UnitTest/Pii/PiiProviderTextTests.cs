@@ -287,8 +287,12 @@ public class PiiProviderTextTests : IAsyncLifetime
   [InlineData("jane.doe@example.com", false)]
   [InlineData("Lim", false)]
   [InlineData("NAMEONLY", false)]
+  [InlineData("E7612341B", false)]
+  [InlineData("91234567", false)]
+  [InlineData("+6591234567", false)]
+  [InlineData("123456789012", false)]
   [InlineData("", false)]
-  public void A_booking_or_ticket_reference_has_a_canonical_shape(string value, bool valid)
+  public void A_staff_typed_reference_is_sane_and_never_passport_phone_or_email_shaped(string value, bool valid)
   {
     ProviderRefs.IsRef(value).Should().Be(valid);
     ProviderRefs.Ref(value).Should().Be(valid ? value : null);
@@ -329,8 +333,10 @@ public class PiiProviderTextTests : IAsyncLifetime
 
     staffBad.BookingNo.Should().BeNull();
     staffBad.TicketNo.Should().BeNull();
-    staffGood.BookingNo.Should().Be("B-1");
-    staffGood.TicketNo.Should().Be("T-1");
+    // the real format family is not established, so staff read no worker reference at all
+    staffGood.BookingNo.Should().BeNull();
+    staffGood.TicketNo.Should().BeNull();
+    good.For(PiiKit.Victim).BookingNo.Should().Be("B-1", "the owner keeps theirs");
     ownerBad.BookingNo.Should().Be("jane.doe@example.com", "the owner keeps their own stored value");
   }
 
@@ -355,7 +361,7 @@ public class PiiProviderTextTests : IAsyncLifetime
     var machine = check.ToMachineRes();
 
     staff.KtmbBookingNo.Should().BeNull();
-    staff.KtmbTicketNo.Should().Be("T-2026/42");
+    staff.KtmbTicketNo.Should().BeNull("staff read no worker reference");
     machine.KtmbBookingNo.Should().Be("LIM MEI LING", "tin's own result route is unchanged");
   }
 
@@ -382,10 +388,73 @@ public class PiiProviderTextTests : IAsyncLifetime
   [InlineData("B-1")]
   [InlineData("T-1")]
   [InlineData("T-2")]
-  [InlineData("1234567890")]
-  public void The_real_looking_ktmb_references_seen_in_tin_are_shown_to_staff(string value)
+  public void The_real_looking_ktmb_references_seen_in_tin_are_accepted_when_staff_type_them(string value)
   {
     ProviderRefs.Ref(value).Should().Be(value);
+  }
+
+  [Fact]
+  public void The_tin_only_cost_missing_worklist_keeps_the_raw_payload()
+  {
+    var row = new BookingKtmbCostMissing { Id = Guid.NewGuid(), BookingNo = "91234567", TicketNo = "E7612341B", CompletedAt = DateTimeOffset.UtcNow };
+
+    var res = row.ToRes();
+
+    res.BookingNo.Should().Be("91234567");
+    res.TicketNo.Should().Be("E7612341B");
+  }
+
+  [Fact]
+  public void The_card_brand_and_last4_are_cleaned_for_staff_only()
+  {
+    var b = PiiKit.BookingPrincipalOf().ToRes() with { CardBrand = "jane.doe@example.com", CardLast4 = "abcd" };
+    var casing = PiiKit.BookingPrincipalOf().ToRes() with { CardBrand = "Visa", CardLast4 = "4242" };
+
+    var staff = b.For(PiiKit.Staff);
+    var owner = b.For(PiiKit.Victim);
+    var staffCasing = casing.For(PiiKit.Staff);
+
+    staff.CardBrand.Should().Be("other");
+    staff.CardLast4.Should().BeNull();
+    owner.CardBrand.Should().Be("jane.doe@example.com", "the owner keeps what was stored");
+    owner.CardLast4.Should().Be("abcd");
+    staffCasing.CardBrand.Should().Be("visa");
+    casing.For(PiiKit.Victim).CardBrand.Should().Be("Visa", "owner / tin keep the original casing");
+  }
+
+  [Theory]
+  [InlineData("Goodwill for E7612341B", true)]
+  [InlineData("Paid to 91234567", true)]
+  [InlineData("Paid to +65 9123 4567", true)]
+  [InlineData("Early bird", false)]
+  public void The_text_detector_also_finds_passports_and_phones(string text, bool personal)
+  {
+    PiiText.LooksPersonal(text).Should().Be(personal);
+    if (personal)
+      PiiText.SafeText(text).Should().NotContain("E7612341B").And.NotContain("91234567").And.NotContain("9123 4567");
+  }
+
+  [Fact]
+  public void Analysis_discount_components_keep_only_the_names_of_untargeted_discounts()
+  {
+    var analysis = new BookingAnalysisRes(
+      [],
+      null!,
+      [],
+      [
+        new PriceComponentRes("policy", "Peak surcharge", 3, 6m),
+        new PriceComponentRes("discount", "Early bird", 2, -2m),
+        new PriceComponentRes("discount", "Alice Tan goodwill", 1, -5m),
+        new PriceComponentRes("discount", "A deleted promo", 4, -4m),
+      ],
+      new ComponentsCoverageRes(1, 1)
+    );
+
+    var shown = analysis.WithPublicDiscountNames(new HashSet<string> { "Early bird" }).Components.ToArray();
+
+    shown.Select(c => c.Name).Should().BeEquivalentTo("Peak surcharge", "Early bird", PiiMasking.OtherDiscountsName);
+    shown.Single(c => c.Name == PiiMasking.OtherDiscountsName).TotalDelta.Should().Be(-9m);
+    shown.Single(c => c.Name == PiiMasking.OtherDiscountsName).TimesApplied.Should().Be(5);
   }
 
   [Fact]

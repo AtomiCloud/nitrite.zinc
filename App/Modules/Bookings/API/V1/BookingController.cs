@@ -2,6 +2,7 @@ using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
+using App.Modules.Pii;
 using App.Modules.Timings.API.V1;
 using App.StartUp.Options;
 using App.StartUp.Registry;
@@ -13,6 +14,7 @@ using Domain;
 using Domain.Booking;
 using Domain.Card;
 using Domain.Cost;
+using Domain.Discount;
 using Domain.Schedule;
 using Domain.Timings;
 using Domain.User;
@@ -145,7 +147,8 @@ public class BookingController(
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("analysis")]
   public async Task<ActionResult<BookingAnalysisRes>> Analysis(
     [FromQuery] BookingAnalysisQueryReq query,
-    [FromServices] BookingAnalysisQueryReqValidator analysisValidator
+    [FromServices] BookingAnalysisQueryReqValidator analysisValidator,
+    [FromServices] IDiscountService? discounts = null
   )
   {
     // non-owners only see history from RangeClamp.NonOwnerFloor onward — a
@@ -156,6 +159,19 @@ public class BookingController(
         analysisRepo.Analyze(q.ToDomain().ClampHistory(this.HasRoleIgnoreCase(AuthRoles.Owner)))
       )
       .Then(a => a.ToRes(), Errors.MapAll);
+    if (x.IsSuccess())
+    {
+      // discount names in the component rows: only those of discounts not aimed at users
+      var names = new HashSet<string>();
+      if (discounts != null)
+      {
+        var all = await discounts.Search(new DiscountSearch());
+        if (all.IsSuccess())
+          foreach (var d in all.SuccessOrDefault()!.Where(d => d.Target.Matches.All(m => m.Type != DiscountMatchType.UserId)))
+            names.Add(d.Record.Name);
+      }
+      x = x.SuccessOrDefault()!.WithPublicDiscountNames(names).ToResult();
+    }
     return this.ReturnResult(x);
   }
 

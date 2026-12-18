@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Pii;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
@@ -35,7 +36,25 @@ public class DiscountController(
       .ValidateAsyncResult(query, "Invalid DiscountSearchQuery")
       .Then(x => x.ToDomain(), Errors.MapNone)
       .ThenAwait(q => service.Search(q))
-      .Then(x => x.Select(u => u.ToRes()), Errors.MapNone);
+      .Then(
+        x =>
+        {
+          var rows = x.Select(u => u.ToRes());
+          // A text search must not reveal anything about hidden text: user-targeted
+          // discounts are left out of it unless the caller is one of the targeted users
+          // (or tin). Other filters are unaffected.
+          if (!string.IsNullOrWhiteSpace(query.Search) && !this.CallerIsTin())
+          {
+            var me = this.Sub();
+            rows = rows.Where(d =>
+              !PiiMasking.IsUserTargeted(d)
+              || d.Target.Matches.Any(m => m.MatchType == "UserId" && m.Value == me)
+            );
+          }
+          return rows.ToArray().AsEnumerable();
+        },
+        Errors.MapNone
+      );
     return this.ReturnResult(x);
   }
 

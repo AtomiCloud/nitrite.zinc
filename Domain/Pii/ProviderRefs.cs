@@ -36,9 +36,17 @@ public static partial class ProviderRefs
     ["union pay"] = "unionpay",
   };
 
-  public static bool IsRef(string? value) => value != null && RefShape().IsMatch(value);
+  // letter + 7 digits + letter (a passport), 8-12 digits with an optional + (a phone / PayNow)
+  [GeneratedRegex(@"^[A-Za-z][0-9]{7}[A-Za-z]$|^\+?[0-9]{8,12}$")]
+  private static partial Regex LooksLikePassportOrPhone();
 
-  // null when absent or not a canonical reference
+  // Only used to check numbers a STAFF member types: the shape is a sanity check, with
+  // passport-, phone- and email-shaped values refused outright. It is NOT used to decide
+  // what staff may read (worker references have no established format, so staff read none).
+  public static bool IsRef(string? value) =>
+    value != null && RefShape().IsMatch(value) && !LooksLikePassportOrPhone().IsMatch(value);
+
+  // null when absent or not acceptable
   public static string? Ref(string? value) => IsRef(value) ? value : null;
 
   public static string? Arn(string? value) => value != null && ArnShape().IsMatch(value) ? value : null;
