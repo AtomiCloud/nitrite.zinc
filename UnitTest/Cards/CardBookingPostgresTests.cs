@@ -391,6 +391,23 @@ public class CardBookingPostgresTests
   }
 
   [Fact]
+  public async Task AFreeTextDeclineCodeIsStoredAsOther()
+  {
+    if (Conn == null)
+      return;
+    await using var db = NewDb();
+    var f = await NewUser(db);
+    var id = await NewBooking(db, f, UniqueDate(), PaymentMethod.Card);
+    var card = await ActiveCard(db, f);
+    var charges = Charges(db);
+    var c = (await charges.OpenAuthorizing(id, card.Id, f.UserId, 10m)).SuccessOrDefault()!;
+
+    await charges.Transition(c.Id, CardChargeState.Authorizing, CardChargeState.Declined, null, "Declined for JANE DOE 4242", "no");
+
+    (await charges.Get(c.Id)).SuccessOrDefault()!.DeclineCode.Should().Be("other");
+  }
+
+  [Fact]
   public async Task TransitionsAreGuardedSoOnlyOneConcurrentWriterWins()
   {
     // Arrange

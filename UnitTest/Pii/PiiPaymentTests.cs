@@ -70,6 +70,7 @@ public class PiiPaymentTests : IAsyncLifetime
       },
       Statuses = new Dictionary<string, DateTimeOffset>
       {
+        ["created"] = DateTimeOffset.UtcNow.AddMinutes(-10),
         ["REQUIRES_PAYMENT_METHOD"] = DateTimeOffset.UtcNow.AddMinutes(-9),
         ["weird one " + Leak] = DateTimeOffset.UtcNow.AddMinutes(-5),
         ["another weird"] = DateTimeOffset.UtcNow.AddMinutes(-2),
@@ -109,7 +110,7 @@ public class PiiPaymentTests : IAsyncLifetime
     principal.GetProperty("status").GetString().Should().Be("UNRECOGNIZED");
     principal.GetProperty("currency").GetString().Should().Be("XXX");
     var keys = principal.GetProperty("statuses").EnumerateObject().Select(x => x.Name).Order().ToArray();
-    keys.Should().Equal("REQUIRES_PAYMENT_METHOD", "UNRECOGNIZED");
+    keys.Should().Equal("CREATED", "REQUIRES_PAYMENT_METHOD", "UNRECOGNIZED");
   }
 
   [Fact]
@@ -183,7 +184,7 @@ public class PiiPaymentTests : IAsyncLifetime
       )!;
 
     var weird = adapter.ProcessEvent(Evt("PAYING_NOW " + Leak, "SGD " + Leak));
-    var ok = adapter.ProcessEvent(Evt("succeeded", "sgd"));
+    var ok = adapter.ProcessEvent(Evt("SUCCEEDED", "sgd"));
 
     weird.Item2.Status.Should().Be("UNRECOGNIZED");
     weird.Item2.Currency.Should().Be("XXX");
@@ -191,6 +192,55 @@ public class PiiPaymentTests : IAsyncLifetime
     ok.Item2.Status.Should().Be("SUCCEEDED");
     ok.Item2.Currency.Should().Be("SGD");
     ok.Item3.Should().BeTrue("a verified success still credits");
+  }
+
+  [Theory]
+  [InlineData("succeeded")]
+  [InlineData(" SUCCEEDED ")]
+  [InlineData("Succeeded")]
+  [InlineData("SUCCEEDED\n")]
+  public void Normalising_a_status_can_never_credit_what_the_exact_rule_would_not(string raw)
+  {
+    var adapter = new AirwallexEventAdapter();
+    var evt = AirwallexEventParser.Parse(
+      System.Text.Json.JsonSerializer.Serialize(
+        new
+        {
+          name = "payment_intent.succeeded",
+          data = new { @object = new { request_id = Guid.NewGuid().ToString(), status = raw, currency = "SGD", amount = 10, captured_amount = 10 } },
+        }
+      )
+    )!;
+
+    var (_, record, complete) = adapter.ProcessEvent(evt);
+
+    complete.Should().BeFalse("only the exact verified word credits, as before");
+    record.Status.Should().Be("UNRECOGNIZED", "and it is never stored as the SUCCEEDED the replay check trusts");
+    PaymentVocabulary.Ingest(raw).Should().Be("UNRECOGNIZED");
+  }
+
+  [Fact]
+  public void Ingestion_keeps_our_own_created_word_and_exact_gateway_words()
+  {
+    PaymentVocabulary.Ingest("CREATED").Should().Be("CREATED");
+    PaymentVocabulary.Ingest("SUCCEEDED").Should().Be("SUCCEEDED");
+    PaymentVocabulary.Ingest("REQUIRES_PAYMENT_METHOD").Should().Be("REQUIRES_PAYMENT_METHOD");
+    PaymentVocabulary.Ingest(null).Should().Be("UNRECOGNIZED");
+    PaymentVocabulary.Status("created").Should().Be("CREATED", "a historical lowercase key still reads as ours");
+  }
+
+  [Fact]
+  public async Task The_wallet_owner_who_is_also_an_admin_keeps_the_original_values()
+  {
+    var path = $"/api/v1.0/Payment/id/{Guid.NewGuid()}";
+
+    var owner = await this.host.Get(path, PiiKit.Victim, Admin);
+    var staff = await this.host.Get(path, PiiKit.Staff, Admin);
+
+    owner.Body.GetProperty("principal").GetProperty("status").GetString().Should().StartWith("pending_for");
+    owner.Body.GetProperty("principal").GetProperty("currency").GetString().Should().StartWith("sgd ");
+    owner.Body.GetProperty("transaction").GetProperty("description").GetString().Should().Contain("LIM MEI LING", "their own ledger text is untouched");
+    staff.Body.GetProperty("principal").GetProperty("status").GetString().Should().Be("UNRECOGNIZED");
   }
 
   [Theory]

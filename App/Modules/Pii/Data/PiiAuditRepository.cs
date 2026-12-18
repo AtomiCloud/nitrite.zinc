@@ -11,6 +11,15 @@ public class PiiAuditRepository(
   ILogger<PiiAuditRepository> logger
 ) : IPiiAuditRepository
 {
+  // stable code for log search / alerting when the audit store cannot be written
+  public const string AuditUnavailable = "PII_AUDIT_UNAVAILABLE";
+
+  private void DropPendingAuditRows()
+  {
+    foreach (var e in db.ChangeTracker.Entries<PiiRevealAuditData>().Where(x => x.State == EntityState.Added).ToList())
+      e.State = EntityState.Detached;
+  }
+
   public async Task<Result<PiiRevealAttempt>> RecordAttempt(
     PiiRevealAuditRecord draft,
     int limit,
@@ -29,15 +38,6 @@ public class PiiAuditRepository(
         draft.ActorUserId
       );
 
-      // pin the live subject under a share lock: a rename or wipe of this user now
-      // waits for our commit, and a wiped user never matches
-      var live = await db
-        .Users.FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {draft.SubjectUserId} FOR SHARE")
-        .AsNoTracking()
-        .Select(x => new { x.Username, x.WipedAt })
-        .FirstOrDefaultAsync();
-      var liveUsername = live is { WipedAt: null } ? live.Username : null;
-
       var now = clock.GetUtcNow().UtcDateTime;
       var since = now - window;
       var success = (byte)PiiRevealOutcome.Success;
@@ -50,6 +50,22 @@ public class PiiAuditRepository(
         )
         .Where(x => x.Outcome == success || x.Outcome == mismatch);
       var used = await recent.CountAsync();
+
+      // A throttled request takes NO lock on the subject (it cannot reveal anything
+      // and must not hold up a rename or wipe); only an attempt that may go on to
+      // match pins the live row under a share lock for the rest of the transaction.
+      var live = used >= limit
+        ? await db
+          .Users.AsNoTracking()
+          .Where(x => x.Id == draft.SubjectUserId)
+          .Select(x => new { x.Username, x.WipedAt })
+          .FirstOrDefaultAsync()
+        : await db
+          .Users.FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {draft.SubjectUserId} FOR SHARE")
+          .AsNoTracking()
+          .Select(x => new { x.Username, x.WipedAt })
+          .FirstOrDefaultAsync();
+      var liveUsername = live is { WipedAt: null } ? live.Username : null;
 
       PiiRevealOutcome outcome;
       TimeSpan? retryAfter = null;
@@ -102,13 +118,10 @@ public class PiiAuditRepository(
     }
     catch (Exception e)
     {
-      // no row, no reveal: the caller sees a failure, never unmasked data
-      logger.LogError(
-        e,
-        "Failed to record PII reveal attempt: actor {Actor}, subject {Subject}",
-        draft.ActorUserId,
-        draft.SubjectUserId
-      );
+      // no row, no reveal: the caller sees a failure, never unmasked data. The failed
+      // row must not stay tracked, or the next write would retry it.
+      this.DropPendingAuditRows();
+      logger.LogError(e, "{Code} op=reveal", AuditUnavailable);
       return e;
     }
   }
@@ -172,7 +185,8 @@ public class PiiAuditRepository(
     }
     catch (Exception e)
     {
-      logger.LogError(e, "Failed to record scoped PII access: actor {Actor}, kind {Kind}", draft.ActorUserId, draft.Kind);
+      this.DropPendingAuditRows();
+      logger.LogError(e, "{Code} op=scoped kind={Kind}", AuditUnavailable, draft.Kind);
       return e;
     }
   }
@@ -181,6 +195,8 @@ public class PiiAuditRepository(
   {
     try
     {
+      // a row that failed to save earlier on this context must not ride along
+      this.DropPendingAuditRows();
       var row = new PiiRevealAuditData
       {
         Id = Guid.NewGuid(),
@@ -201,12 +217,8 @@ public class PiiAuditRepository(
     }
     catch (Exception e)
     {
-      logger.LogError(
-        e,
-        "Failed to record PII access: actor {Actor}, kind {Kind}",
-        record.ActorUserId,
-        record.Kind
-      );
+      this.DropPendingAuditRows();
+      logger.LogError(e, "{Code} op=add kind={Kind}", AuditUnavailable, record.Kind);
       return e;
     }
   }

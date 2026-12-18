@@ -681,6 +681,40 @@ public class PiiControllerHttpTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task Ticket_repair_treats_a_blank_form_field_as_an_explicit_omission_not_a_missing_key()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var res = await this.host.SendForm(
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      PiiKit.Staff,
+      "admin",
+      new Dictionary<string, string> { ["bookingNo"] = "" }
+    );
+
+    res.Status.Should().Be(200);
+    this.attachArgs![1].Should().BeNull("a present-but-blank key is an omission, the query is not consulted");
+    this.attachArgs![2].Should().Be("Q-2", "the absent key still falls back");
+  }
+
+  [Fact]
+  public async Task Ticket_repair_without_a_file_is_a_400_and_still_leaves_a_ticket_repair_row()
+  {
+    var res = await this.host.SendForm(
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair",
+      PiiKit.Staff,
+      "admin",
+      null,
+      withFile: false
+    );
+
+    res.Status.Should().Be(400);
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Kind.Should().Be(PiiAccessKind.TicketRepair);
+    row.Reason.Should().Be("invalid_request");
+  }
+
+  [Fact]
   public async Task Ticket_repair_prefers_the_form_field_over_the_query_number_per_field()
   {
     this.bookStatus = BookStatus.Completed;

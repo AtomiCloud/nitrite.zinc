@@ -17,6 +17,7 @@ public class PiiScopedAccessTests
   private WithdrawStatus status = WithdrawStatus.Pending;
   private WithdrawalMethod method = WithdrawalMethod.PayNow;
   private BookStatus bookStatus = BookStatus.RequireManualIntervention;
+  private bool readsFail;
 
   public PiiScopedAccessTests()
   {
@@ -25,13 +26,20 @@ public class PiiScopedAccessTests
       s.On(nameof(IPiiSubjectLookup.UsernameOf), a => Done.Of((string?)PiiKit.UserOf((string)a[0]!).Record.Username))
     );
     var withdrawals = StubProxy.Of<IWithdrawalService>(s =>
-      s.On(nameof(IWithdrawalService.Get), _ => Done.Of((Domain.Withdrawal.Withdrawal?)this.Withdrawal()))
+      s.On(
+        nameof(IWithdrawalService.Get),
+        _ => this.readsFail
+          ? Task.FromResult((Result<Domain.Withdrawal.Withdrawal?>)new InvalidOperationException("db down"))
+          : Done.Of((Domain.Withdrawal.Withdrawal?)this.Withdrawal())
+      )
     );
     var bookings = StubProxy.Of<IBookingService>(s =>
       s.On(
         nameof(IBookingService.Get),
         _ =>
         {
+          if (this.readsFail)
+            return Task.FromResult((Result<Domain.Booking.Booking?>)new InvalidOperationException("db down"));
           var b = PiiKit.BookingOf();
           return Done.Of(
             (Domain.Booking.Booking?)b with
@@ -171,4 +179,35 @@ public class PiiScopedAccessTests
     booking.IsFailure().Should().BeTrue();
   }
 
+
+  [Fact]
+  public async Task A_failed_payout_read_leaves_a_failed_row_and_reveals_nothing()
+  {
+    this.readsFail = true;
+    var id = Guid.NewGuid();
+
+    var result = await this.service.PayoutDetails(PiiKit.Staff, id, "203.0.113.9");
+
+    result.IsFailure().Should().BeTrue();
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Outcome.Should().Be(PiiRevealOutcome.Failed);
+    row.Kind.Should().Be(PiiAccessKind.ManualPayout);
+    row.WithdrawalId.Should().Be(id);
+    row.SubjectUserId.Should().StartWith("ref:");
+  }
+
+  [Fact]
+  public async Task A_failed_booking_read_leaves_a_failed_row_and_reveals_nothing()
+  {
+    this.readsFail = true;
+    var id = Guid.NewGuid();
+
+    var result = await this.service.BookingAccess(PiiKit.Staff, id, PiiBookingPurpose.ManualIntervention, null);
+
+    result.IsFailure().Should().BeTrue();
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Outcome.Should().Be(PiiRevealOutcome.Failed);
+    row.Kind.Should().Be(PiiAccessKind.BookingAccess);
+    row.BookingId.Should().Be(id);
+  }
 }

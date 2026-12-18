@@ -105,7 +105,25 @@ public class PiiReviewFixesTests : IAsyncLifetime
       )
     );
 
+    var analysis = StubProxy.Of<IBookingAnalysisRepository>(s =>
+      s.On(
+        nameof(IBookingAnalysisRepository.Boosts),
+        _ => Done.Of(
+          new BookingBoostPage
+          {
+            Total = 2,
+            Items =
+            [
+              Boost(PiiKit.Victim, PiiKit.VictimEmail),
+              Boost("someone-else", "plainusername"),
+            ],
+          }
+        )
+      )
+    );
+
     this.host = await PiiHost.Start(
+      analysis,
       bookings,
       passengers,
       users,
@@ -160,6 +178,21 @@ public class PiiReviewFixesTests : IAsyncLifetime
       },
       User = PiiKit.UserOf(owner),
       Completer = null,
+    };
+
+  private static BookingBoost Boost(string userId, string identity) =>
+    new()
+    {
+      BookingId = Guid.NewGuid(),
+      UserId = userId,
+      UserIdentity = identity,
+      Date = new DateOnly(2027, 1, 1),
+      Time = new TimeOnly(8, 0),
+      Direction = Domain.Timings.TrainDirection.JToW,
+      Fee = 5m,
+      Free = false,
+      BoostedAt = DateTime.UtcNow,
+      GrantedBy = null,
     };
 
   private static TransactionPrincipal[] LedgerRows() =>
@@ -266,6 +299,19 @@ public class PiiReviewFixesTests : IAsyncLifetime
     staff.Body.GetProperty("principal").GetProperty("description").GetString()
       .Should().Be((string)typeof(PiiText).GetField(expectedConst)!.GetValue(null)!);
     tin.Body.GetProperty("principal").GetProperty("description").GetString().Should().Contain("LIM MEI LING", "the owner keeps the stored text");
+  }
+
+  [Fact]
+  public async Task The_boost_ledger_masks_the_customer_email_for_staff_but_not_for_the_booker()
+  {
+    var staff = await this.host.Get("/api/v1.0/Booking/analysis/boosts", PiiKit.Staff, Admin);
+    var booker = await this.host.Get("/api/v1.0/Booking/analysis/boosts", PiiKit.Victim, Admin);
+
+    staff.Status.Should().Be(200);
+    staff.Raw.Should().NotContain(PiiKit.VictimEmail);
+    staff.Body.GetProperty("items")[0].GetProperty("userIdentity").GetString().Should().Be("m***@e***.com");
+    staff.Body.GetProperty("items")[1].GetProperty("userIdentity").GetString().Should().Be("plainusername", "a username is not masked");
+    booker.Body.GetProperty("items")[0].GetProperty("userIdentity").GetString().Should().Be(PiiKit.VictimEmail);
   }
 
   // ---- H3: staff cannot search or sort on what they cannot read ----
@@ -460,7 +506,7 @@ public class PiiTicketLinksTests
         a =>
         {
           signed.Add((int)a[2]!);
-          return signer?.Invoke(a) ?? Done.Of($"https://files.test/{a[1]}");
+          return signer?.Invoke(a) ?? Done.Of($"https://files.test/{a[1]}?X-Amz-Date=20261217T030000Z&X-Amz-Expires={a[2]}");
         }
       )
     );
@@ -483,6 +529,30 @@ public class PiiTicketLinksTests
 
     result.IsSuccess().Should().BeTrue();
     signed.Should().Equal(expectedSeconds);
+  }
+
+  [Fact]
+  public async Task A_link_whose_signed_time_pushes_its_expiry_past_the_grant_is_discarded()
+  {
+    // the signer stamped a time 5 s after we computed the lifetime
+    var (links, _) = Make(a => Done.Of($"https://files.test/{a[1]}?X-Amz-Date=20261217T030005Z&X-Amz-Expires={a[2]}"));
+
+    var result = await links.Short("k", Now.AddSeconds(100));
+
+    result.IsFailure().Should().BeTrue();
+  }
+
+  [Theory]
+  [InlineData("https://files.test/k")]
+  [InlineData("https://files.test/k?X-Amz-Date=garbage&X-Amz-Expires=10")]
+  [InlineData("https://files.test/k?X-Amz-Date=20261217T030000Z&X-Amz-Expires=999999")]
+  public async Task A_link_whose_expiry_cannot_be_verified_or_is_too_long_is_discarded(string url)
+  {
+    var (links, _) = Make(_ => Done.Of(url));
+
+    var result = await links.Short("k", Now.AddSeconds(100));
+
+    result.IsFailure().Should().BeTrue();
   }
 
   [Theory]

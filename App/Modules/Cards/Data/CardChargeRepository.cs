@@ -147,7 +147,8 @@ public class CardChargeRepository(
       var now = this.Now;
       var f = (byte)from;
       var t = (byte)to;
-      var code = declineCode is { Length: > 128 } ? declineCode[..128] : declineCode;
+      // only a fixed code is stored, never the gateway's own text
+      var code = DeclineCodes.Safe(declineCode);
       var msg = declineMessage is { Length: > 512 } ? declineMessage[..512] : declineMessage;
       // ONE guarded statement: only the caller that sees `from` wins
       var n = await db
@@ -702,7 +703,7 @@ public class CardChargeRepository(
       var now = this.Now;
       var from = (byte)CardChargeState.Capturing;
       var to = (byte)CardChargeState.CaptureFailed;
-      var c = code is { Length: > 128 } ? code[..128] : code;
+      var c = DeclineCodes.Safe(code);
       var n = await db
         .CardCharges.Where(x => x.Id == id && x.State == from)
         .ExecuteUpdateAsync(s =>

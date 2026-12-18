@@ -10,6 +10,7 @@ using App.Modules.Users.API.V1;
 using App.Modules.Withdrawals.API.V1;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Routing;
 
 namespace UnitTest.Pii;
 
@@ -20,7 +21,7 @@ public class PiiInventoryTests
 {
   // property names that hold a customer's personal data on the wire
   private static readonly string[] PiiProperties =
-    ["FullName", "PassportNumber", "PassengerName", "Email", "PayNowNumber", "TicketLink", "Phone", "Mobile", "Contact", "Receipt", "Note", "ReceiptUrl", "ReceiptKey", "CompletionNote"];
+    ["FullName", "PassportNumber", "PassengerName", "Email", "PayNowNumber", "TicketLink", "Phone", "Mobile", "Contact", "Receipt", "Note", "ReceiptUrl", "ReceiptKey", "CompletionNote", "UserIdentity", "Identity"];
 
   // ledger text: free text that quotes the payout destination or staff notes
   private static readonly string[] LedgerText = ["Description"];
@@ -37,6 +38,7 @@ public class PiiInventoryTests
     typeof(AnnouncementSentRes),
     typeof(WithdrawalCompleteRes),
     typeof(TransactionPrincipalRes),
+    typeof(BookingBoostRes),
   ];
 
   // carry real values ON PURPOSE: they only ever leave through an audited door
@@ -123,6 +125,65 @@ public class PiiInventoryTests
 
     actions.Count().Should().BeGreaterThan(100, "the scan must actually see the API surface");
     offenders.Should().BeEmpty("these actions return personal data in a shape PiiMaskingFilter does not mask");
+  }
+
+  // identity-shaped members a number-crunching endpoint must never carry unmasked
+  private static readonly string[] IdentityMembers = ["Email", "UserIdentity", "Identity", "FullName", "PassengerName", "PassportNumber", "Phone", "Mobile"];
+
+  [Fact]
+  public void No_analytics_or_pnl_response_carries_an_identity_member_that_is_not_masked()
+  {
+    var handled = PiiMasking.HandledTypes.ToHashSet();
+    var offenders = new List<string>();
+    var seenAnalytics = 0;
+
+    var actions = typeof(BookingController)
+      .Assembly.GetTypes()
+      .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract)
+      .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+      .Where(m => !m.IsSpecialName);
+
+    foreach (var m in actions)
+    {
+      var route = m.GetCustomAttributes<HttpMethodAttribute>().Select(a => a.Template ?? string.Empty).FirstOrDefault() ?? string.Empty;
+      var area = m.DeclaringType!.Name + "/" + route;
+      if (!new[] { "analysis", "pnl", "profit", "travel", "stats", "economics", "partner", "analytics" }.Any(k => area.Contains(k, StringComparison.OrdinalIgnoreCase)))
+        continue;
+      var body = ResponseBody(m.ReturnType);
+      if (body == null)
+        continue;
+      seenAnalytics++;
+      foreach (var type in Graph(ElementOrSelf(body)))
+      {
+        var carries = type.GetProperties().Any(p => IdentityMembers.Contains(p.Name, StringComparer.OrdinalIgnoreCase));
+        if (carries && !Masked.Contains(type) && !DeliberatelyRaw.Contains(type))
+          offenders.Add($"{m.DeclaringType.Name}.{m.Name} -> {type.Name}");
+        if (carries && Masked.Contains(type) && !handled.Any(h => Contains(h, type)))
+          offenders.Add($"{m.DeclaringType.Name}.{m.Name} -> {type.Name} (no handler)");
+      }
+    }
+
+    seenAnalytics.Should().BeGreaterThan(5, "the scan must actually see the analytics endpoints");
+    offenders.Should().BeEmpty("an analytics/pnl response with an identity member must be masked by PiiMaskingFilter");
+  }
+
+  private static IEnumerable<Type> Graph(Type root)
+  {
+    var seen = new HashSet<Type>();
+    var stack = new Stack<Type>([root]);
+    while (stack.Count > 0)
+    {
+      var t = stack.Pop();
+      if (!seen.Add(t) || t.Namespace?.StartsWith("System") == true || t.IsPrimitive)
+        continue;
+      yield return t;
+      foreach (var p in t.GetProperties())
+      {
+        stack.Push(ElementOrSelf(p.PropertyType));
+        foreach (var a in p.PropertyType.IsGenericType ? p.PropertyType.GetGenericArguments() : [])
+          stack.Push(ElementOrSelf(a));
+      }
+    }
   }
 
   [Fact]

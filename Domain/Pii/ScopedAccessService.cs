@@ -38,7 +38,10 @@ public class PiiScopedAccessService(
       )
     );
     if (attempt.IsFailure())
+    {
+      await this.RecordFailed(draft.SuccessOrDefault()! with { WithdrawalId = withdrawalId }, withdrawalId);
       return attempt.FailureOrDefault()!;
+    }
     var done = attempt.SuccessOrDefault()!;
     var w = done.Snapshot;
     if (w == null)
@@ -78,7 +81,10 @@ public class PiiScopedAccessService(
       b => new PiiScopeVerdict(Applies(purpose, b.Principal.Status.Status), b.Principal.UserId)
     );
     if (attempt.IsFailure())
+    {
+      await this.RecordFailed(draft.SuccessOrDefault()! with { BookingId = bookingId }, bookingId);
       return attempt.FailureOrDefault()!;
+    }
     var done = attempt.SuccessOrDefault()!;
     var b = done.Snapshot?.Principal;
     if (b == null)
@@ -100,11 +106,16 @@ public class PiiScopedAccessService(
     };
   }
 
-  public async Task<Result<Unit>> RecordRejected(string actorUserId, Guid? bookingId, string? requesterIp)
+  public async Task<Result<Unit>> RecordRejected(
+    string actorUserId,
+    Guid? bookingId,
+    string? requesterIp,
+    PiiAccessKind kind = PiiAccessKind.BookingAccess
+  )
   {
-    var draft = await this.Draft(actorUserId, PiiScopes.InvalidRequest, PiiAccessKind.BookingAccess, requesterIp);
+    var draft = await this.Draft(actorUserId, PiiScopes.InvalidRequest, kind, requesterIp);
     var row = await audit.Add(
-      (draft.SuccessOrDefault() ?? this.Anonymous(actorUserId, requesterIp)) with
+      (draft.SuccessOrDefault() ?? this.Anonymous(actorUserId, requesterIp, kind)) with
       {
         SubjectUserId = PiiSubject.Reference(bookingId?.ToString()),
         Outcome = PiiRevealOutcome.NotApplicable,
@@ -114,8 +125,13 @@ public class PiiScopedAccessService(
     return row.IsFailure() ? row.FailureOrDefault()! : new Unit().ToResult();
   }
 
+  // the read or the audit transaction failed and rolled back: leave a Failed row on a
+  // clean state (best effort; the repository logs a stable code if the store is down)
+  private async Task RecordFailed(PiiRevealAuditRecord draft, Guid target) =>
+    await audit.Add(draft with { SubjectUserId = PiiSubject.Reference(target.ToString()), Outcome = PiiRevealOutcome.Failed });
+
   // the label lookup failed: the row is written anyway, with an empty username
-  private PiiRevealAuditRecord Anonymous(string actorUserId, string? ip) =>
+  private PiiRevealAuditRecord Anonymous(string actorUserId, string? ip, PiiAccessKind kind) =>
     new()
     {
       ActorUserId = actorUserId,
@@ -124,7 +140,7 @@ public class PiiScopedAccessService(
       Reason = PiiScopes.InvalidRequest,
       Outcome = PiiRevealOutcome.NotApplicable,
       RequesterIp = ip,
-      Kind = PiiAccessKind.BookingAccess,
+      Kind = kind,
     };
 
   public async Task<Result<Unit>> RecordTicketRepaired(

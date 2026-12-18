@@ -222,4 +222,37 @@ public class PiiProviderTextTests : IAsyncLifetime
 
     public Task<Result<WithdrawalRes>> Enrich(WithdrawalRes booking) => Done.Of(booking);
   }
+
+  [Theory]
+  [InlineData("do_not_honor", "do_not_honor")]
+  [InlineData("Do_Not_Honor", "do_not_honor")]
+  [InlineData("insufficient_funds", "insufficient_funds")]
+  [InlineData("card of JANE DOE was declined 4242424242424242", "other")]
+  [InlineData("  ", null)]
+  [InlineData(null, null)]
+  public void A_decline_code_is_always_from_the_fixed_set(string? stored, string? expected)
+  {
+    Domain.Card.DeclineCodes.Safe(stored).Should().Be(expected);
+  }
+
+  [Fact]
+  public void The_card_charge_projection_hides_a_historical_free_text_decline_code()
+  {
+    var charge = new Domain.Card.CardCharge
+    {
+      Id = Guid.NewGuid(),
+      BookingId = Guid.NewGuid(),
+      SavedCardId = Guid.NewGuid(),
+      UserId = "u",
+      State = Domain.Card.CardChargeState.Declined,
+      Amount = 10m,
+      DeclineCode = "Declined for JANE DOE 4242424242424242",
+      CreatedAt = DateTime.UtcNow,
+      UpdatedAt = DateTime.UtcNow,
+    };
+
+    var res = App.Modules.Cards.API.V1.CardMapper.ToRes(charge);
+
+    res.DeclineCode.Should().Be("other");
+  }
 }

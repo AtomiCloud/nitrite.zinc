@@ -82,13 +82,26 @@ public static class PiiMasking
   public static CapturedPaymentRes Safe(this CapturedPaymentRes p) =>
     p with { Status = PaymentVocabulary.Status(p.Status), Currency = PaymentVocabulary.Currency(p.Currency) };
 
+  // the wallet owner (or tin) keeps every original value; everyone else gets the safe
+  // projection of the status text and the masked nested transaction
   public static PaymentRes For(this PaymentRes p, string? viewer) =>
-    (SeesRaw(viewer, p.Wallet.UserId) || p.Transaction == null
+    SeesRaw(viewer, p.Wallet.UserId)
       ? p
-      : p with { Transaction = p.Transaction.Mask() }) with
-    {
-      Principal = p.Principal.Safe(),
-    };
+      : p with
+      {
+        Principal = p.Principal.Safe(),
+        Transaction = p.Transaction?.Mask(),
+      };
+
+  // the boost ledger names the booker by email when known, else username: an email is
+  // masked for everyone but the booker themselves
+  public static BookingBoostRes For(this BookingBoostRes b, string? viewer) =>
+    SeesRaw(viewer, b.UserId) || !b.UserIdentity.Contains('@')
+      ? b
+      : b with { UserIdentity = PiiMask.Email(b.UserIdentity) };
+
+  public static BookingBoostPageRes For(this BookingBoostPageRes p, string? viewer) =>
+    p with { Items = p.Items.Select(x => x.For(viewer)).ToArray() };
 
   public static PartnerUserRes Mask(this PartnerUserRes p) =>
     p with { Email = PiiMask.Email(p.Email) };
@@ -183,6 +196,7 @@ public static class PiiMasking
     [typeof(PaymentRes)] = (v, viewer) => ((PaymentRes)v).For(viewer),
     [typeof(PaymentPrincipalRes)] = (v, _) => ((PaymentPrincipalRes)v).Safe(),
     [typeof(CapturedPaymentRes)] = (v, _) => ((CapturedPaymentRes)v).Safe(),
+    [typeof(BookingBoostPageRes)] = (v, viewer) => ((BookingBoostPageRes)v).For(viewer),
     [typeof(PartnerUserRes)] = (v, viewer) => ((PartnerUserRes)v).For(viewer),
     [typeof(AnnouncementSentRes)] = (v, viewer) => ((AnnouncementSentRes)v).For(viewer),
   };

@@ -114,7 +114,8 @@ public class PiiOwnerProjectionPostgresTests
     var weird = Row("paying for jane.doe@example.com");
     var lower = Row("succeeded");
     var exact = Row("SUCCEEDED");
-    db.Payments.AddRange(weird, lower, exact);
+    var padded = Row(" SUCCEEDED ");
+    db.Payments.AddRange(weird, lower, exact, padded);
     await db.SaveChangesAsync();
     var repo = new App.Modules.Payments.Data.PaymentRepository(
       db,
@@ -128,7 +129,7 @@ public class PiiOwnerProjectionPostgresTests
 
     unrecognized.Select(x => x.Reference.Id).Should().BeEquivalentTo([weird.Id]);
     typedLeak.Select(x => x.Reference.Id).Should().BeEquivalentTo([weird.Id], "unknown text means the unrecognized bucket");
-    succeeded.Select(x => x.Reference.Id).Should().BeEquivalentTo([lower.Id, exact.Id]);
+    succeeded.Select(x => x.Reference.Id).Should().BeEquivalentTo([lower.Id, exact.Id, padded.Id], "rows match the way the projection reads them (trimmed, case-folded)");
     paged.Should().HaveCount(1);
   }
 

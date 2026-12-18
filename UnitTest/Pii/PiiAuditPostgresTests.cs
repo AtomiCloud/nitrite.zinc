@@ -241,4 +241,56 @@ public class PiiAuditPostgresTests
     future.Total.Should().Be(0);
     recent.Total.Should().Be(4);
   }
+
+  [Fact]
+  public async Task A_failed_audit_write_does_not_stay_tracked_so_the_failed_row_is_the_only_new_row()
+  {
+    if (Conn is null)
+      return;
+    var repo = await Repo();
+    var actor = NewActor();
+
+    // the column is varchar(256): this row cannot be saved
+    var broken = await repo.RecordAttempt(
+      Draft(actor) with { ActorUsername = new string('x', 400) },
+      5,
+      TimeSpan.FromMinutes(10),
+      _ => false,
+      Loaded
+    );
+    var failed = await repo.Add(Draft(actor) with { Outcome = PiiRevealOutcome.Failed });
+    var page = await repo.Search(new PiiAuditSearch { ActorUserId = actor, Page = 1, PageSize = 50 });
+
+    broken.IsFailure().Should().BeTrue();
+    failed.IsSuccess().Should().BeTrue("the failed-event write must not drag the rejected row along");
+    page.SuccessOrDefault()!.Items.Should().ContainSingle().Which.Record.Outcome.Should().Be(PiiRevealOutcome.Failed);
+  }
+
+  [Fact]
+  public async Task A_throttled_attempt_takes_no_lock_on_the_subject_user()
+  {
+    if (Conn is null)
+      return;
+    var repo = await Repo();
+    var actor = NewActor();
+    var subject = "locked_" + Guid.NewGuid().ToString("N");
+    await using (var seed = NewDb())
+    {
+      seed.Users.Add(new App.Modules.Users.Data.UserData { Id = subject, Username = subject });
+      await seed.SaveChangesAsync();
+    }
+    for (var i = 0; i < 5; i++)
+      await repo.RecordAttempt(Draft(actor, subject), 5, TimeSpan.FromMinutes(10), _ => false, Loaded);
+
+    // another connection holds the subject row exclusively (a rename in flight)
+    await using var holder = NewDb();
+    await using var tx = await holder.Database.BeginTransactionAsync();
+    await holder.Database.ExecuteSqlRawAsync("SELECT 1 FROM \"Users\" WHERE \"Id\" = {0} FOR UPDATE", subject);
+
+    var limited = repo.RecordAttempt(Draft(actor, subject), 5, TimeSpan.FromMinutes(10), _ => true, Loaded);
+    var done = await Task.WhenAny(limited, Task.Delay(TimeSpan.FromSeconds(5)));
+
+    done.Should().BeSameAs(limited, "a throttled request must not wait for the subject's row lock");
+    (await limited).SuccessOrDefault()!.Audit.Record.Outcome.Should().Be(PiiRevealOutcome.RateLimited);
+  }
 }

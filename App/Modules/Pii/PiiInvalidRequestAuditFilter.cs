@@ -7,8 +7,12 @@ namespace App.Modules.Pii;
 // ApiBehavior's ModelStateInvalidFilter, -2000): a malformed body or a missing
 // field sent by an authenticated admin to a PII door still leaves a counted audit
 // row. It never changes the response and never throws.
-public class PiiInvalidRequestAuditFilter(IServiceProvider services, ILogger<PiiInvalidRequestAuditFilter> logger)
-  : IAsyncActionFilter
+// `kind` is the scoped door being protected (booking access, or ticket repair).
+public class PiiInvalidRequestAuditFilter(
+  PiiAccessKind kind,
+  IServiceProvider services,
+  ILogger<PiiInvalidRequestAuditFilter> logger
+) : IAsyncActionFilter
 {
   public const int FilterOrder = -3000;
 
@@ -42,7 +46,7 @@ public class PiiInvalidRequestAuditFilter(IServiceProvider services, ILogger<Pii
           var scoped = (IPiiScopedAccessService?)services.GetService(typeof(IPiiScopedAccessService));
           Guid? booking = route.TryGetValue("id", out var id) && Guid.TryParse(id?.ToString(), out var g) ? g : null;
           if (scoped != null)
-            await scoped.RecordRejected(actor, booking, ip?.ToString());
+            await scoped.RecordRejected(actor, booking, ip?.ToString(), kind);
         }
       }
       catch (Exception e)

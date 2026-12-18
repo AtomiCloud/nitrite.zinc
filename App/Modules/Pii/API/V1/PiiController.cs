@@ -39,7 +39,7 @@ public class PiiController(
   // (wrong username OR unknown user, same body). 429 reveal_rate_limited.
   // The same gates apply when the target is the caller's own id.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("User/{userId}/pii/reveal")]
-  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder)]
+  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder, Arguments = [PiiAccessKind.UsernameReveal])]
   public async Task<ActionResult<PiiRevealRes>> Reveal(string userId, [FromBody] RevealPiiReq req)
   {
     var actor = this.Sub();
@@ -114,7 +114,7 @@ public class PiiController(
   // Terminated / Refunded). Audited with the purpose as the reason. The ticket
   // link lives no longer than ExpiresAt.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("Booking/{id:guid}/pii/access")]
-  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder)]
+  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder, Arguments = [PiiAccessKind.BookingAccess])]
   public async Task<ActionResult<BookingPiiAccessRes>> BookingAccess(
     Guid id,
     [FromBody] BookingPiiAccessReq req
@@ -151,6 +151,7 @@ public class PiiController(
   // booking comes back masked like every other staff view.
   [Authorize(Policy = AuthPolicies.OnlyAdmin)]
   [HttpPost("Admin/booking/{id:guid}/ticket-repair")]
+  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder, Arguments = [PiiAccessKind.TicketRepair])]
   [Consumes(MediaTypeNames.Multipart.FormData)]
   public async Task<ActionResult<BookingPrincipalRes>> RepairTicket(
     Guid id,
@@ -168,11 +169,25 @@ public class PiiController(
 
     // the multipart field is authoritative; a client that only knows the query
     // string (the older shape) is still honoured when the field is absent
-    bookingNo ??= this.Request.Query["bookingNo"].FirstOrDefault();
-    ticketNo ??= this.Request.Query["ticketNo"].FirstOrDefault();
+    // a field that IS present but blank is an explicit omission, not a missing key
+    if (!this.Request.Form.ContainsKey("bookingNo"))
+      bookingNo = this.Request.Query["bookingNo"].FirstOrDefault();
+    if (!this.Request.Form.ContainsKey("ticketNo"))
+      ticketNo = this.Request.Query["ticketNo"].FirstOrDefault();
     var ip = this.RequesterIp();
     using var stream = new MemoryStream();
-    await file.CopyToAsync(stream);
+    try
+    {
+      await file.CopyToAsync(stream);
+    }
+    catch (Exception)
+    {
+      // the upload could not be read: nothing was changed, and the attempt is on record
+      await scoped.RecordTicketRepairRefused(actor, id, false, ip);
+      return this.ReturnResult(
+        (Result<BookingPrincipalRes>)new global::System.IO.IOException("The uploaded file could not be read")
+      );
+    }
     // the audit row is appended INSIDE the repair transaction (after the booking
     // update), so "Success" exists only for a repair that committed
     var repaired = await bookings.AttachTicket(

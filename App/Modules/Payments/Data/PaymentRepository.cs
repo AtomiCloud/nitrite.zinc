@@ -59,8 +59,8 @@ public class PaymentRepository(MainDbContext db, ILogger<PaymentRepository> logg
         var wanted = PaymentVocabulary.Status(search.Status);
         var known = PaymentVocabulary.KnownStatuses.ToArray();
         query = wanted == PaymentVocabulary.Unrecognized
-          ? query.Where(x => !known.Contains(x.Status.ToUpper()) || x.Status.ToUpper() == wanted)
-          : query.Where(x => x.Status.ToUpper() == wanted);
+          ? query.Where(x => !known.Contains(x.Status.Trim().ToUpper()) || x.Status.Trim().ToUpper() == wanted)
+          : query.Where(x => x.Status.Trim().ToUpper() == wanted);
       }
 
       var result = await query

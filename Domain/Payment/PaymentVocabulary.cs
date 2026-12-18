@@ -12,6 +12,8 @@ public static class PaymentVocabulary
 
   public static readonly IReadOnlyList<string> KnownStatuses =
   [
+    // the history key our own Create writes
+    "CREATED",
     "REQUIRES_PAYMENT_METHOD",
     "REQUIRES_CUSTOMER_ACTION",
     "REQUIRES_CAPTURE",
@@ -37,6 +39,12 @@ public static class PaymentVocabulary
     "MXN", "ILS", "PLN", "CZK", "HUF", "TRY",
   ];
 
+  // INGESTION: exactly a known word, nothing normalised. A case-variant or padded
+  // "succeeded" must never become the stored SUCCEEDED the credit/replay checks trust.
+  public static string Ingest(string? raw) => raw != null && Statuses.Contains(raw) ? raw : Unrecognized;
+
+  // PROJECTION (what a reader sees): tolerant of case and padding, for display and
+  // filtering only. Never used for a credit decision.
   public static string Status(string? raw)
   {
     var word = raw?.Trim().ToUpperInvariant();

@@ -38,9 +38,9 @@ public class AirwallexGateway(AirWallexClient client) : IPaymentGateway
           {
             Amount = res.Amount,
             CapturedAmount = res.CapturedAmount,
-            Currency = res.Currency,
+            Currency = PaymentVocabulary.Currency(res.Currency),
             LastUpdated = DateTimeOffset.UtcNow,
-            Status = res.Status,
+            Status = PaymentVocabulary.Ingest(res.Status),
             AdditionalData = JsonDocument.Parse("{}"),
           };
 

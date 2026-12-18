@@ -137,7 +137,8 @@ internal sealed class PiiHost : IAsyncDisposable
     string path,
     string? sub,
     string roles,
-    IDictionary<string, string>? fields = null
+    IDictionary<string, string>? fields = null,
+    bool withFile = true
   )
   {
     var req = new HttpRequestMessage(HttpMethod.Post, path);
@@ -147,7 +148,8 @@ internal sealed class PiiHost : IAsyncDisposable
       req.Headers.Add("X-Fixture-Roles", roles);
     }
     var form = new MultipartFormDataContent();
-    form.Add(new ByteArrayContent([1, 2, 3]), "file", "ticket.pdf");
+    if (withFile)
+      form.Add(new ByteArrayContent([1, 2, 3]), "file", "ticket.pdf");
     foreach (var (k, v) in fields ?? new Dictionary<string, string>())
       form.Add(new StringContent(v), k);
     req.Content = form;

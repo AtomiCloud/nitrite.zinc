@@ -123,7 +123,7 @@ public class AirwallexCardPaymentGateway(
   {
     var amount = r.Amount;
     var attempt = i.LatestPaymentAttempt;
-    var code = attempt?.DeclineCode;
+    var code = DeclineCodes.Safe(attempt?.DeclineCode);
     var msg = attempt?.FailureDetails?.Message;
     switch (i.Status)
     {

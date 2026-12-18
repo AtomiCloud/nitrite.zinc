@@ -28,10 +28,11 @@ public class AirwallexEventAdapter
       // free gateway text never reaches storage: fixed vocabulary only
       Currency = PaymentVocabulary.Currency(evt.Data.Object.Currency),
       LastUpdated = DateTimeOffset.UtcNow,
-      Status = PaymentVocabulary.Status(evt.Data.Object.Status),
+      Status = PaymentVocabulary.Ingest(evt.Data.Object.Status),
       AdditionalData = JsonDocument.Parse("{}"),
     };
-    var complete = PaymentVocabulary.Status(evt.Data.Object.Status) == "SUCCEEDED";
+    // the credit decision is the ORIGINAL exact rule on the verified gateway text
+    var complete = evt.Data.Object.Status == "SUCCEEDED";
     return (id, record, complete);
   }
 

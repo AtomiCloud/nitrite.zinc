@@ -18,6 +18,32 @@ public interface IPiiTicketLinks
 
 public class PiiTicketLinks(IFileRepository file, TimeProvider clock) : IPiiTicketLinks
 {
+  // X-Amz-Date + X-Amz-Expires of a presigned URL, as a UTC instant (null if absent or
+  // malformed: such a link is not trusted)
+  public static DateTime? ExpiryOf(string url)
+  {
+    try
+    {
+      var query = global::System.Web.HttpUtility.ParseQueryString(new Uri(url).Query);
+      if (
+        !DateTime.TryParseExact(
+          query["X-Amz-Date"],
+          "yyyyMMdd'T'HHmmss'Z'",
+          global::System.Globalization.CultureInfo.InvariantCulture,
+          global::System.Globalization.DateTimeStyles.AssumeUniversal | global::System.Globalization.DateTimeStyles.AdjustToUniversal,
+          out var signedAt
+        )
+        || !int.TryParse(query["X-Amz-Expires"], out var lifetime)
+      )
+        return null;
+      return signedAt.AddSeconds(lifetime);
+    }
+    catch (Exception)
+    {
+      return null;
+    }
+  }
+
   public async Task<Result<string>> Short(string key, DateTime expiresAtUtc)
   {
     var left = (expiresAtUtc - clock.GetUtcNow().UtcDateTime).TotalSeconds;
@@ -26,7 +52,15 @@ public class PiiTicketLinks(IFileRepository file, TimeProvider clock) : IPiiTick
       return new InvalidOperationException("the grant has expired; no ticket link is signed");
     try
     {
-      return await file.SignedLink(BlockStorages.Main, key, seconds);
+      var link = await file.SignedLink(BlockStorages.Main, key, seconds);
+      if (link.IsFailure())
+        return link;
+      // the signer stamps its OWN time and lifetime into the URL: check what it
+      // actually signed against the grant deadline, and discard a link that outlives it
+      var url = link.SuccessOrDefault()!;
+      return ExpiryOf(url) is { } actual && actual <= expiresAtUtc
+        ? url
+        : new InvalidOperationException("the signed link would outlive the grant; discarded");
     }
     catch (Exception e)
     {
