@@ -310,6 +310,13 @@ public static class DomainServices
     s.AddScoped<ITicketDeletionJobs, TicketDeletionJobs>();
     if (enablePaymentWorkers)
       s.AddHostedService<TicketDeletionWorker>();
+    // Logto account deletion of erased users (no-op unless LogtoUserDeletion:Enabled)
+    // (no redirects, no URL logging: see AddLogtoUserDeletionClient)
+    App.Modules.Users.Logto.LogtoUserDeletionClientExtensions.AddLogtoUserDeletionClient(s);
+    s.AddScoped<Domain.User.ILogtoUserDeletionJobs, App.Modules.Users.Data.LogtoUserDeletionJobs>();
+    // not tied to EnablePaymentWorkers: it has its own flag and does nothing while that is off, so
+    // turning LogtoUserDeletion:Enabled on always drains the jobs queued earlier
+    s.AddHostedService<App.Modules.Users.LogtoUserDeletionWorker>();
     if (enablePaymentWorkers)
       s.AddHostedService<CardChargeSweepWorker>();
 

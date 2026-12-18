@@ -26,9 +26,13 @@ public class UserWipeService(
   IWithdrawalRepository withdrawalRepo,
   ITransactionManager transaction,
   Domain.Card.ICardWipeGuard? cardGuard = null,
-  ITicketDeletionJobs? ticketJobs = null
+  ITicketDeletionJobs? ticketJobs = null,
+  ILogtoUserDeletionJobs? logtoJobs = null,
+  TimeSpan? logtoDrainBudget = null
 ) : IUserWipeService
 {
+  public static readonly TimeSpan DefaultLogtoDrainBudget = TimeSpan.FromSeconds(10);
+
   // payout states that still move money — the user must be fully paid out
   // (Completed / Rejected / Cancel) before erasure
   private static readonly WithdrawStatus[] InFlightStatuses =
@@ -103,6 +107,9 @@ public class UserWipeService(
             keys = k;
             return ticketJobs?.Enqueue(k) ?? Task.FromResult(new Result<Unit>(new Unit()));
           })
+          // the sign-in (Logto) account goes with the erasure: a durable job, written here so it exists
+          // iff the erasure commits (always queued; nothing calls Logto while the feature flag is off)
+          .ThenAwait(_ => logtoJobs?.Enqueue(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => passengerRepo.DeleteByUser(userId))
           .ThenAwait(_ => bookingRepo.WipePersonalData(userId))
           .ThenAwait(_ => userRepo.Wipe(userId, wipedById))
@@ -117,6 +124,22 @@ public class UserWipeService(
       await ticketJobs.Drain(Math.Max(keys.Length, 1));
     else
       await this.RemoveTickets(keys);
+
+    // best effort too: a Logto outage or a disabled flag leaves the job open for the worker. The
+    // drain gets a short TOTAL budget so a slow Logto can never turn a committed wipe into a client
+    // timeout; whatever it did not finish stays durable for the worker.
+    if (logtoJobs != null)
+    {
+      using var budget = new CancellationTokenSource(logtoDrainBudget ?? DefaultLogtoDrainBudget);
+      try
+      {
+        await logtoJobs.Drain(5, budget.Token);
+      }
+      catch (OperationCanceledException)
+      {
+        // budget spent: the wipe has committed and must still succeed
+      }
+    }
 
     var p = wiped.SuccessOrDefault()!;
     return (UserWipe?)new UserWipe { Id = p.Id, WipedAt = p.WipedAt!.Value };

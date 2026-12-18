@@ -193,3 +193,12 @@ Auth:
         Field: roles
         Target:
           - admin
+
+# Delete the erased (PDPA) user's Logto sign-in account. Off by default: the job is still queued
+# on erasure and carried out once Enabled is true (then Endpoint, ClientId, ClientSecret required).
+LogtoUserDeletion:
+  Enabled: false
+  Endpoint: '' # e.g. http://lithium.nitrite.svc (no trailing /)
+  ManagementResource: https://default.logto.app/api
+  ClientId: ''
+  ClientSecret: ''

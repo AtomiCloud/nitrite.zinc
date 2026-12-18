@@ -258,6 +258,19 @@ Recovery:
 Withdrawal:
   RefundWindowDays: 180
 
+# PDPA erasure also deletes the erased user's Logto (sign-in) account through the Logto
+# Management API (machine-to-machine client_credentials). The deletion job is ALWAYS queued with
+# the erasure; no Logto call is made while Enabled is false, and jobs queued meanwhile are carried
+# out once it is turned on. When Enabled: Endpoint (absolute URL, no trailing /), ClientId and
+# ClientSecret are required. Env: ATOMI_LogtoUserDeletion__Enabled / __Endpoint /
+# __ManagementResource / __ClientId / __ClientSecret
+LogtoUserDeletion:
+  Enabled: false
+  Endpoint: '' # e.g. http://lithium.nitrite.svc
+  ManagementResource: https://default.logto.app/api
+  ClientId: ''
+  ClientSecret: ''
+
 # Notification effects are default-deny: nothing is delivered until an operator
 # attaches a target binding (Enabled + AllowedRecipients/AllowedRecipientDomains,
 # or AllowAnyRecipient for a real serving target).

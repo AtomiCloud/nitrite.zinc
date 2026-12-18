@@ -174,6 +174,9 @@ public static class OptionsExtensions
     services.RegisterOption<TerminatorOption>(TerminatorOption.Key);
     services.RegisterOption<KtmbCheckOption>(KtmbCheckOption.Key);
 
+    // Logto account deletion on erasure: validated only when Enabled (fails fast at startup)
+    services.RegisterLogtoUserDeletionOption();
+
     // Register Recovery Options
     services.RegisterOption<RecoveryOption>(RecoveryOption.Key);
 

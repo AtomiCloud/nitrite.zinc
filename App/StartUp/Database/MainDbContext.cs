@@ -42,6 +42,7 @@ public class MainDbContext(
 
   public DbSet<CardConsentData> CardConsents { get; set; }
   public DbSet<App.Modules.Bookings.Data.TicketDeletionJobData> TicketDeletionJobs { get; set; }
+  public DbSet<LogtoUserDeletionJobData> LogtoUserDeletionJobs { get; set; }
   // one row per authorisation attempt of a card booking
   public DbSet<CardChargeData> CardCharges { get; set; }
   public DbSet<CardRefundData> CardRefunds { get; set; }
@@ -327,6 +328,9 @@ public class MainDbContext(
     var ticketJob = modelBuilder.Entity<App.Modules.Bookings.Data.TicketDeletionJobData>();
     ticketJob.HasIndex(x => x.ObjectKey).IsUnique();
     ticketJob.HasIndex(x => x.DoneAt);
+    var logtoJob = modelBuilder.Entity<LogtoUserDeletionJobData>();
+    logtoJob.HasIndex(x => x.LogtoUserId).IsUnique();
+    logtoJob.HasIndex(x => x.DoneAt);
     var disableJob = modelBuilder.Entity<ConsentDisableJobData>();
     disableJob.HasIndex(x => x.ConsentId).IsUnique();
     disableJob.HasIndex(x => x.DoneAt);
