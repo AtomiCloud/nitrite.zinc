@@ -8,6 +8,11 @@ namespace App.StartUp.Services;
 
 public static class TraceService
 {
+  // Requests marked NoTrace (the Logto user deletion calls: the URL carries the erased user's id) get no
+  // span at all, so neither url.full nor a recorded exception can be exported.
+  public static bool TraceHttpRequest(HttpRequestMessage request) =>
+    !request.Options.TryGetValue(App.Modules.Users.Logto.LogtoManagementClient.NoTrace, out var noTrace) || !noTrace;
+
   public static OpenTelemetryBuilder AddTraceService(
     this OpenTelemetryBuilder builder,
     IOptionsMonitor<TraceOption> traces
@@ -42,6 +47,7 @@ public static class TraceService
         options.AddHttpClientInstrumentation(o =>
         {
           o.RecordException = instrument.HttpClient.RecordException;
+          o.FilterHttpRequestMessage = TraceHttpRequest;
         });
       }
 

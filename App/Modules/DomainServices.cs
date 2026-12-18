@@ -311,14 +311,8 @@ public static class DomainServices
     if (enablePaymentWorkers)
       s.AddHostedService<TicketDeletionWorker>();
     // Logto account deletion of erased users (no-op unless LogtoUserDeletion:Enabled)
-    // RemoveAllLoggers: the default handler logs each request URI at Information, and the DELETE URL
-    // carries the erased user's id
-    s.AddHttpClient(
-        App.Modules.Users.Logto.LogtoManagementClient.HttpClientName,
-        c => c.Timeout = TimeSpan.FromSeconds(15)
-      )
-      .RemoveAllLoggers();
-    s.AddSingleton<Domain.User.ILogtoUserClient, App.Modules.Users.Logto.LogtoManagementClient>();
+    // (no redirects, no URL logging: see AddLogtoUserDeletionClient)
+    App.Modules.Users.Logto.LogtoUserDeletionClientExtensions.AddLogtoUserDeletionClient(s);
     s.AddScoped<Domain.User.ILogtoUserDeletionJobs, App.Modules.Users.Data.LogtoUserDeletionJobs>();
     // not tied to EnablePaymentWorkers: it has its own flag and does nothing while that is off, so
     // turning LogtoUserDeletion:Enabled on always drains the jobs queued earlier

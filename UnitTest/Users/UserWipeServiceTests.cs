@@ -1,3 +1,5 @@
+using App.Modules.Users.Data;
+using App.StartUp.Database;
 using CSharp_Result;
 using Domain;
 using Domain.Booking;
@@ -7,6 +9,7 @@ using Domain.Timings;
 using Domain.User;
 using Domain.Wallet;
 using Domain.Withdrawal;
+using Microsoft.EntityFrameworkCore;
 
 namespace UnitTest.Users;
 
@@ -15,6 +18,7 @@ namespace UnitTest.Users;
 // are removed BEFORE the DB scrub (retryable in both directions), and the
 // financial repos (wallet, withdrawal, transaction) are never written —
 // every fake below throws on any call the wipe must not make.
+[Collection(PgCollection.Name)]
 public class UserWipeServiceTests
 {
   private const string UserId = "user-1234567890";
@@ -539,6 +543,78 @@ public class UserWipeServiceTests
     (await service.Wipe(UserId, AdminId)).Get().Should().BeNull();
 
     c.Should().NotContain("logto.Enqueue");
+  }
+
+  // ---- REAL transaction + REAL Postgres ----------------------------------------------
+
+  private static async Task<(LogtoUserDeletionJobs Jobs, List<(bool Visible, bool Open)> AtCall, MainDbContext Db)> RealJobs()
+
+  {
+    var db = await LogtoUserDeletionJobsPostgresTests.FreshDb();
+    var atCall = new List<(bool Visible, bool Open)>();
+    var client = new LogtoUserDeletionJobsPostgresTests.FakeClient(id =>
+    {
+      // what a SEPARATE connection sees at the moment Logto is called: is the committed job there?
+      using var other = LogtoUserDeletionJobsPostgresTests.NewDb();
+      var row = other.LogtoUserDeletionJobs.AsNoTracking().SingleOrDefault(j => j.LogtoUserId == id);
+      atCall.Add((row != null, row?.DoneAt == null));
+      return new LogtoDeleteOutcome(true, "http_204");
+    });
+    return (LogtoUserDeletionJobsPostgresTests.Jobs(db, client), atCall, db);
+  }
+
+  [Fact]
+  public async Task The_logto_drain_runs_only_after_a_real_commit_and_finishes_the_job()
+  {
+    if (LogtoUserDeletionJobsPostgresTests.Conn == null)
+      return;
+    var (jobs, atCall, db) = await RealJobs();
+    await using var _ = db;
+    var tx = new App.Modules.System.TransactionManager(Microsoft.Extensions.Logging.Abstractions.NullLogger<App.Modules.System.TransactionManager>.Instance);
+    var (service, users, _, _, _, _, _) = Make(UserWith(), logtoJobs: jobs, tx: tx);
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsSuccess().Should().BeTrue();
+    atCall.Should().Equal([(true, true)], "when Logto was called the job was already COMMITTED (visible to another connection) and still open");
+    var row = await LogtoUserDeletionJobsPostgresTests.Row(UserId);
+    row!.DoneAt.Should().NotBeNull("the drain after the commit confirmed the deletion");
+    users.WipeCalls.Should().ContainSingle();
+  }
+
+  [Fact]
+  public async Task A_wipe_rolled_back_by_a_real_transaction_leaves_no_job_and_never_calls_logto()
+  {
+    if (LogtoUserDeletionJobsPostgresTests.Conn == null)
+      return;
+    var (jobs, atCall, db) = await RealJobs();
+    await using var _ = db;
+    var tx = new App.Modules.System.TransactionManager(Microsoft.Extensions.Logging.Abstractions.NullLogger<App.Modules.System.TransactionManager>.Instance);
+    var (service, _, _, _, _, _, _) = Make(UserWith(), logtoJobs: jobs, tx: tx, passengersFail: true);
+
+    var r = await service.Wipe(UserId, AdminId);
+
+    r.IsFailure().Should().BeTrue();
+    (await LogtoUserDeletionJobsPostgresTests.Row(UserId)).Should().BeNull("the enqueue was rolled back with the erasure");
+    atCall.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_committed_wipe_with_the_flag_off_keeps_the_job_open_and_makes_no_call()
+  {
+    if (LogtoUserDeletionJobsPostgresTests.Conn == null)
+      return;
+    var db = await LogtoUserDeletionJobsPostgresTests.FreshDb();
+    await using var _ = db;
+    var calls = new LogtoUserDeletionJobsPostgresTests.FakeClient(id => new LogtoDeleteOutcome(true, "http_204"));
+    var jobs = LogtoUserDeletionJobsPostgresTests.Jobs(db, calls, enabled: false);
+    var tx = new App.Modules.System.TransactionManager(Microsoft.Extensions.Logging.Abstractions.NullLogger<App.Modules.System.TransactionManager>.Instance);
+    var (service, _, _, _, _, _, _) = Make(UserWith(), logtoJobs: jobs, tx: tx);
+
+    (await service.Wipe(UserId, AdminId)).IsSuccess().Should().BeTrue();
+
+    calls.Calls.Should().BeEmpty();
+    (await LogtoUserDeletionJobsPostgresTests.Row(UserId))!.DoneAt.Should().BeNull();
   }
 
   // ---- anonymization shape ------------------------------------------------

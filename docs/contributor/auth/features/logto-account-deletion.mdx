@@ -17,9 +17,11 @@ surfaces:
 
 1. **Same id.** zinc's user id (`UserData.Id`) is the JWT `sub`, and a Logto `sub` is the Logto user id, so no mapping is stored.
 2. **Durable job.** Logto cannot join the database transaction, so the erasure writes a row in `LogtoUserDeletionJobs` (user id, attempts, short error code, next-attempt time, done time) **inside the erasure transaction**. The row exists if and only if the erasure committed, and it is unique per user id (`ON CONFLICT DO NOTHING`). A refused, failed or rolled-back wipe queues nothing.
+   Two pods cannot work the same job: a drain first CLAIMS a job with a compare-and-set `UPDATE` (a 2 minute lease: `ClaimedUntil`/`ClaimToken`, matched on the attempts it read, still open and still due), and only the winner calls Logto. A stale snapshot (a peer completed or backed the job off meanwhile) matches nothing. The back-off is scheduled from the claimed attempt count, only the lease holder records a failure, and a lease left by a dead pod simply expires.
 3. **After the commit** the wipe drains once, best effort, within a 10 second total budget (a slow Logto never turns a committed wipe into a client timeout; unfinished jobs stay for the worker). A `BackgroundService` (`LogtoUserDeletionWorker`, registered regardless of `EnablePaymentWorkers`) retries every 5 minutes. A failed attempt backs off 2, 4, 8 ... up to 60 minutes and keeps the job. The worker stops on host shutdown.
-4. **The Logto call.** A `client_credentials` token comes from `{Endpoint}/oidc/token` (basic auth, `resource={ManagementResource}`, `scope=all`) and is cached until 60 seconds before it expires. Then `DELETE {Endpoint}/api/users/{id}`. `2xx` and `404` (already gone) mark the job done. Any other status, a timeout or an exception keeps it for retry (a `401` also drops the cached token). The HTTP client has a 15 second timeout and no default request logging (the URL carries the user id).
+4. **The Logto call.** A `client_credentials` token comes from `{Endpoint}/oidc/token` (basic auth, `resource={ManagementResource}`, `scope=all`) and is cached until 60 seconds before it expires. Then `DELETE {Endpoint}/api/users/{id}`. `2xx` and `404` (already gone) mark the job done. Any other status, a timeout or an exception keeps it for retry (a `401` also drops the cached token). The HTTP client has a 15 second timeout. Redirects are **not** followed (a 3xx on the DELETE must never be followed as a GET to a page that answers 200): every 3xx is a retryable failure. No default HTTP logging handlers.
 5. **No PII in logs.** Logs and `LastError` hold only counts and codes such as `http_500`, `timeout`, `token_http_401`. Never a user id, username, token, client secret, exception message or response body.
+   The OpenTelemetry HTTP client instrumentation would export `url.full` (which contains the id), so the Logto requests are marked `NoTrace` (`TraceService.TraceHttpRequest` filter) and run inside `SuppressInstrumentationScope`: no span and no recorded exception exists for them. All `ct`-aware database calls honour the drain token, so the wipe's 10 second budget holds even when a row is locked.
 
 ## Feature flag
 
@@ -34,6 +36,10 @@ The job is **always queued** (it is only a row). **No Logto call is made while `
 | `LOGTOUSERDELETION__CLIENTSECRET`                          | empty                           | M2M application secret; a secret, never in git     |
 
 When enabled, `Endpoint` (absolute `http(s)` URL), `ManagementResource`, `ClientId` and `ClientSecret` are required; zinc refuses to start otherwise.
+
+## Legacy user ids
+
+The job assumes zinc's user id IS the Logto user id. That holds for every row created since SnatcherSeal moved to Logto (rows are only created by `POST /api/v1/User` with the caller's `sub`; no migration or import writes user rows). If rows with ids from a previous identity provider were ever imported (see the data-migration note in [EKS deployment](../concepts/eks-deployment.mdx)), a `404` from Logto would wrongly close their jobs: migrate or delete such rows' jobs before turning the flag on.
 
 ## Other delete paths
 
