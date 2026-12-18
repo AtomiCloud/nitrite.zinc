@@ -482,6 +482,53 @@ public class UserWipeServiceTests
     c.Should().NotContain("logto.Drain");
   }
 
+  private sealed class HangingLogtoJobs : ILogtoUserDeletionJobs
+  {
+    public bool SawCancel;
+
+    public Task<Result<Unit>> Enqueue(string userId) => Task.FromResult((Result<Unit>)new Unit());
+
+    public async Task<int> Drain(int limit, CancellationToken ct = default)
+    {
+      try
+      {
+        await Task.Delay(Timeout.Infinite, ct);
+      }
+      catch (OperationCanceledException)
+      {
+        this.SawCancel = true;
+        throw;
+      }
+      return 0;
+    }
+  }
+
+  [Fact]
+  public async Task A_slow_logto_drain_is_cut_off_and_never_fails_the_committed_wipe()
+  {
+    var hang = new HangingLogtoJobs();
+    var calls = new List<string>();
+    var users = new FakeUserRepository(UserWith(), calls);
+    var service = new UserWipeService(
+      users,
+      new FakePassengerRepository(calls),
+      new FakeBookingRepository([], calls),
+      new FakeBookingStorage(false, calls),
+      new FakeWithdrawalRepository([], calls),
+      new PassThroughTransactionManager(),
+      null,
+      null,
+      hang,
+      TimeSpan.FromMilliseconds(100)
+    );
+
+    var r = await service.Wipe(UserId, AdminId).WaitAsync(TimeSpan.FromSeconds(5));
+
+    r.IsSuccess().Should().BeTrue("the erasure had already committed");
+    hang.SawCancel.Should().BeTrue("the drain was bounded by its budget");
+    users.WipeCalls.Should().ContainSingle();
+  }
+
   [Fact]
   public async Task Wipe_of_an_unknown_user_queues_no_logto_deletion()
   {

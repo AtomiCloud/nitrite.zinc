@@ -100,7 +100,8 @@ public class LogtoUserDeletionJobs(
         {
           failed++;
           var msg = r.Detail.Length > 64 ? r.Detail[..64] : r.Detail;
-          var next = NextAttempt(due, j.Attempts);
+          // back-off counts from when the attempt FAILED, not from the start of the batch
+          var next = NextAttempt(clock.GetUtcNow().UtcDateTime, j.Attempts);
           await db
             .LogtoUserDeletionJobs.Where(x => x.Id == j.Id && x.DoneAt == null)
             .ExecuteUpdateAsync(s =>

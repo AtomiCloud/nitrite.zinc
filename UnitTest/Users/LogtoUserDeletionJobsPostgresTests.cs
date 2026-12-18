@@ -213,6 +213,33 @@ public class LogtoUserDeletionJobsPostgresTests
   }
 
   [Fact]
+  public async Task Back_off_counts_from_when_the_attempt_failed_not_from_the_batch_start()
+  {
+    if (Conn == null)
+      return;
+    await using var db = await FreshDb();
+    var clock = new Clock(T0);
+    var first = NewId();
+    var second = NewId();
+    // the first job takes 3 minutes; the second fails right after it
+    var client = new FakeClient(u =>
+    {
+      if (u == first)
+        clock.Now = clock.Now.AddMinutes(3);
+      return new LogtoDeleteOutcome(false, "http_500");
+    });
+    var jobs = Jobs(db, client, clock: clock);
+    await jobs.Enqueue(first);
+    await jobs.Enqueue(second);
+
+    await jobs.Drain(10);
+
+    var late = (await Row(second))!;
+    late.NextAttemptAt.Should().BeAfter(clock.Now.UtcDateTime, "a retry is never due before the back-off has elapsed");
+    late.NextAttemptAt.Should().Be(clock.Now.UtcDateTime.AddMinutes(2));
+  }
+
+  [Fact]
   public async Task While_disabled_no_call_is_made_and_the_job_waits_until_enabled()
   {
     if (Conn == null)

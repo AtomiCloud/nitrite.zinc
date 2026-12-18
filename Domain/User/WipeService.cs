@@ -27,9 +27,12 @@ public class UserWipeService(
   ITransactionManager transaction,
   Domain.Card.ICardWipeGuard? cardGuard = null,
   ITicketDeletionJobs? ticketJobs = null,
-  ILogtoUserDeletionJobs? logtoJobs = null
+  ILogtoUserDeletionJobs? logtoJobs = null,
+  TimeSpan? logtoDrainBudget = null
 ) : IUserWipeService
 {
+  public static readonly TimeSpan DefaultLogtoDrainBudget = TimeSpan.FromSeconds(10);
+
   // payout states that still move money — the user must be fully paid out
   // (Completed / Rejected / Cancel) before erasure
   private static readonly WithdrawStatus[] InFlightStatuses =
@@ -122,9 +125,21 @@ public class UserWipeService(
     else
       await this.RemoveTickets(keys);
 
-    // best effort too: a Logto outage or a disabled flag leaves the job open for the worker
+    // best effort too: a Logto outage or a disabled flag leaves the job open for the worker. The
+    // drain gets a short TOTAL budget so a slow Logto can never turn a committed wipe into a client
+    // timeout; whatever it did not finish stays durable for the worker.
     if (logtoJobs != null)
-      await logtoJobs.Drain(5);
+    {
+      using var budget = new CancellationTokenSource(logtoDrainBudget ?? DefaultLogtoDrainBudget);
+      try
+      {
+        await logtoJobs.Drain(5, budget.Token);
+      }
+      catch (OperationCanceledException)
+      {
+        // budget spent: the wipe has committed and must still succeed
+      }
+    }
 
     var p = wiped.SuccessOrDefault()!;
     return (UserWipe?)new UserWipe { Id = p.Id, WipedAt = p.WipedAt!.Value };
