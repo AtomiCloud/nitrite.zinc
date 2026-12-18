@@ -1,3 +1,10 @@
+## [1.83.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.82.0...v1.83.0) (2026-12-18)
+
+
+### ✨ Features ✨
+
+* mask PII for staff with audited reveal ([#36](https://github.com/AtomiCloud/nitrite.zinc/issues/36)) ([e15c572](https://github.com/AtomiCloud/nitrite.zinc/commit/e15c572357a8638db45d982ac9af14918e7979c4))
+
 ## [1.82.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.81.0...v1.82.0) (2026-12-17)
 
 
