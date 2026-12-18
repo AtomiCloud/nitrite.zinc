@@ -119,7 +119,8 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
     };
   }
 
-  private ActionResult RateLimited(PiiRevealRateLimitedException e)
+  // also used by PiiInvalidRequestAuditFilter, which answers a throttled malformed request
+  internal ActionResult RateLimited(PiiRevealRateLimitedException e)
   {
     this.Response.Headers.RetryAfter = e.RetryAfterSeconds.ToString();
     return this.Error(

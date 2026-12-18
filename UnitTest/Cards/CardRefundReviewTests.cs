@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using App.Modules.Cards.API.V1;
 using App.Modules.Payments.Airwallex;
+using App.Modules.Withdrawals.Data;
 using App.StartUp.Options;
 using App.StartUp.Services.Auth;
 using CSharp_Result;
@@ -227,6 +228,24 @@ public class CardRefundReviewTests
     var r = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "ssr_1", PaymentIntentId = "int_1", Amount = 1, Reason = "x" });
 
     ((RefundCreateFailedException)r.FailureOrDefault()!).Diagnostic.Should().Be("Airwallex rejected the refund (HTTP 502)");
+  }
+
+  [Theory]
+  [InlineData("ACCEPTED", "ACCEPTED", "InFlight")]
+  [InlineData("received", "RECEIVED", "InFlight")]
+  [InlineData("ACCEPTED_FOR jane.doe@example.com 4242424242424242", "UNRECOGNIZED", "InFlight")]
+  [InlineData("SETTLED", "SETTLED", "Settled")]
+  [InlineData("FAILED", "FAILED", "Failed")]
+  public async Task The_refund_lookup_keeps_only_a_fixed_progress_word_and_never_the_gateways_text(string status, string expectedWord, string expectedOutcome)
+  {
+    var body = $$"""{"id":"rf_1","status":"{{status}}","amount":1,"acquirer_reference_number":"ARN1"}""";
+    var gateway = new AirwallexRefundGateway(new AirWallexClient(new Factory(new Handler(_ => Reply(body, HttpStatusCode.OK))), new Login(), new Captured()));
+
+    var r = (await gateway.GetRefundStatus("rf_1")).SuccessOrDefault()!;
+
+    r.GatewayStatus.Should().Be(expectedWord);
+    r.Outcome.ToString().Should().Be(expectedOutcome);
+    r.GatewayStatus.Should().NotContain("jane").And.NotContain("4242");
   }
 
   [Fact]

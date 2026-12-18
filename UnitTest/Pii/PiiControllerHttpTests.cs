@@ -23,6 +23,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
   private readonly List<DateTime> linkExpiries = [];
   private int attached;
   private bool linksThrow;
+  private bool bookingsFail;
   private object?[]? attachArgs;
 
   public PiiControllerHttpTests()
@@ -62,7 +63,12 @@ public class PiiControllerHttpTests : IAsyncLifetime
       s.On(nameof(IPassengerService.Search), _ => Done.Of((IEnumerable<PassengerPrincipal>)[PiiKit.PassengerPrincipalOf()]))
     );
     var bookings = StubProxy.Of<IBookingService>(s =>
-      s.On(nameof(IBookingService.Search), _ => Done.Of((IEnumerable<BookingPrincipal>)[PiiKit.BookingPrincipalOf()]))
+      s.On(
+          nameof(IBookingService.Search),
+          _ => this.bookingsFail
+            ? Task.FromResult((Result<IEnumerable<BookingPrincipal>>)new InvalidOperationException("db down"))
+            : Done.Of((IEnumerable<BookingPrincipal>)[PiiKit.BookingPrincipalOf()])
+        )
         .On(
           nameof(IBookingService.AttachTicket),
           a => this.Attach(a)
@@ -140,7 +146,7 @@ public class PiiControllerHttpTests : IAsyncLifetime
     string reason = "support_request",
     string subject = PiiKit.Victim
   ) =>
-    this.host.Send(HttpMethod.Post, $"/api/v1.0/User/{subject}/pii/reveal", sub, roles, new { username, reason, note = "ticket 4411" });
+    this.host.Send(HttpMethod.Post, $"/api/v1.0/User/{subject}/pii/reveal", sub, roles, new { username, reason });
 
   [Fact]
   public async Task Reveal_returns_the_unmasked_bundle_of_that_user_only()
@@ -186,6 +192,38 @@ public class PiiControllerHttpTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task End_to_end_a_missing_user_and_a_wrong_name_take_the_same_time_over_http()
+  {
+    // each request is its own staff member so the rate limit never interferes
+    static async Task<double> Median(PiiHost host, string subject, string username)
+    {
+      var samples = new List<double>();
+      for (var i = 0; i < 120; i++)
+      {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var res = await host.Send(
+          HttpMethod.Post,
+          $"/api/v1.0/User/{subject}/pii/reveal",
+          $"staff-{i}",
+          "admin",
+          new { username, reason = "support_request" }
+        );
+        sw.Stop();
+        res.Status.Should().Be(403);
+        if (i >= 20)
+          samples.Add(sw.Elapsed.TotalMilliseconds);
+      }
+      samples.Sort();
+      return samples[samples.Count / 2];
+    }
+
+    var wrong = await Median(this.host, PiiKit.Victim, "meilinG");
+    var missing = await Median(this.host, "ghost-9", "meilinG");
+
+    (missing / wrong).Should().BeInRange(0.4, 2.5);
+  }
+
+  [Fact]
   public async Task The_sixth_attempt_is_a_429_with_retry_after_and_the_declared_problem_type()
   {
     for (var i = 0; i < 5; i++)
@@ -216,20 +254,6 @@ public class PiiControllerHttpTests : IAsyncLifetime
     var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
     row.Reason.Should().Be("invalid_request");
     row.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
-  }
-
-  [Fact]
-  public async Task Reveal_note_over_200_characters_is_rejected()
-  {
-    var res = await this.host.Send(
-      HttpMethod.Post,
-      $"/api/v1.0/User/{PiiKit.Victim}/pii/reveal",
-      PiiKit.Staff,
-      "admin",
-      new { username = PiiKit.VictimUsername, reason = "support_request", note = new string('x', 201) }
-    );
-
-    res.Status.Should().Be(400);
   }
 
   [Fact]
@@ -326,6 +350,109 @@ public class PiiControllerHttpTests : IAsyncLifetime
     this.audit.Rows.Should().HaveCount(2);
   }
 
+  // ---- M2: every authenticated attempt leaves a row, even a malformed one ----
+
+  private Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> RawReveal(string body) =>
+    this.host.SendRaw($"/api/v1.0/User/{PiiKit.Victim}/pii/reveal", PiiKit.Staff, "admin", body);
+
+  [Theory]
+  [InlineData("{ not json")]
+  [InlineData("{}")]
+  [InlineData("{\"reason\":\"support_request\"}")]
+  [InlineData("{\"username\":\"meiling\"}")]
+  [InlineData("null")]
+  public async Task A_malformed_or_incomplete_reveal_body_is_a_400_and_still_leaves_a_counted_row(string body)
+  {
+    var res = await this.RawReveal(body);
+
+    res.Status.Should().Be(400);
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Reason.Should().Be("invalid_request");
+    row.ActorUserId.Should().Be(PiiKit.Staff);
+    row.Outcome.Should().Be(PiiRevealOutcome.Mismatch);
+  }
+
+  [Fact]
+  public async Task Malformed_requests_count_toward_the_limit_so_probing_with_them_ends_in_a_429()
+  {
+    for (var i = 0; i < PiiRevealPolicy.AttemptLimit; i++)
+      (await this.RawReveal("{}")).Status.Should().Be(400);
+
+    var next = await this.RawReveal("{}");
+    var valid = await this.Reveal(PiiKit.VictimUsername);
+
+    next.Status.Should().Be(429);
+    valid.Status.Should().Be(429, "the budget is shared with real attempts");
+  }
+
+  [Fact]
+  public async Task A_malformed_booking_access_body_leaves_a_row_too()
+  {
+    var res = await this.host.SendRaw($"/api/v1.0/Booking/{Guid.NewGuid()}/pii/access", PiiKit.Staff, "admin", "{ nope");
+
+    res.Status.Should().Be(400);
+    this.audit.Rows.Should().ContainSingle().Which.Record.Reason.Should().Be("invalid_request");
+  }
+
+  [Fact]
+  public async Task Anonymous_and_unauthorised_callers_leave_no_row()
+  {
+    var anon = await this.host.SendRaw($"/api/v1.0/User/{PiiKit.Victim}/pii/reveal", null, "", "{}");
+    var owner = await this.host.SendRaw($"/api/v1.0/User/{PiiKit.Victim}/pii/reveal", PiiKit.Victim, "", "{}");
+
+    anon.Status.Should().BeOneOf(401, 403);
+    owner.Status.Should().Be(403);
+    this.audit.Rows.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task A_payload_read_that_fails_leaves_a_failed_row_and_reveals_nothing()
+  {
+    this.bookingsFail = true;
+
+    var res = await this.Reveal(PiiKit.VictimUsername);
+
+    res.Status.Should().BeGreaterThanOrEqualTo(500);
+    res.Raw.Should().NotContain(PiiKit.VictimEmail);
+    this.audit.Rows.Should().ContainSingle().Which.Record.Outcome.Should().Be(PiiRevealOutcome.Failed);
+  }
+
+  // ---- L2: named kinds only; the validators never throw on missing fields ----
+
+  [Theory]
+  [InlineData("1")]
+  [InlineData("0")]
+  [InlineData("99")]
+  [InlineData("-1")]
+  [InlineData("1,2")]
+  public async Task Audit_kinds_are_names_only_numbers_are_rejected(string kind)
+  {
+    var res = await this.host.Get($"/api/v1.0/Admin/pii-audit?kind={kind}", PiiKit.Staff, "admin");
+
+    res.Status.Should().Be(400);
+  }
+
+  [Theory]
+  [InlineData("manualpayout")]
+  [InlineData("TicketRepair")]
+  [InlineData("UsernameReveal")]
+  public async Task Audit_kinds_are_matched_by_name_ignoring_case(string kind)
+  {
+    var res = await this.host.Get($"/api/v1.0/Admin/pii-audit?kind={kind}", PiiKit.Staff, "admin");
+
+    res.Status.Should().Be(200);
+  }
+
+  [Fact]
+  public void The_reveal_validator_is_null_safe_when_run_directly()
+  {
+    var validator = new App.Modules.Pii.API.V1.RevealPiiReqValidator();
+
+    var result = validator.Validate(new App.Modules.Pii.API.V1.RevealPiiReq(null!, null!));
+
+    result.IsValid.Should().BeFalse();
+  }
+
   // ---- audit list ----
 
   [Fact]
@@ -348,7 +475,6 @@ public class PiiControllerHttpTests : IAsyncLifetime
     items[0].GetProperty("subjectUserId").GetString().Should().Be(PiiKit.Victim);
     items[0].GetProperty("kind").GetString().Should().Be("UsernameReveal");
     items[0].GetProperty("reason").GetString().Should().Be("support_request");
-    raw.Should().NotContain("4411", "the optional note is never listed");
     res.Headers.CacheControl!.NoStore.Should().BeTrue();
     raw.Should().NotContain(PiiKit.VictimName).And.NotContain(PiiKit.VictimPassport).And.NotContain(PiiKit.VictimEmail);
     raw.Should().NotContain("requesterIp").And.NotContain("203.");
@@ -479,7 +605,9 @@ public class PiiControllerHttpTests : IAsyncLifetime
       new { purpose = "curiosity" });
 
     status.Should().Be(400);
-    this.audit.Rows.Should().BeEmpty();
+    var row = this.audit.Rows.Should().ContainSingle().Subject.Record;
+    row.Reason.Should().Be("invalid_request");
+    row.Kind.Should().Be(PiiAccessKind.BookingAccess);
   }
 
   [Fact]
@@ -534,6 +662,39 @@ public class PiiControllerHttpTests : IAsyncLifetime
     res.Status.Should().Be(200);
     this.attachArgs![1].Should().Be("B-77");
     this.attachArgs![2].Should().Be("T-88");
+  }
+
+  [Fact]
+  public async Task Ticket_repair_still_honours_numbers_sent_in_the_query_when_the_form_field_is_absent()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var res = await this.host.SendForm(
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      PiiKit.Staff,
+      "admin"
+    );
+
+    res.Status.Should().Be(200);
+    this.attachArgs![1].Should().Be("Q-1");
+    this.attachArgs![2].Should().Be("Q-2");
+  }
+
+  [Fact]
+  public async Task Ticket_repair_prefers_the_form_field_over_the_query_number_per_field()
+  {
+    this.bookStatus = BookStatus.Completed;
+
+    var res = await this.host.SendForm(
+      $"/api/v1.0/Admin/booking/{Guid.NewGuid()}/ticket-repair?bookingNo=Q-1&ticketNo=Q-2",
+      PiiKit.Staff,
+      "admin",
+      new Dictionary<string, string> { ["bookingNo"] = "F-1" }
+    );
+
+    res.Status.Should().Be(200);
+    this.attachArgs![1].Should().Be("F-1", "the form field is authoritative");
+    this.attachArgs![2].Should().Be("Q-2", "an absent field falls back to the query");
   }
 
   [Fact]

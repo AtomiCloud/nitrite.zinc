@@ -374,29 +374,6 @@ public class PiiReviewFixesTests : IAsyncLifetime
     text.Should().NotContain("Response: {Body}").And.NotContain("): {body}\"");
   }
 
-  // ---- M3: a missing user costs the same as a wrong name ----
-
-  [Fact]
-  public void A_missing_user_and_a_wrong_name_take_the_same_time()
-  {
-    static double Time(Func<bool> run)
-    {
-      for (var i = 0; i < 2000; i++)
-        run();
-      var sw = System.Diagnostics.Stopwatch.StartNew();
-      for (var i = 0; i < 40000; i++)
-        run();
-      return sw.Elapsed.TotalMilliseconds;
-    }
-
-    var wrong = Time(() => PiiRevealService.Matches("meilinG", "meiling"));
-    var missing = Time(() => PiiRevealService.Matches("meilinG", null));
-
-    // both do one hash of the typed text, one of the stored text (or sentinel)
-    // and one constant-time compare; a generous band keeps CI noise out
-    (missing / wrong).Should().BeInRange(0.4, 2.5);
-  }
-
   private sealed class IdentityPaymentEnricher : IBookingPaymentEnricher
   {
     public Task<Result<IEnumerable<BookingPrincipalRes>>> Enrich(IEnumerable<BookingPrincipalRes> bookings) => Done.Of(bookings);

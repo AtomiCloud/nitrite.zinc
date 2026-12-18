@@ -8,18 +8,19 @@ public class RevealPiiReqValidator : AbstractValidator<RevealPiiReq>
   {
     // the username is compared as sent, so it is validated as sent (no trimming)
     this.RuleFor(x => x.Username)
+      .Cascade(CascadeMode.Stop)
       .NotNull()
       .Must(x => !string.IsNullOrEmpty(x))
       .WithMessage("Username is required")
       .Must(x => x.Length <= 256)
       .WithMessage("Username must be at most 256 characters");
     this.RuleFor(x => x.Reason)
+      .Cascade(CascadeMode.Stop)
       .NotNull()
       .Must(x => x != null && Domain.Pii.PiiScopes.RevealReasons.Contains(x))
       .WithMessage(
         "Reason must be one of: " + string.Join(", ", Domain.Pii.PiiScopes.RevealReasons)
       );
-    this.RuleFor(x => x.Note).MaximumLength(200);
   }
 }
 
@@ -31,11 +32,9 @@ public class PiiAuditQueryValidator : AbstractValidator<PiiAuditQuery>
     this.RuleFor(x => x.SubjectUserId).MaximumLength(128);
     this.RuleFor(x => x.ActorUserId).MaximumLength(128);
     this.RuleFor(x => x.Kind)
-      .Must(x =>
-        Enum.TryParse<Domain.Pii.PiiAccessKind>(x, true, out var k) && Enum.IsDefined(k) && !char.IsDigit(x![0])
-      )
+      .Must(x => PiiMapper.KindNames.Contains(x!, StringComparer.OrdinalIgnoreCase))
       .When(x => !string.IsNullOrEmpty(x.Kind))
-      .WithMessage("Kind must be UsernameReveal, ManualPayout or BookingAccess");
+      .WithMessage("Kind must be one of UsernameReveal, ManualPayout, BookingAccess, TicketRepair");
     this.RuleFor(x => x)
       .Must(x => x.From == null || x.To == null || x.From < x.To)
       .WithMessage("From must be before To");

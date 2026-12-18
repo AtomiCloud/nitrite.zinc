@@ -33,6 +33,9 @@ public interface IPiiScopedAccessService
     string? requesterIp
   );
 
+  // a request to a scoped door that failed validation (bad body / purpose)
+  Task<Result<Unit>> RecordRejected(string actorUserId, Guid? bookingId, string? requesterIp);
+
   // Ticket repair is its own operation. Success is recorded INSIDE the repair
   // transaction (pass this as AttachTicket's inTransaction hook), so the row exists
   // only for a repair that committed.

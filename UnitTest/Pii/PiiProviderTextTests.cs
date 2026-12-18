@@ -19,11 +19,12 @@ public class PiiProviderTextTests : IAsyncLifetime
   private PiiHost host = null!;
   private string? storedKtmbError;
   private string? storedRefundError;
+  private string? storedGatewayStatus;
 
   public async Task InitializeAsync()
   {
     var withdrawals = StubProxy.Of<IWithdrawalService>(s =>
-      s.On(nameof(IWithdrawalService.Get), _ => Done.Of((Domain.Withdrawal.Withdrawal?)WithdrawalOf(this.storedRefundError)))
+      s.On(nameof(IWithdrawalService.Get), _ => Done.Of((Domain.Withdrawal.Withdrawal?)WithdrawalOf(this.storedRefundError, this.storedGatewayStatus)))
     );
     var checks = StubProxy.Of<IBookingKtmbCheckService>(s =>
       s.On(nameof(IBookingKtmbCheckService.Latest), _ => Done.Of((BookingKtmbCheck?)Check(this.storedKtmbError)))
@@ -53,7 +54,7 @@ public class PiiProviderTextTests : IAsyncLifetime
       Error = error,
     };
 
-  private static Domain.Withdrawal.Withdrawal WithdrawalOf(string? lastError) =>
+  private static Domain.Withdrawal.Withdrawal WithdrawalOf(string? lastError, string? gatewayStatus = null) =>
     new()
     {
       Principal = new WithdrawalPrincipal
@@ -89,6 +90,7 @@ public class PiiProviderTextTests : IAsyncLifetime
           CreatedAt = DateTime.UtcNow,
           SettledAt = null,
           LastError = lastError,
+          GatewayStatus = gatewayStatus,
         },
       ],
     };
@@ -132,6 +134,36 @@ public class PiiProviderTextTests : IAsyncLifetime
 
     staff.Should().Be("Airwallex could not be reached (network error or timeout)");
     owner.Should().Be(staff);
+  }
+
+  [Theory]
+  [InlineData("ACCEPTED", "ACCEPTED")]
+  [InlineData("RECEIVED", "RECEIVED")]
+  [InlineData("SETTLED", "SETTLED")]
+  [InlineData("ACCEPTED jane.doe.com", "UNRECOGNIZED")]
+  [InlineData("4242424242424242", "UNRECOGNIZED")]
+  [InlineData("pending_review_by_LIM_MEI_LING", "UNRECOGNIZED")]
+  public async Task A_historical_gateway_progress_word_is_mapped_to_the_fixed_vocabulary_for_staff(string stored, string expected)
+  {
+    this.storedGatewayStatus = stored;
+    var path = $"/api/v1.0/Withdrawal/{Guid.NewGuid()}?userId={PiiKit.Victim}";
+
+    var staff = await this.host.Get(path, PiiKit.Staff, "admin");
+    var owner = await this.host.Get(path, PiiKit.Victim, "");
+
+    staff.Body.GetProperty("refunds")[0].GetProperty("gatewayStatus").GetString().Should().Be(expected);
+    staff.Raw.Should().NotContain("jane.doe").And.NotContain("4242").And.NotContain("LIM_MEI");
+    owner.Body.GetProperty("refunds")[0].GetProperty("gatewayStatus").GetString().Should().Be(stored, "the owner's own row is unchanged");
+  }
+
+  [Fact]
+  public void Progress_words_are_normalised_at_ingestion_and_unknown_ones_are_one_marker()
+  {
+    RefundProgress.Normalize("accepted").Should().Be("ACCEPTED");
+    RefundProgress.Normalize(" Received ").Should().Be("RECEIVED");
+    RefundProgress.Normalize(new string('x', 500)).Should().Be(RefundProgress.Unrecognized);
+    RefundProgress.Normalize(null).Should().Be(RefundProgress.Unrecognized);
+    RefundProgress.Safe(null).Should().BeNull();
   }
 
   // ---- N2: KTMB check results ----

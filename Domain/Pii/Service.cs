@@ -27,9 +27,8 @@ public class PiiRevealService(
   {
     // the SAME gates apply to everyone, including a staff member naming their
     // own id: exact username, rate limit, audit row. No special path.
+    // a failed actor lookup must not skip the audit row: the name is only a label
     var actorName = await lookup.UsernameOf(request.ActorUserId);
-    if (actorName.IsFailure())
-      return actorName.FailureOrDefault()!;
 
     var draft = new PiiRevealAuditRecord
     {
@@ -38,7 +37,6 @@ public class PiiRevealService(
       // the repository pins the live subject and decides how the id is stored
       SubjectUserId = request.SubjectUserId,
       Reason = request.Reason,
-      Note = Cap(request.Note, 200),
       Outcome = PiiRevealOutcome.Mismatch,
       RequesterIp = request.RequesterIp,
     };
@@ -51,7 +49,13 @@ public class PiiRevealService(
       () => this.Load(request.SubjectUserId)
     );
     if (attempt.IsFailure())
+    {
+      // the read or the audit transaction failed: leave a row saying so (best
+      // effort; if the audit store itself is down this fails too and is logged by the
+      // repository), and reveal nothing
+      await audit.Add(draft with { SubjectUserId = PiiSubject.Reference(request.SubjectUserId), Outcome = PiiRevealOutcome.Failed });
       return attempt.FailureOrDefault()!;
+    }
 
     var done = attempt.SuccessOrDefault()!;
     return done.Audit.Record.Outcome switch
@@ -71,23 +75,33 @@ public class PiiRevealService(
   public async Task<Result<Unit>> RecordRejected(string actorUserId, string subjectUserId, string? requesterIp)
   {
     var actorName = await lookup.UsernameOf(actorUserId);
-    if (actorName.IsFailure())
-      return actorName.FailureOrDefault()!;
-    var subjectName = await lookup.UsernameOf(subjectUserId);
-    if (subjectName.IsFailure())
-      return subjectName.FailureOrDefault()!;
-    var row = await audit.Add(
+    // the SAME locked, counted path as a real attempt (it can only ever be a mismatch),
+    // so malformed requests are bounded by the same limit and leave the same kind of row
+    var attempt = await audit.RecordAttempt(
       new PiiRevealAuditRecord
       {
         ActorUserId = actorUserId,
         ActorUsername = actorName.SuccessOrDefault() ?? string.Empty,
-        SubjectUserId = PiiSubject.Stored(subjectUserId, subjectName.SuccessOrDefault() != null),
+        SubjectUserId = subjectUserId,
         Reason = PiiScopes.InvalidRequest,
         Outcome = PiiRevealOutcome.Mismatch,
         RequesterIp = requesterIp,
-      }
+      },
+      PiiRevealPolicy.AttemptLimit,
+      PiiRevealPolicy.AttemptWindow,
+      _ => false,
+      () => Task.FromResult((Result<PiiReveal>)new PiiRevealMismatchException())
     );
-    return row.IsFailure() ? row.FailureOrDefault()! : new Unit().ToResult();
+    if (attempt.IsFailure())
+      return attempt.FailureOrDefault()!;
+    var done = attempt.SuccessOrDefault()!;
+    return done.Audit.Record.Outcome == PiiRevealOutcome.RateLimited
+      ? new PiiRevealRateLimitedException(
+        (int)Math.Ceiling((done.RetryAfter ?? PiiRevealPolicy.AttemptWindow).TotalSeconds),
+        PiiRevealPolicy.AttemptLimit,
+        (int)PiiRevealPolicy.AttemptWindow.TotalMinutes
+      )
+      : new Unit().ToResult();
   }
 
   // Exact: ordinal, case-sensitive, NOTHING trimmed (the customer's username is
@@ -100,14 +114,6 @@ public class PiiRevealService(
     var b = SHA256.HashData(Encoding.UTF8.GetBytes(actual ?? SentinelText));
     var equal = CryptographicOperations.FixedTimeEquals(a, b);
     return equal & actual != null;
-  }
-
-  private static string? Cap(string? s, int max)
-  {
-    var t = s?.Trim();
-    if (string.IsNullOrEmpty(t))
-      return null;
-    return t.Length > max ? t[..max] : t;
   }
 
   private async Task<Result<PiiReveal>> Load(string subjectUserId)

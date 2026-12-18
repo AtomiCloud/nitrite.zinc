@@ -63,7 +63,6 @@ public class PiiRevealServiceTests
       SubjectUserId = subject,
       Username = username,
       Reason = "support_request",
-      Note = "  Customer emailed support about a booking  ",
       RequesterIp = "203.0.113.9",
     };
 
@@ -88,7 +87,6 @@ public class PiiRevealServiceTests
     row.ActorUsername.Should().Be(PiiKit.Staff);
     row.SubjectUserId.Should().Be(PiiKit.Victim);
     row.Reason.Should().Be("support_request");
-    row.Note.Should().Be("Customer emailed support about a booking", "the note is stored trimmed");
     row.RequesterIp.Should().Be("203.0.113.9");
   }
 

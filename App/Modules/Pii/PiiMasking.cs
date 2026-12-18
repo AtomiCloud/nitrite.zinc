@@ -7,6 +7,7 @@ using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Modules.Withdrawals.API.V1;
 using Domain.Pii;
+using Domain.Withdrawal;
 
 namespace App.Modules.Pii;
 
@@ -111,7 +112,11 @@ public static class PiiMasking
       // no provider message); everyone else gets status + a code of ours
       Refunds = SeesRaw(viewer, w.User.Id)
         ? w.Refunds
-        : w.Refunds.Select(r => r with { LastError = RefundDiagnostic.Safe(r.LastError) }).ToArray(),
+        : w.Refunds.Select(r => r with
+          {
+            LastError = RefundDiagnostic.Safe(r.LastError),
+            GatewayStatus = RefundProgress.Safe(r.GatewayStatus),
+          }).ToArray(),
     };
 
   public static PartnerUserRes For(this PartnerUserRes p, string? viewer) =>

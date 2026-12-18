@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Bookings.API.V1;
@@ -40,6 +39,7 @@ public class PiiController(
   // (wrong username OR unknown user, same body). 429 reveal_rate_limited.
   // The same gates apply when the target is the caller's own id.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("User/{userId}/pii/reveal")]
+  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder)]
   public async Task<ActionResult<PiiRevealRes>> Reveal(string userId, [FromBody] RevealPiiReq req)
   {
     var actor = this.Sub();
@@ -58,9 +58,14 @@ public class PiiController(
         ).ToException();
     if (validated.IsFailure())
     {
-      // a rejected request still leaves a (counted) audit row
-      await service.RecordRejected(actor, userId, ip);
-      return this.ReturnResult((Result<PiiRevealRes>)validated.FailureOrDefault()!);
+      // a rejected request still leaves a (counted) audit row; past the limit it is a 429
+      var rejected = await service.RecordRejected(actor, userId, ip);
+      var limited = rejected.FailureOrDefault() as Domain.Exceptions.PiiRevealRateLimitedException;
+      if (rejected.IsFailure() && limited == null)
+        logger.LogError("Could not audit a rejected PII reveal request");
+      return this.ReturnResult(
+        (Result<PiiRevealRes>)(limited ?? validated.FailureOrDefault()!)
+      );
     }
 
     var r = validated.SuccessOrDefault()!;
@@ -71,7 +76,6 @@ public class PiiController(
         SubjectUserId = userId,
         Username = r.Username,
         Reason = r.Reason,
-        Note = r.Note,
         RequesterIp = ip,
       }
     );
@@ -110,6 +114,7 @@ public class PiiController(
   // Terminated / Refunded). Audited with the purpose as the reason. The ticket
   // link lives no longer than ExpiresAt.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("Booking/{id:guid}/pii/access")]
+  [TypeFilter(typeof(PiiInvalidRequestAuditFilter), Order = PiiInvalidRequestAuditFilter.FilterOrder)]
   public async Task<ActionResult<BookingPiiAccessRes>> BookingAccess(
     Guid id,
     [FromBody] BookingPiiAccessReq req
@@ -120,8 +125,10 @@ public class PiiController(
       return this.ReturnResult(
         (Result<BookingPiiAccessRes>)new Unauthenticated("You are not authenticated").ToException()
       );
-    var granted = await accessValidator
-      .ValidateAsyncResult(req, "Invalid BookingPiiAccessReq")
+    var checkedReq = await accessValidator.ValidateAsyncResult(req, "Invalid BookingPiiAccessReq");
+    if (checkedReq.IsFailure())
+      await scoped.RecordRejected(actor, id, this.RequesterIp());
+    var granted = await Task.FromResult(checkedReq)
       .ThenAwait(r => scoped.BookingAccess(actor, id, r.Purpose.ToPurpose(), this.RequesterIp()));
     this.Response.Headers.CacheControl = "no-store";
     if (granted.IsFailure())
@@ -159,6 +166,10 @@ public class PiiController(
         (Result<BookingPrincipalRes>)new Unauthenticated("You are not authenticated").ToException()
       );
 
+    // the multipart field is authoritative; a client that only knows the query
+    // string (the older shape) is still honoured when the field is absent
+    bookingNo ??= this.Request.Query["bookingNo"].FirstOrDefault();
+    ticketNo ??= this.Request.Query["ticketNo"].FirstOrDefault();
     var ip = this.RequesterIp();
     using var stream = new MemoryStream();
     await file.CopyToAsync(stream);
@@ -246,44 +257,15 @@ public class PiiController(
     return resolved.ToDictionary(x => x.BookingId, x => x.Link);
   }
 
-  // The socket peer, unless that peer is our own ingress (a private / loopback
-  // address): then the client is the right-most public hop of X-Forwarded-For
-  // (the one the ingress appended; anything a caller prepended sits to the left).
-  // Only a well-formed IP is stored.
+  // The normalised connection address. ForwardedHeaders middleware (configured with
+  // explicit Pii:KnownProxies / Pii:KnownNetworks) has already replaced it with the
+  // client address when - and only when - the direct peer is one of our proxies;
+  // a caller can never choose the stored value with a header of their own.
   private string? RequesterIp()
   {
-    var peer = this.HttpContext.Connection.RemoteIpAddress;
-    var chosen = peer;
-    if (peer != null && IsInternal(peer))
-    {
-      var hops = (this.Request.Headers["X-Forwarded-For"].FirstOrDefault() ?? string.Empty)
-        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-      for (var i = hops.Length - 1; i >= 0; i--)
-      {
-        if (IPAddress.TryParse(hops[i], out var hop) && !IsInternal(hop))
-        {
-          chosen = hop;
-          break;
-        }
-      }
-    }
-    var ip = chosen?.ToString();
-    return ip is { Length: > 64 } ? ip[..64] : ip;
-  }
-
-  private static bool IsInternal(IPAddress a)
-  {
-    if (a.IsIPv4MappedToIPv6)
-      a = a.MapToIPv4();
-    if (IPAddress.IsLoopback(a))
-      return true;
-    if (a.AddressFamily == global::System.Net.Sockets.AddressFamily.InterNetworkV6)
-      return a.IsIPv6LinkLocal || a.IsIPv6SiteLocal || (a.GetAddressBytes()[0] & 0xFE) == 0xFC;
-    var b = a.GetAddressBytes();
-    return b[0] == 10
-      || (b[0] == 172 && b[1] is >= 16 and <= 31)
-      || (b[0] == 192 && b[1] == 168)
-      || (b[0] == 169 && b[1] == 254)
-      || (b[0] == 100 && b[1] is >= 64 and <= 127);
+    var ip = this.HttpContext.Connection.RemoteIpAddress;
+    if (ip is { IsIPv4MappedToIPv6: true })
+      ip = ip.MapToIPv4();
+    return ip?.ToString();
   }
 }

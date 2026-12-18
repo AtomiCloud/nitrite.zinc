@@ -26,10 +26,6 @@ public class PiiRevealAuditData
   [MaxLength(64)]
   public string Reason { get; set; } = string.Empty;
 
-  // optional operator text; stored for the record, never returned by the list
-  [MaxLength(200)]
-  public string? Note { get; set; }
-
   // Domain.Pii.PiiRevealOutcome
   public byte Outcome { get; set; }
 

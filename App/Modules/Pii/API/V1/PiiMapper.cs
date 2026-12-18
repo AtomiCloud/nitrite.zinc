@@ -6,6 +6,9 @@ namespace App.Modules.Pii.API.V1;
 
 public static class PiiMapper
 {
+  // the only accepted spellings of a kind: names, never numbers
+  public static readonly string[] KindNames = Enum.GetNames<PiiAccessKind>();
+
   public static RevealedBookingPassengerRes ToRevealed(this PassengerRecord p) =>
     new(p.FullName, p.PassportNumber, p.PassportExpiry.ToStandardDateFormat());
 
@@ -53,7 +56,9 @@ public static class PiiMapper
     {
       SubjectUserId = string.IsNullOrWhiteSpace(q.SubjectUserId) ? null : q.SubjectUserId.Trim(),
       ActorUserId = string.IsNullOrWhiteSpace(q.ActorUserId) ? null : q.ActorUserId.Trim(),
-      Kind = Enum.TryParse<PiiAccessKind>(q.Kind, true, out var kind) ? kind : null,
+      Kind = KindNames.FirstOrDefault(n => string.Equals(n, q.Kind, StringComparison.OrdinalIgnoreCase)) is { } name
+        ? Enum.Parse<PiiAccessKind>(name)
+        : null,
       From = AsUtc(q.From),
       To = AsUtc(q.To),
       Page = q.Page ?? 1,

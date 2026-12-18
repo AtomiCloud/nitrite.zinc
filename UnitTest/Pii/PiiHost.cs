@@ -89,6 +89,10 @@ internal sealed class PiiHost : IAsyncDisposable
               .AddApplicationPart(typeof(BookingController).Assembly);
             s.AddValidatorsFromAssembly(typeof(BookingController).Assembly);
             s.AddScoped<IPiiViewer, PiiViewer>();
+            if (services.OfType<Domain.Pii.IPiiRevealService>().FirstOrDefault() is { } reveal)
+              s.AddSingleton(reveal);
+            if (services.OfType<Domain.Pii.IPiiScopedAccessService>().FirstOrDefault() is { } scopedAccess)
+              s.AddSingleton(scopedAccess);
             s.AddSingleton<IControllerActivator>(sp => new StubActivator(sp, services));
           })
           .Configure(a =>
@@ -153,6 +157,31 @@ internal sealed class PiiHost : IAsyncDisposable
     if (raw.StartsWith('{') || raw.StartsWith('['))
       body = JsonDocument.Parse(raw).RootElement.Clone();
     return ((int)res.StatusCode, body, raw, res);
+  }
+
+  // a POST with a hand-written (possibly malformed) JSON body
+  public async Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> SendRaw(
+    string path,
+    string? sub,
+    string roles,
+    string body
+  )
+  {
+    var req = new HttpRequestMessage(HttpMethod.Post, path)
+    {
+      Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+    };
+    if (sub != null)
+    {
+      req.Headers.Add("X-Fixture-Sub", sub);
+      req.Headers.Add("X-Fixture-Roles", roles);
+    }
+    var res = await this.http.SendAsync(req);
+    var raw = await res.Content.ReadAsStringAsync();
+    JsonElement parsed = default;
+    if (raw.StartsWith('{') || raw.StartsWith('['))
+      parsed = JsonDocument.Parse(raw).RootElement.Clone();
+    return ((int)res.StatusCode, parsed, raw, res);
   }
 
   public Task<(int Status, JsonElement Body, string Raw, HttpResponseMessage Response)> Get(

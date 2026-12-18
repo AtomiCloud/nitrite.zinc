@@ -100,6 +100,33 @@ public class PiiScopedAccessService(
     };
   }
 
+  public async Task<Result<Unit>> RecordRejected(string actorUserId, Guid? bookingId, string? requesterIp)
+  {
+    var draft = await this.Draft(actorUserId, PiiScopes.InvalidRequest, PiiAccessKind.BookingAccess, requesterIp);
+    var row = await audit.Add(
+      (draft.SuccessOrDefault() ?? this.Anonymous(actorUserId, requesterIp)) with
+      {
+        SubjectUserId = PiiSubject.Reference(bookingId?.ToString()),
+        Outcome = PiiRevealOutcome.NotApplicable,
+        BookingId = bookingId,
+      }
+    );
+    return row.IsFailure() ? row.FailureOrDefault()! : new Unit().ToResult();
+  }
+
+  // the label lookup failed: the row is written anyway, with an empty username
+  private PiiRevealAuditRecord Anonymous(string actorUserId, string? ip) =>
+    new()
+    {
+      ActorUserId = actorUserId,
+      ActorUsername = string.Empty,
+      SubjectUserId = string.Empty,
+      Reason = PiiScopes.InvalidRequest,
+      Outcome = PiiRevealOutcome.NotApplicable,
+      RequesterIp = ip,
+      Kind = PiiAccessKind.BookingAccess,
+    };
+
   public async Task<Result<Unit>> RecordTicketRepaired(
     string actorUserId,
     BookingPrincipal repaired,
@@ -167,9 +194,8 @@ public class PiiScopedAccessService(
     string? ip
   )
   {
+    // the name is only a label: a failed lookup must not skip the audit row
     var actor = await lookup.UsernameOf(actorUserId);
-    if (actor.IsFailure())
-      return actor.FailureOrDefault()!;
     return new PiiRevealAuditRecord
     {
       ActorUserId = actorUserId,

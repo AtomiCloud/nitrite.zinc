@@ -361,7 +361,8 @@ public class WithdrawalRefundRepository(
   {
     try
     {
-      var status = gatewayStatus.Length > 32 ? gatewayStatus[..32] : gatewayStatus;
+      // only the fixed vocabulary is stored, never the gateway's own text
+      var status = RefundProgress.Normalize(gatewayStatus);
       var arn = string.IsNullOrWhiteSpace(acquirerReferenceNumber) ? null : acquirerReferenceNumber;
       var created = (byte)RefundFragmentStatus.Created;
       // One conditional, column-only UPDATE: a whole-row save from a tracked

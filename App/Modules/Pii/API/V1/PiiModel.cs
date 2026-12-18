@@ -2,9 +2,9 @@ namespace App.Modules.Pii.API.V1;
 
 // REQ
 // reason: one of support_request, refund_or_payout, ticket_issue, fraud_review,
-// legal_request. note is optional operator text: stored, never listed back.
-// username is compared EXACTLY as sent (nothing is trimmed or case-folded).
-public record RevealPiiReq(string Username, string Reason, string? Note);
+// legal_request. username is compared EXACTLY as sent (nothing is trimmed or
+// case-folded). No free text is accepted or stored; an unknown "note" field is ignored.
+public record RevealPiiReq(string Username, string Reason);
 
 // from/to are ISO date-times (UTC when no offset is given); from inclusive,
 // to exclusive; page is 1-based (at most 10000)

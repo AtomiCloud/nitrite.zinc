@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261217231635_AddPiiRevealAudit")]
+    [Migration("20261218000834_AddPiiRevealAudit")]
     partial class AddPiiRevealAudit
     {
         /// <inheritdoc />
@@ -1328,10 +1328,6 @@ namespace App.Migrations
 
                     b.Property<byte>("Kind")
                         .HasColumnType("smallint");
-
-                    b.Property<string>("Note")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
 
                     b.Property<byte>("Outcome")
                         .HasColumnType("smallint");

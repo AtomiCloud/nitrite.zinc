@@ -1326,10 +1326,6 @@ namespace App.Migrations
                     b.Property<byte>("Kind")
                         .HasColumnType("smallint");
 
-                    b.Property<string>("Note")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
                     b.Property<byte>("Outcome")
                         .HasColumnType("smallint");
 

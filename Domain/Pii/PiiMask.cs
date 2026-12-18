@@ -35,8 +35,9 @@ public static class PiiMask
     foreach (var word in words.Skip(1))
     {
       var chars = Elements(word);
-      // at least one star per later word, so a one-letter word is never shown whole
-      sb.Append(' ').Append(chars[0]).Append(Stars(Math.Max(chars.Length - 1, 1)));
+      // a one-letter later word is a single star (an initial is a letter of the name);
+      // longer ones keep their first character
+      sb.Append(' ').Append(chars.Length == 1 ? Star.ToString() : chars[0] + Stars(chars.Length - 1));
     }
     return sb.ToString();
   }
@@ -71,12 +72,24 @@ public static class PiiMask
     var local = Elements(text[..at]);
     var domain = text[(at + 1)..];
     var dot = domain.LastIndexOf('.');
-    var host = Elements(dot > 0 ? domain[..dot] : domain);
-    if (host.Length == 0 || !host[0].All(char.IsLetterOrDigit))
+    // the WHOLE domain must be well formed before any of its labels is shown
+    if (!IsDomain(domain))
       return local[0] + "***@***";
+    var host = Elements(dot > 0 ? domain[..dot] : domain);
     var tld = dot > 0 && dot < domain.Length - 1 ? domain[dot..] : string.Empty;
     return local[0] + "***@" + host[0] + "***" + tld;
   }
+
+  private static bool IsDomain(string domain) =>
+    domain.Length is > 0 and <= 253
+    && domain
+      .Split('.')
+      .All(label =>
+        label.Length is > 0 and <= 63
+        && label[0] != '-'
+        && label[^1] != '-'
+        && label.All(c => char.IsLetterOrDigit(c) || c == '-')
+      );
 
   // '+6591234567' -> '+659*****67': a leading '+' and up to three digits after
   // it stay, plus the last two characters; at least two characters in between

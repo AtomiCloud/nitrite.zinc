@@ -207,6 +207,8 @@ public class PiiAuditPostgresTests
 
     (await update.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("append-only");
     (await delete.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("append-only");
+    var truncate = async () => await db.Database.ExecuteSqlRawAsync("TRUNCATE TABLE \"PiiRevealAudits\"");
+    (await truncate.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("append-only");
     var still = await repo.Search(new PiiAuditSearch { ActorUserId = row.Record.ActorUserId });
     still.SuccessOrDefault()!.Items.Single().Record.Reason.Should().Be("support_request");
   }

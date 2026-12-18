@@ -11,15 +11,15 @@ public class PiiMaskTests
     new()
     {
       { "LIM MEI LING", "LIM M** L***" },
-      { "LIM A B", "LIM A* B*" },
-      { "TAN J", "TAN J*" },
+      { "LIM A B", "LIM * *" },
+      { "TAN J", "TAN *" },
       { "TAN AH KOW", "TAN A* K**" },
       { "Alice", "A****" },
       { "Al", "A***" },
       { "A", "A***" },
       { "  LIM   MEI  ", "LIM M**" },
       { "LIM\tMEI\nLING", "LIM M** L***" },
-      { "LIM M", "LIM M*" },
+      { "LIM M", "LIM *" },
       { "LIM MEI LING TAN", "LIM M** L*** T**" },
       // unicode: whole characters, never half a surrogate pair or a split accent
       { "陈 大文", "陈 大*" },
@@ -80,6 +80,8 @@ public class PiiMaskTests
       { "not-an-email", "n***" },
       { "@example.com", "@***" },
       { "john@", "j***" },
+      { "john@exa_mple.com", "j***@***" },
+      { "john@example..com", "j***@***" },
       { "john@.com", "j***@***" },
       { "john@-x.com", "j***@***" },
       { "john@..", "j***@***" },

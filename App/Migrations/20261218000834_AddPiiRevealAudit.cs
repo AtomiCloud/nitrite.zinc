@@ -21,7 +21,6 @@ namespace App.Migrations
                     ActorUsername = table.Column<string>(type: "character varying(256)", maxLength: 256, nullable: false),
                     SubjectUserId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
                     Reason = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
-                    Note = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
                     Outcome = table.Column<byte>(type: "smallint", nullable: false),
                     RequesterIp = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
                     Kind = table.Column<byte>(type: "smallint", nullable: false),
@@ -48,8 +47,8 @@ namespace App.Migrations
                 table: "PiiRevealAudits",
                 columns: ["SubjectUserId", "CreatedAt"]);
 
-            // append-only: the app (and staff) can add audit rows but never edit or
-            // delete one. Both objects are dropped again in Down.
+            // append-only: the app (and staff) can add audit rows but never edit,
+            // delete or truncate them. All three objects are dropped again in Down.
             migrationBuilder.Sql(@"
                 CREATE FUNCTION pii_reveal_audit_immutable() RETURNS trigger AS $$
                 BEGIN
@@ -60,11 +59,16 @@ namespace App.Migrations
                 CREATE TRIGGER pii_reveal_audit_no_change
                 BEFORE UPDATE OR DELETE ON ""PiiRevealAudits""
                 FOR EACH ROW EXECUTE FUNCTION pii_reveal_audit_immutable();");
+            migrationBuilder.Sql(@"
+                CREATE TRIGGER pii_reveal_audit_no_truncate
+                BEFORE TRUNCATE ON ""PiiRevealAudits""
+                FOR EACH STATEMENT EXECUTE FUNCTION pii_reveal_audit_immutable();");
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql(@"DROP TRIGGER IF EXISTS pii_reveal_audit_no_truncate ON ""PiiRevealAudits"";");
             migrationBuilder.Sql(@"DROP TRIGGER IF EXISTS pii_reveal_audit_no_change ON ""PiiRevealAudits"";");
             migrationBuilder.Sql(@"DROP FUNCTION IF EXISTS pii_reveal_audit_immutable();");
             migrationBuilder.DropTable(

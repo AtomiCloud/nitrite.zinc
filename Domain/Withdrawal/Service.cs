@@ -623,7 +623,7 @@ public class WithdrawalService(
       return new Unit();
     var recorded = await refundRepo.RecordGatewayProgress(
       fragment.Id,
-      gatewayStatus.ToUpperInvariant(),
+      RefundProgress.Normalize(gatewayStatus),
       DateTime.UtcNow,
       acquirerReferenceNumber
     );

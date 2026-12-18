@@ -28,9 +28,8 @@ public enum PiiAccessKind
   TicketRepair = 3,
 }
 
-// Reasons are a FIXED set of codes (never free text) so the audit list can be
-// read by staff without leaking whatever someone typed. Optional free text goes
-// to `Note`, which is stored but never listed.
+// Reasons are a FIXED set of codes. No staff free text is stored at all: the
+// table is immutable, so anything typed into it could never be removed.
 public static class PiiScopes
 {
   public const string ManualPayout = "manual_payout";
@@ -63,9 +62,19 @@ public static partial class PiiSubject
 
   public static bool IsWellFormed(string? id) => id != null && WellFormed().IsMatch(id);
 
+  // The key makes a reference unguessable: a plain hash of a short typed value
+  // (a phone number, a username) could be brute-forced back. Set once at start-up
+  // from configuration (Pii:ReferenceKey); without one each process uses its own
+  // random key, so references stay one-way but are not comparable across restarts.
+  private static byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+
+  public static void UseKey(string secret) =>
+    key = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(secret));
+
   public static string Reference(string? raw)
   {
-    var bytes = System.Security.Cryptography.SHA256.HashData(
+    var bytes = System.Security.Cryptography.HMACSHA256.HashData(
+      key,
       System.Text.Encoding.UTF8.GetBytes(raw ?? string.Empty)
     );
     return "ref:" + Convert.ToHexString(bytes)[..16].ToLowerInvariant();
@@ -103,7 +112,6 @@ public record PiiRevealRequest
   public required string Username { get; init; }
   // one of PiiScopes.RevealReasons
   public required string Reason { get; init; }
-  public string? Note { get; init; }
   public string? RequesterIp { get; init; }
 }
 
@@ -117,8 +125,6 @@ public record PiiRevealAuditRecord
   // a reason CODE (PiiScopes), never free text
   public required string Reason { get; init; }
 
-  // optional operator text; stored, never listed back
-  public string? Note { get; init; }
   public required PiiRevealOutcome Outcome { get; init; }
   public string? RequesterIp { get; init; }
   public PiiAccessKind Kind { get; init; } = PiiAccessKind.UsernameReveal;
