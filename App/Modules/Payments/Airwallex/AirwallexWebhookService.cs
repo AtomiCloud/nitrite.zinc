@@ -359,7 +359,8 @@ public class AirwallexWebhookService(
       logger.LogWarning(
         recorded.FailureOrDefault(),
         "Could not record Airwallex refund progress '{Status}' for Withdrawal '{WithdrawalId}' (refund '{RefundId}'); acknowledging anyway",
-        status,
+        // the gateway's own text is never logged: only the fixed vocabulary word
+        RefundProgress.Normalize(status),
         withdrawalId,
         refundId
       );

@@ -360,19 +360,32 @@ public class PiiProviderTextTests : IAsyncLifetime
   }
 
   [Fact]
-  public void The_ktmb_result_and_ticket_number_validators_refuse_free_text()
+  public void Only_staff_routes_refuse_a_malformed_reference_and_tins_result_route_accepts_what_ktmb_gave()
   {
     var result = new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReqValidator();
     var numbers = new App.Modules.Bookings.API.V1.TicketNumbersReqValidator();
 
+    // tin's route is never stricter than before: a purchase result is always recorded
     result
-      .Validate(new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReq("Found", "jane.doe@example.com", "T-1", null, null))
-      .IsValid.Should().BeFalse();
-    result
-      .Validate(new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReq("Found", "B-1", "T-1", null, null))
+      .Validate(new App.Modules.Bookings.API.V1.BookingKtmbCheckResultReq("Found", "anything KTMB sent", "T-1", null, null))
       .IsValid.Should().BeTrue();
+    // the staff-typed repair numbers are checked
     numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("LIM MEI LING", null)).IsValid.Should().BeFalse();
+    numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq("KST0001", "TST0001")).IsValid.Should().BeTrue();
     numbers.Validate(new App.Modules.Bookings.API.V1.TicketNumbersReq(null, "")).IsValid.Should().BeTrue();
+  }
+
+  [Theory]
+  [InlineData("KST0001")]
+  [InlineData("TST0001")]
+  [InlineData("KTMB-K1")]
+  [InlineData("B-1")]
+  [InlineData("T-1")]
+  [InlineData("T-2")]
+  [InlineData("1234567890")]
+  public void The_real_looking_ktmb_references_seen_in_tin_are_shown_to_staff(string value)
+  {
+    ProviderRefs.Ref(value).Should().Be(value);
   }
 
   [Fact]

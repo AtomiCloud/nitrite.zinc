@@ -412,18 +412,14 @@ public class BookingKtmbCheckResultReqValidator : AbstractValidator<BookingKtmbC
       .NotEmpty()
       .When(x => x.Status == "Found")
       .WithMessage("KtmbBookingNo is required when Status is Found");
-    this.RuleFor(x => x.KtmbBookingNo)
-      .Must(ProviderRefs.IsRef)
-      .When(x => !string.IsNullOrEmpty(x.KtmbBookingNo))
-      .WithMessage("KtmbBookingNo is not a valid booking reference");
-    this.RuleFor(x => x.KtmbTicketNo)
-      .Must(ProviderRefs.IsRef)
-      .When(x => !string.IsNullOrEmpty(x.KtmbTicketNo))
-      .WithMessage("KtmbTicketNo is not a valid ticket reference");
+    // tin's machine route accepts whatever KTMB gave (as before): the shape is checked only
+    // when STAFF read the value (invalid => absent), never to reject a purchase result
+    this.RuleFor(x => x.KtmbBookingNo).MaximumLength(128);
+    this.RuleFor(x => x.KtmbTicketNo).MaximumLength(128);
   }
 }
 
-// the booking / ticket numbers typed or sent when a ticket is attached or repaired
+// the booking / ticket numbers a STAFF member types when repairing a ticket
 public record TicketNumbersReq(string? BookingNo, string? TicketNo);
 
 public class TicketNumbersReqValidator : AbstractValidator<TicketNumbersReq>

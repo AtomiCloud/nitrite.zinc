@@ -8,9 +8,9 @@ namespace Domain.Pii;
 // (finance and ticket support need them).
 public static partial class ProviderRefs
 {
-  // KTMB booking / ticket numbers: one token of letters, digits and - _ / . that
-  // contains a digit (a name or an email has spaces or '@' and never matches)
-  [GeneratedRegex(@"^(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9\-_/.]{2,39}$")]
+  // KTMB booking / ticket numbers: one token (2-64 chars) of letters, digits and - _ / . that
+  // contains a digit (real values seen in tin: KST0001, TST0001, KTMB-K1, B-1, T-1) (a name or an email has spaces or '@' and never matches)
+  [GeneratedRegex(@"^(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9\-_/.]{1,63}$")]
   private static partial Regex RefShape();
 
   // Visa / Mastercard ARNs are 23 digits

@@ -702,16 +702,10 @@ public class BookingController(
     Guid id,
     IFormFile file,
     string? bookingNo = null,
-    string? ticketNo = null,
-    [FromServices] TicketNumbersReqValidator numbersValidator = null!
+    string? ticketNo = null
   )
   {
-    var numbers = await numbersValidator.ValidateAsyncResult(
-      new TicketNumbersReq(bookingNo, ticketNo),
-      "Invalid ticket numbers"
-    );
-    if (numbers.IsFailure())
-      return this.ReturnResult((Result<BookingPrincipalRes>)numbers.FailureOrDefault()!);
+    // tin's machine route: no shape check here, a paid ticket must always be recorded
     using var stream = new MemoryStream();
     await file.CopyToAsync(stream);
     logger.LogInformation("Stream Size: {StreamSize}", stream.Length);
