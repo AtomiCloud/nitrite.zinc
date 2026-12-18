@@ -54,6 +54,7 @@ public static class WithdrawalMapper
       Status = data.ToStatus(),
       Payout = data.ToPayout(),
       CreatedAt = data.CreatedAt,
+      OwnerUserId = data.Wallet?.UserId,
     };
 
   public static Withdrawal ToDomain(this WithdrawalData data) =>

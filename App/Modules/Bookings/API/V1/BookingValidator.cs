@@ -1,6 +1,7 @@
 using App.Modules.Discounts.API.V1;
 using App.Utility;
 using Domain.Booking;
+using Domain.Pii;
 using FluentValidation;
 
 namespace App.Modules.Bookings.API.V1;
@@ -411,8 +412,28 @@ public class BookingKtmbCheckResultReqValidator : AbstractValidator<BookingKtmbC
       .NotEmpty()
       .When(x => x.Status == "Found")
       .WithMessage("KtmbBookingNo is required when Status is Found");
+    // tin's machine route accepts whatever KTMB gave (as before): the shape is checked only
+    // when STAFF read the value (invalid => absent), never to reject a purchase result
     this.RuleFor(x => x.KtmbBookingNo).MaximumLength(128);
     this.RuleFor(x => x.KtmbTicketNo).MaximumLength(128);
+  }
+}
+
+// the booking / ticket numbers a STAFF member types when repairing a ticket
+public record TicketNumbersReq(string? BookingNo, string? TicketNo);
+
+public class TicketNumbersReqValidator : AbstractValidator<TicketNumbersReq>
+{
+  public TicketNumbersReqValidator()
+  {
+    this.RuleFor(x => x.BookingNo)
+      .Must(ProviderRefs.IsBookingNo)
+      .When(x => !string.IsNullOrEmpty(x.BookingNo))
+      .WithMessage("BookingNo must be KST followed by 12 digits");
+    this.RuleFor(x => x.TicketNo)
+      .Must(ProviderRefs.IsTicketNo)
+      .When(x => !string.IsNullOrEmpty(x.TicketNo))
+      .WithMessage("TicketNo must be TST followed by 12 digits");
   }
 }
 

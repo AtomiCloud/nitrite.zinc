@@ -1,6 +1,7 @@
 using App.Modules.Users.API.V1;
 using App.Modules.Wallets.API.V1;
 using App.Utility;
+using Domain.Pii;
 using Domain.Withdrawal;
 
 namespace App.Modules.Withdrawals.API.V1;
@@ -54,7 +55,7 @@ public static class WithdrawalMapper
       fragment.Status.ToRes(),
       fragment.CreatedAt,
       fragment.SettledAt,
-      fragment.AcquirerReferenceNumber,
+      ProviderRefs.Arn(fragment.AcquirerReferenceNumber),
       fragment.LastError,
       fragment.GatewayStatus,
       fragment.GatewayCheckedAt
@@ -71,7 +72,10 @@ public static class WithdrawalMapper
       w.Record.ToRes(),
       w.Complete?.ToRes(),
       w.Payout?.ToRes()
-    );
+    )
+    {
+      OwnerUserId = w.OwnerUserId,
+    };
 
   public static WithdrawalRes ToRes(this Withdrawal w) =>
     new(
@@ -122,7 +126,7 @@ public static class WithdrawalMapper
       match.Refund.Amount,
       match.Refund.Outcome.ToRes(),
       match.Refund.CreatedAt,
-      match.Refund.AcquirerReferenceNumber,
+      ProviderRefs.Arn(match.Refund.AcquirerReferenceNumber),
       match.Verdict.ToRes(),
       match.WithdrawalId,
       match.UserId,
@@ -148,7 +152,7 @@ public static class WithdrawalMapper
       attachment.AirwallexRefundId,
       attachment.PaymentIntentId,
       attachment.Amount,
-      attachment.AcquirerReferenceNumber
+      ProviderRefs.Arn(attachment.AcquirerReferenceNumber)
     );
 
   public static RefundReconciliationApplyRes ToRes(

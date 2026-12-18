@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using App.Modules;
@@ -18,6 +19,7 @@ using App.StartUp.Services.Swagger;
 using App.Utility;
 using CSharp_Result;
 using FluentValidation;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OpenTelemetry.Resources;
@@ -74,6 +76,23 @@ public class Server(
       .AddEnvironmentVariables(prefix: "Atomi_")
       .AddEnvironmentVariables(prefix: "NITRITE_");
 
+    var pii = builder.Configuration.GetSection(PiiOption.Key).Get<PiiOption>() ?? new PiiOption();
+    if (!string.IsNullOrWhiteSpace(pii.ReferenceKey))
+      global::Domain.Pii.PiiSubject.UseKey(pii.ReferenceKey);
+    // the connection address in the audit table is only taken from X-Forwarded-For
+    // when the direct peer is a configured proxy; the default trusts nobody
+    builder.Services.Configure<ForwardedHeadersOptions>(o =>
+    {
+      o.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+      foreach (var p in pii.KnownProxies)
+        o.KnownProxies.Add(IPAddress.Parse(p));
+      foreach (var n in pii.KnownNetworks)
+      {
+        var parts = n.Split('/', 2);
+        o.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse(parts[0]), int.Parse(parts[1])));
+      }
+    });
+
     // builder.Logging.ClearProviders();
     builder.Logging.AddOpenTelemetry(o =>
     {
@@ -104,7 +123,8 @@ public class Server(
     services
       .AddProblemDetailsService(errorPortal.CurrentValue, app.CurrentValue)
       .AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
-    services.AddControllers();
+    // PiiMaskingFilter: staff see customers' personal data masked on every endpoint
+    services.AddControllers(o => o.Filters.Add<App.Modules.Pii.PiiMaskingFilter>());
 
     services.AddEndpointsApiExplorer();
     services
@@ -305,6 +325,7 @@ public class Server(
       webapp.Logger.LogInformation("Configurations");
     }
 
+    webapp.UseForwardedHeaders();
     webapp.UseExceptionHandler();
 
     if (errorPortal.CurrentValue.EnableExceptionResponse)

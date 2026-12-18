@@ -1,4 +1,5 @@
 using App.Utility;
+using Domain.Pii;
 using FluentValidation;
 
 namespace App.Modules.Discounts.API.V1;
@@ -8,11 +9,16 @@ public class DiscountSearchQueryValidator : AbstractValidator<DiscountSearchQuer
   public DiscountSearchQueryValidator()
   {
     this.RuleFor(x => x.Search)
-      .Length(1, 256)
-      .WithMessage("Name has to be between 1 to 256 characters");
+      .Length(1, 256);
     this.RuleFor(x => x.DiscountType).DiscountTypeValid();
     this.RuleFor(x => x.MatchMode).DiscountMatchModeValid();
     this.RuleForEach(x => x.MatchTarget).MaximumLength(255);
+    // A target filter compares raw match values, which for a user match are hidden from
+    // everyone but the targeted user: an email / passport / phone-shaped probe could be
+    // used to confirm a hidden value, so such filters are refused.
+    this.RuleForEach(x => x.MatchTarget)
+      .Must(v => !PiiText.LooksPersonal(v))
+      .WithMessage("MatchTarget must be a user id or a role, not an email address, passport or phone number");
   }
 }
 
@@ -25,6 +31,11 @@ public class DiscountMatchReqValidator : AbstractValidator<DiscountMatchReq>
       .Length(1, 256)
       .WithMessage("Value has to be between 1 to 256 characters");
     this.RuleFor(x => x.MatchType).NotNull().DiscountMatchTypeValid();
+    // a role is a short word of ours; an email / passport / phone-shaped value is personal text
+    this.RuleFor(x => x.Value)
+      .Must(v => !PiiText.LooksPersonal(v))
+      .When(x => x.MatchType == "Role")
+      .WithMessage("A role must not look like an email address, passport or phone number");
   }
 }
 
@@ -44,11 +55,15 @@ public class DiscountRecordReqValidator : AbstractValidator<DiscountRecordReq>
     this.RuleFor(x => x.Name)
       .NotNull()
       .Length(1, 256)
-      .WithMessage("Name has to be between 1 to 256 characters");
+      .WithMessage("Name has to be between 1 to 256 characters")
+      .Must(x => !PiiText.LooksPersonal(x))
+      .WithMessage("Name must not contain an email address or a phone / ID number");
     this.RuleFor(x => x.Description)
       .NotNull()
       .Length(1, 2048)
-      .WithMessage("Description has to be between 1 to 2048 characters");
+      .WithMessage("Description has to be between 1 to 2048 characters")
+      .Must(x => !PiiText.LooksPersonal(x))
+      .WithMessage("Description must not contain an email address or a phone / ID number");
     this.RuleFor(x => x.Amount).NotNull().GreaterThanOrEqualTo(0);
     this.RuleFor(x => x.Type).NotNull().DiscountTypeValid();
     // slot matchers mirror the cost policy API (null = wildcard)

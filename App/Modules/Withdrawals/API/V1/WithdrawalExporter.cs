@@ -4,10 +4,14 @@ using Domain.Withdrawal;
 
 namespace App.Modules.Withdrawals.API.V1;
 
+// RowFilter, when set, rewrites every row just before it is written — the
+// controller uses it to mask other users' personal data (user_email,
+// paynow_number) for the caller.
 public record PreparedWithdrawalExport(
   WithdrawalSearch Search,
   IReadOnlyList<Withdrawal> FirstPage,
-  IReadOnlyList<string> FirstReceiptLinks
+  IReadOnlyList<string> FirstReceiptLinks,
+  Func<WithdrawalExportRow, WithdrawalExportRow>? RowFilter = null
 );
 
 public interface IWithdrawalExporter
@@ -31,7 +35,8 @@ public interface IWithdrawalExporter
 
 public class WithdrawalExporter(
   IWithdrawalExportRepository repository,
-  IWithdrawalStorage storage
+  IWithdrawalStorage storage,
+  App.Modules.Pii.IPiiViewer? viewer = null
 ) : IWithdrawalExporter
 {
   public const int PageSize = 100;
@@ -76,7 +81,7 @@ public class WithdrawalExporter(
     var receiptLinks = export.FirstReceiptLinks;
     while (true)
     {
-      await this.WritePage(page, receiptLinks, writer, cancellationToken);
+      await this.WritePage(page, receiptLinks, export.RowFilter, writer, cancellationToken);
 
       await writer.FlushAsync();
       if (page.Count < PageSize)
@@ -103,6 +108,7 @@ public class WithdrawalExporter(
   private async Task WritePage(
     IReadOnlyList<Withdrawal> page,
     IReadOnlyList<string> receiptLinks,
+    Func<WithdrawalExportRow, WithdrawalExportRow>? rowFilter,
     TextWriter writer,
     CancellationToken cancellationToken
   )
@@ -111,7 +117,8 @@ public class WithdrawalExporter(
     for (var i = 0; i < page.Count; i++)
     {
       cancellationToken.ThrowIfCancellationRequested();
-      await writer.WriteAsync(WithdrawalCsv.Line(page[i].ToExportRow(receiptLinks[i])));
+      var row = page[i].ToExportRow(receiptLinks[i]);
+      await writer.WriteAsync(WithdrawalCsv.Line(rowFilter is null ? row : rowFilter(row)));
       await writer.WriteAsync(WithdrawalCsv.LineEnding);
     }
   }
@@ -134,6 +141,9 @@ public class WithdrawalExporter(
   private Task<Result<string>> GetReceiptLink(Withdrawal withdrawal)
   {
     var receipt = withdrawal.Principal.Complete?.Receipt;
+    // a receipt can show who was paid: not even signed for other people's rows
+    if (viewer != null && !viewer.SeesRaw(withdrawal.User.Id))
+      return Task.FromResult<Result<string>>("");
     return receipt is null
       ? Task.FromResult<Result<string>>("")
       : storage.Get(receipt, ReceiptLinkExpiry);

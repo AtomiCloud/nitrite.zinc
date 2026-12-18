@@ -24,6 +24,7 @@ public static class TransactionMapper
       Id = data.Id,
       CreatedAt = data.CreatedAt,
       Record = data.ToRecord(),
+      OwnerUserId = data.Wallet?.UserId,
     };
 
   public static Transaction ToDomain(this TransactionData data) =>

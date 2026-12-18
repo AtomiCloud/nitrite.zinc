@@ -75,7 +75,13 @@ public record WithdrawalPrincipalRes(
   WithdrawalRecordRes Record,
   WithdrawalCompleteRes? Complete,
   WithdrawalPayoutRes? Payout
-);
+)
+{
+  // server-only: the persisted owner the masking decision is made against;
+  // never serialised, so the wire shape is unchanged
+  [global::System.Text.Json.Serialization.JsonIgnore]
+  public string? OwnerUserId { get; init; }
+}
 
 // DEPRECATED: rollout-compat shape for GET Withdrawal/fee — use the Fee
 // controller's FeeSpecRes instead, which also carries the flat component

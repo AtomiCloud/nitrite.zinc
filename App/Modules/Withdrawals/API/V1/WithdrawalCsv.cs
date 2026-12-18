@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Domain.Pii;
 using Domain.Withdrawal;
 
 namespace App.Modules.Withdrawals.API.V1;
@@ -249,7 +250,7 @@ public static class WithdrawalCsv
       // permanent storage key; receipt_url next to it is a presigned link
       // that expires, so this is what survives in an archived CSV
       ReceiptKey = p.Complete?.Receipt ?? "",
-      RefundArns = JoinFragments(fragments, f => f.AcquirerReferenceNumber),
+      RefundArns = JoinFragments(fragments, f => ProviderRefs.Arn(f.AcquirerReferenceNumber)),
     };
   }
 

@@ -121,6 +121,73 @@ public class BookingServiceAttachTicketTests
   }
 
   [Fact]
+  public async Task AttachTicket_runs_the_audit_hook_inside_the_repair_after_the_update()
+  {
+    var booking = BookingWith(BookStatus.Completed, "old-key", "BN-1", "TN-1");
+    var repo = new FakeBookingRepository(booking);
+    var seen = new List<(int Updates, string? Ticket)>();
+
+    var result = await MakeService(repo)
+      .AttachTicket(
+        booking.Principal.Id,
+        null,
+        null,
+        new MemoryStream([1]),
+        repaired =>
+        {
+          seen.Add((repo.UpdateCalls, repaired.Complete.Ticket));
+          return Task.FromResult((Result<Unit>)new Unit());
+        }
+      );
+
+    result.IsSuccess().Should().BeTrue();
+    seen.Should().ContainSingle().Which.Should().Be((1, "file-id"), "the hook sees the already-updated booking");
+  }
+
+  [Fact]
+  public async Task AttachTicket_fails_when_the_audit_hook_fails_so_a_repair_is_never_reported_without_its_row()
+  {
+    var booking = BookingWith(BookStatus.Completed, "old-key", "BN-1", "TN-1");
+    var repo = new FakeBookingRepository(booking);
+
+    var result = await MakeService(repo)
+      .AttachTicket(
+        booking.Principal.Id,
+        null,
+        null,
+        new MemoryStream([1]),
+        _ => Task.FromResult((Result<Unit>)new InvalidOperationException("audit table unavailable"))
+      );
+
+    result.IsFailure().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task AttachTicket_never_runs_the_hook_for_a_booking_that_is_not_completed()
+  {
+    var booking = BookingWith(BookStatus.RequireManualIntervention, null, null, null);
+    var repo = new FakeBookingRepository(booking);
+    var ran = false;
+
+    var result = await MakeService(repo)
+      .AttachTicket(
+        booking.Principal.Id,
+        null,
+        null,
+        new MemoryStream([1]),
+        _ =>
+        {
+          ran = true;
+          return Task.FromResult((Result<Unit>)new Unit());
+        }
+      );
+
+    result.IsFailure().Should().BeTrue();
+    ran.Should().BeFalse();
+    repo.UpdateCalls.Should().Be(0);
+  }
+
+  [Fact]
   public async Task AttachTicket_backfills_missing_identifiers()
   {
     var booking = BookingWith(BookStatus.Completed, ticket: null, bookingNumber: null, ticketNumber: null);

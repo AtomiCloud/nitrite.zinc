@@ -52,7 +52,16 @@ public class PaymentRepository(MainDbContext db, ILogger<PaymentRepository> logg
         query = query.Where(x => x.LastUpdated >= search.LastUpdatedAfter);
 
       if (search.Status is not null)
-        query = query.Where(x => x.Status == search.Status);
+      {
+        // the same safe rule as the projection, applied BEFORE paging: a row matches
+        // the word staff see, so "UNRECOGNIZED" finds every row whose stored text is
+        // outside the vocabulary and a real status finds its rows case-insensitively
+        var wanted = PaymentVocabulary.Status(search.Status);
+        var known = PaymentVocabulary.KnownStatuses.ToArray();
+        query = wanted == PaymentVocabulary.Unrecognized
+          ? query.Where(x => !known.Contains(x.Status.Trim().ToUpper()) || x.Status.Trim().ToUpper() == wanted)
+          : query.Where(x => x.Status.Trim().ToUpper() == wanted);
+      }
 
       var result = await query
         .OrderByDescending(x => x.LastUpdated)

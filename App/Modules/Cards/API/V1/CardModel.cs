@@ -42,7 +42,7 @@ public static class CardMapper
     new(r.Id, r.BookingId, r.Status.ToString(), r.Amount, r.FailureReason, r.Attempts, r.UpdatedAt);
 
   public static CardChargeRes ToRes(this CardCharge c) =>
-    new(c.Id, c.BookingId, c.State.ToString(), c.Amount, c.CapturedAmount, c.DeclineCode, c.UpdatedAt);
+    new(c.Id, c.BookingId, c.State.ToString(), c.Amount, c.CapturedAmount, DeclineCodes.Safe(c.DeclineCode), c.UpdatedAt);
 
   public static CardRes ToRes(this SavedCard c, bool canReactivate) =>
     new(

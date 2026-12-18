@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using App.Modules.Cards.API.V1;
 using App.Modules.Payments.Airwallex;
+using App.Modules.Withdrawals.Data;
 using App.StartUp.Options;
 using App.StartUp.Services.Auth;
 using CSharp_Result;
@@ -201,6 +202,62 @@ public class CardRefundReviewTests
     var shown = Everything(log, r.FailureOrDefault());
     shown.Should().NotContain("4242").And.NotContain("jane.doe");
     ((RefundCreateFailedException)r.FailureOrDefault()!).Message.Should().Contain("400");
+  }
+
+  [Theory]
+  [InlineData("validation_error", "Airwallex rejected the refund (HTTP 400, validation_error)")]
+  [InlineData("jane_doe_4242", "Airwallex rejected the refund (HTTP 400, other)")]
+  public async Task The_stored_refund_diagnostic_holds_the_status_and_a_known_code_but_never_the_gateway_message(string code, string expected)
+  {
+    var log = new Captured();
+    var body = $$"""{"code":"{{code}}","message":"{{Secret}}","details":[{"x":"{{Secret}}"}]}""";
+    var client = new AirWallexClient(new Factory(new Handler(_ => Reply(body, HttpStatusCode.BadRequest))), new Login(), log);
+
+    var r = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "ssr_1", PaymentIntentId = "int_1", Amount = 1, Reason = "x" });
+
+    var failure = (RefundCreateFailedException)r.FailureOrDefault()!;
+    failure.Diagnostic.Should().Be(expected);
+    failure.Diagnostic.Should().NotContain("4242").And.NotContain("jane");
+  }
+
+  [Fact]
+  public async Task A_non_json_refund_rejection_stores_the_status_only()
+  {
+    var client = new AirWallexClient(new Factory(new Handler(_ => Reply($"<html>{Secret}</html>", HttpStatusCode.BadGateway))), new Login(), new Captured());
+
+    var r = await client.CreateRefund(new AirwallexCreateRefundReq { RequestId = "ssr_1", PaymentIntentId = "int_1", Amount = 1, Reason = "x" });
+
+    ((RefundCreateFailedException)r.FailureOrDefault()!).Diagnostic.Should().Be("Airwallex rejected the refund (HTTP 502)");
+  }
+
+  [Fact]
+  public async Task A_refund_lookup_with_a_malformed_arn_still_settles_and_just_drops_the_arn()
+  {
+    var body = """{"id":"rf_1","status":"SETTLED","amount":1,"acquirer_reference_number":"ARN jane.doe@example.com"}""";
+    var gateway = new AirwallexRefundGateway(new AirWallexClient(new Factory(new Handler(_ => Reply(body, HttpStatusCode.OK))), new Login(), new Captured()));
+
+    var r = (await gateway.GetRefundStatus("rf_1")).SuccessOrDefault()!;
+
+    r.Outcome.ToString().Should().Be("Settled");
+    r.AcquirerReferenceNumber.Should().BeNull();
+  }
+
+  [Theory]
+  [InlineData("ACCEPTED", "ACCEPTED", "InFlight")]
+  [InlineData("received", "RECEIVED", "InFlight")]
+  [InlineData("ACCEPTED_FOR jane.doe@example.com 4242424242424242", "UNRECOGNIZED", "InFlight")]
+  [InlineData("SETTLED", "SETTLED", "Settled")]
+  [InlineData("FAILED", "FAILED", "Failed")]
+  public async Task The_refund_lookup_keeps_only_a_fixed_progress_word_and_never_the_gateways_text(string status, string expectedWord, string expectedOutcome)
+  {
+    var body = $$"""{"id":"rf_1","status":"{{status}}","amount":1,"acquirer_reference_number":"ARN1"}""";
+    var gateway = new AirwallexRefundGateway(new AirWallexClient(new Factory(new Handler(_ => Reply(body, HttpStatusCode.OK))), new Login(), new Captured()));
+
+    var r = (await gateway.GetRefundStatus("rf_1")).SuccessOrDefault()!;
+
+    r.GatewayStatus.Should().Be(expectedWord);
+    r.Outcome.ToString().Should().Be(expectedOutcome);
+    r.GatewayStatus.Should().NotContain("jane").And.NotContain("4242");
   }
 
   [Fact]

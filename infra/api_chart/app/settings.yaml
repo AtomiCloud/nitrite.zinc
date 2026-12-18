@@ -310,3 +310,11 @@ Auth:
       ClockSkew: 0
       ValidateLifetime: true
       ValidateIssuerSigningKey: true
+
+# PII audit (optional). ReferenceKey: set from a secret in every real landscape.
+# KnownProxies / KnownNetworks: our ingress, e.g. ['10.42.0.0/16']; X-Forwarded-For
+# is honoured only from these peers (empty = trust nobody).
+Pii:
+  ReferenceKey: ''
+  KnownProxies: []
+  KnownNetworks: []

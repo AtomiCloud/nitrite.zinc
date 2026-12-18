@@ -6,6 +6,7 @@ using App.Utility;
 using Domain.Booking;
 using Domain.Card;
 using Domain.Passenger;
+using Domain.Pii;
 using Domain.Timings;
 
 namespace App.Modules.Bookings.API.V1;
@@ -309,6 +310,7 @@ public static class BookingMapper
     new(id, r.Amount, r.Currency);
 
   public static KtmbCostMissingRes ToRes(this BookingKtmbCostMissing m) =>
+    // tin-only worklists: the raw payload, exactly as before
     new(m.Id, m.BookingNo, m.TicketNo, m.CompletedAt.ToUtc());
 
   // KTMB MYR -> SGD FX rate
@@ -463,7 +465,14 @@ public static class BookingMapper
 
 public static class BookingKtmbCheckApiMapper
 {
+  // the staff view: error text is limited to our own fixed messages
   public static BookingKtmbCheckRes ToRes(this BookingKtmbCheck c) =>
+    c.Project(SafeCheckError(c.Error), true);
+
+  // the machine route (tin reports the result): its own text, unchanged
+  public static BookingKtmbCheckRes ToMachineRes(this BookingKtmbCheck c) => c.Project(c.Error, false);
+
+  private static BookingKtmbCheckRes Project(this BookingKtmbCheck c, string? error, bool safeRefs) =>
     new(
       c.Id,
       c.BookingId,
@@ -471,12 +480,22 @@ public static class BookingKtmbCheckApiMapper
       c.RequestedAt,
       c.RequestedBy,
       c.CheckedAt,
-      c.KtmbBookingNo,
-      c.KtmbTicketNo,
+      safeRefs ? ProviderRefs.BookingNo(c.KtmbBookingNo) : c.KtmbBookingNo,
+      safeRefs ? ProviderRefs.TicketNo(c.KtmbTicketNo) : c.KtmbTicketNo,
       c.ClaimedByBookingId,
       c.ClaimedByBookingId != null && c.ClaimedByBookingId == c.BookingId,
-      c.Error
+      error
     );
+
+  public const string CheckFailed = "The check could not be completed; see the operator logs";
+
+  // tin writes the error as free text (it can quote what KTMB said: names,
+  // numbers, identifiers). Staff only ever get one of OUR fixed messages;
+  // every other stored value, old or new, becomes the generic one.
+  private static readonly string[] OwnMessages = ["Could not queue the check for tin; try again"];
+
+  private static string? SafeCheckError(string? error) =>
+    string.IsNullOrEmpty(error) ? null : OwnMessages.Contains(error) ? error : CheckFailed;
 
   public static BookingKtmbCheckResult ToDomain(this BookingKtmbCheckResultReq r) =>
     new()

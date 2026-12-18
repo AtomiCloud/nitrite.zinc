@@ -77,6 +77,10 @@ public record WithdrawalPrincipal
   public required WithdrawalComplete? Complete { get; init; }
 
   public required WithdrawalPayout? Payout { get; init; }
+
+  // the persisted owner (wallet owner) of this withdrawal; the API layer masks
+  // personal data against it. Null = unknown, which is treated as "not yours".
+  public string? OwnerUserId { get; init; }
 }
 
 public record WithdrawalStatus

@@ -1,5 +1,6 @@
 using App.StartUp.Database;
 using CSharp_Result;
+using Domain.Pii;
 using Domain.Withdrawal;
 using Microsoft.EntityFrameworkCore;
 
@@ -361,8 +362,9 @@ public class WithdrawalRefundRepository(
   {
     try
     {
-      var status = gatewayStatus.Length > 32 ? gatewayStatus[..32] : gatewayStatus;
-      var arn = string.IsNullOrWhiteSpace(acquirerReferenceNumber) ? null : acquirerReferenceNumber;
+      // only the fixed vocabulary is stored, never the gateway's own text
+      var status = RefundProgress.Normalize(gatewayStatus);
+      var arn = ProviderRefs.Arn(acquirerReferenceNumber);
       var created = (byte)RefundFragmentStatus.Created;
       // One conditional, column-only UPDATE: a whole-row save from a tracked
       // (possibly stale) entity could write Created/null SettledAt back over a

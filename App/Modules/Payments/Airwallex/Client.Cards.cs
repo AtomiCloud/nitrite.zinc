@@ -75,6 +75,8 @@ public partial class AirWallexClient
   private static Exception? SafeInner(Exception? e) =>
     e is HttpRequestException or OperationCanceledException or TimeoutException ? e : null;
 
+  internal static bool IsKnownCode(string code) => KnownCodes.Contains(code);
+
   private static string? SafeCode(string? code) => code == null ? null : KnownCodes.Contains(code) ? code : "other";
 
   private async Task<Result<T>> CardCall<T>(

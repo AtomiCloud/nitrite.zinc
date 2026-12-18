@@ -2,6 +2,7 @@ using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
+using App.Modules.Pii;
 using App.Modules.Timings.API.V1;
 using App.StartUp.Options;
 using App.StartUp.Registry;
@@ -13,6 +14,7 @@ using Domain;
 using Domain.Booking;
 using Domain.Card;
 using Domain.Cost;
+using Domain.Discount;
 using Domain.Schedule;
 using Domain.Timings;
 using Domain.User;
@@ -55,6 +57,14 @@ public class BookingController(
   IAuthHelper helper
 ) : AtomiControllerBase(helper)
 {
+  // the booking filters / sorts that read masked passenger data
+  private static (string Field, bool Used)[] HiddenBookingFields(SearchBookingQuery q) =>
+  [
+    (nameof(q.PassportNumber), !string.IsNullOrEmpty(q.PassportNumber)),
+    (nameof(q.PassengerName), !string.IsNullOrEmpty(q.PassengerName)),
+    (nameof(q.SortBy), q.SortBy is "PassengerName" or "PassportNumber"),
+  ];
+
   [Authorize, HttpGet]
   public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> Search(
     [FromQuery] SearchBookingQuery query
@@ -66,6 +76,7 @@ public class BookingController(
         AuthRoles.Admin,
         AuthRoles.Tin
       )
+      .ThenAwait(_ => Task.FromResult(this.GuardHiddenFields(query.UserId, HiddenBookingFields(query))))
       .ThenAwait(_ =>
         bookingSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchBookingQuery")
       )
@@ -88,6 +99,7 @@ public class BookingController(
         AuthRoles.Admin,
         AuthRoles.Tin
       )
+      .ThenAwait(_ => Task.FromResult(this.GuardHiddenFields(query.UserId, HiddenBookingFields(query))))
       .ThenAwait(_ =>
         bookingSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchBookingQuery")
       )
@@ -135,7 +147,8 @@ public class BookingController(
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpGet("analysis")]
   public async Task<ActionResult<BookingAnalysisRes>> Analysis(
     [FromQuery] BookingAnalysisQueryReq query,
-    [FromServices] BookingAnalysisQueryReqValidator analysisValidator
+    [FromServices] BookingAnalysisQueryReqValidator analysisValidator,
+    [FromServices] IDiscountService? discounts = null
   )
   {
     // non-owners only see history from RangeClamp.NonOwnerFloor onward — a
@@ -146,6 +159,11 @@ public class BookingController(
         analysisRepo.Analyze(q.ToDomain().ClampHistory(this.HasRoleIgnoreCase(AuthRoles.Owner)))
       )
       .Then(a => a.ToRes(), Errors.MapAll);
+    if (x.IsSuccess())
+    {
+      // discount names in the component rows: only those of discounts not aimed at users
+      x = x.SuccessOrDefault()!.WithPublicDiscountNames(await PublicDiscountNames(discounts)).ToResult();
+    }
     return this.ReturnResult(x);
   }
 
@@ -425,7 +443,7 @@ public class BookingController(
     var x = await ktmbCheckResultValidator
       .ValidateAsyncResult(req, "Invalid BookingKtmbCheckResultReq")
       .ThenAwait(r => ktmbCheckService.Record(checkId, r.ToDomain()))
-      .Then(x => x?.ToRes(), Errors.MapAll);
+      .Then(x => x?.ToMachineRes(), Errors.MapAll);
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("KTMB check not found", typeof(BookingKtmbCheck), checkId.ToString())
@@ -695,6 +713,7 @@ public class BookingController(
     string? ticketNo = null
   )
   {
+    // tin's machine route: no shape check here, a paid ticket must always be recorded
     using var stream = new MemoryStream();
     await file.CopyToAsync(stream);
     logger.LogInformation("Stream Size: {StreamSize}", stream.Length);
@@ -824,11 +843,25 @@ public class BookingController(
     return this.Refund(id);
   }
 
+  // names of the discounts that may be shown to anyone: existing and not aimed at users
+  private static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
+  {
+    var names = new HashSet<string>();
+    if (discounts == null)
+      return names;
+    var all = await discounts.Search(new DiscountSearch());
+    if (all.IsSuccess())
+      foreach (var d in all.SuccessOrDefault()!.Where(d => !DiscountPrivacy.IsUserTargeted(d.Target)))
+        names.Add(d.Record.Name);
+    return names;
+  }
+
   [Authorize, HttpPost("{userId}/quote-lines")]
   public async Task<ActionResult<BookingLinesQuote>> QuoteLines(
     string userId, [FromBody] BookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
-    [FromServices] IOptions<BookingOption> bookingOptions)
+    [FromServices] IOptions<BookingOption> bookingOptions,
+    [FromServices] IDiscountService? discounts = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -837,6 +870,16 @@ public class BookingController(
       .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
         bookingOptions.Value.MaxLinesPerSubmit));
+    // a quote made on behalf of someone else never shows that user's targeted discount names
+    if (this.Sub() != userId)
+    {
+      var names = await PublicDiscountNames(discounts);
+      result = result.IsSuccess()
+        ? result.SuccessOrDefault()!.HideDiscountNames(names).ToResult()
+        : result.FailureOrDefault() is BookingSubmitException bse
+          ? (Result<BookingLinesQuote>)bse.HideDiscountNames(names)
+          : result;
+    }
     return this.ReturnResult(result);
   }
 
@@ -845,7 +888,8 @@ public class BookingController(
     string userId, [FromBody] SubmitBookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
-    [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey)
+    [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+    [FromServices] IDiscountService? discounts = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -864,6 +908,9 @@ public class BookingController(
         new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
         bookingOptions.Value.MaxLinesPerSubmit));
+    // the failure's price lines (price_changed ...) follow the same rule when quoting for someone else
+    if (this.Sub() != userId && result.FailureOrDefault() is BookingSubmitException bse)
+      result = (Result<BookingSubmitResponse>)bse.HideDiscountNames(await PublicDiscountNames(discounts));
     return this.ReturnResult(result);
   }
 

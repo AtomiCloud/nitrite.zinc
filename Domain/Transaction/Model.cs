@@ -115,6 +115,9 @@ public record TransactionPrincipal
   public required Guid Id { get; init; }
   public required DateTime CreatedAt { get; init; }
   public required TransactionRecord Record { get; init; }
+
+  // the persisted wallet owner; personal data in the text is hidden from everyone else
+  public string? OwnerUserId { get; init; }
 }
 
 public record TransactionRecord

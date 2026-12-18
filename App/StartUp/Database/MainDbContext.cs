@@ -6,6 +6,7 @@ using App.Modules.Invoices.Data;
 using App.Modules.Milestones.Data;
 using App.Modules.Passengers.Data;
 using App.Modules.Payments.Data;
+using App.Modules.Pii.Data;
 using App.Modules.Schedules.Data;
 using App.Modules.Timings.Data;
 using App.Modules.Transactions.Data;
@@ -98,6 +99,9 @@ public class MainDbContext(
   public DbSet<BookingStatData> BookingStats { get; set; }
 
   public DbSet<MilestoneData> Milestones { get; set; }
+
+  // append-only audit of staff PII reveal attempts (a DB trigger blocks UPDATE/DELETE)
+  public DbSet<PiiRevealAuditData> PiiRevealAudits { get; set; }
 
   public DbSet<PrioritySettingsData> PrioritySettings { get; set; }
 
@@ -212,6 +216,12 @@ public class MainDbContext(
 
     var milestone = modelBuilder.Entity<MilestoneData>();
     milestone.HasIndex(x => x.Date);
+
+    var piiAudit = modelBuilder.Entity<PiiRevealAuditData>();
+    // rate limiting reads (actor, time); the audit page filters by subject / actor / time
+    piiAudit.HasIndex(x => new { x.ActorUserId, x.CreatedAt });
+    piiAudit.HasIndex(x => new { x.SubjectUserId, x.CreatedAt });
+    piiAudit.HasIndex(x => x.CreatedAt);
 
     var timings = modelBuilder.Entity<TimingData>();
     timings.HasData(

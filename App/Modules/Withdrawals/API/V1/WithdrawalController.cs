@@ -3,6 +3,7 @@ using System.Text;
 using App.Error.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
+using App.Modules.Pii;
 using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
@@ -113,7 +114,12 @@ public class WithdrawalController(
       );
       if (preparedResult.IsFailure())
         return this.ReturnUnitResult((Result<Unit>)preparedResult.FailureOrDefault());
-      prepared = preparedResult.SuccessOrDefault();
+      var viewer = this.Sub();
+      // other users' email / PayNow number are masked in the file; user_id stays
+      prepared = preparedResult.SuccessOrDefault() with
+      {
+        RowFilter = this.CallerIsTin() ? null : row => row.For(viewer),
+      };
     }
     catch (OperationCanceledException) when (this.HttpContext.RequestAborted.IsCancellationRequested)
     {

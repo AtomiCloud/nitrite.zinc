@@ -1,0 +1,4 @@
+# The PII HTTP tests keep several named replies side by side (admin / owner / machine)
+# and read them as `admin.Body`; deconstructing them would hide who is who.
+[*.cs]
+dotnet_diagnostic.IDE0042.severity = none

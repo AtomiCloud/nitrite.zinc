@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Pii;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
@@ -34,8 +35,34 @@ public class DiscountController(
     var x = await searchQueryValidator
       .ValidateAsyncResult(query, "Invalid DiscountSearchQuery")
       .Then(x => x.ToDomain(), Errors.MapNone)
+      // the database never sees a text term for a caller that gets masked rows: it would
+      // match the raw stored text (a partial email or passport confirms a hidden value)
+      .Then(q => this.CallerIsTin() ? q : q with { Search = null }, Errors.MapNone)
       .ThenAwait(q => service.Search(q))
-      .Then(x => x.Select(u => u.ToRes()), Errors.MapNone);
+      .Then(
+        x =>
+        {
+          var rows = x.Select(u => u.ToRes()).ToArray();
+          // A text search matches only what the caller may READ: the masked projection
+          // (fixed text for targeted discounts, emails / passports / phones masked), never
+          // the stored text. Tin keeps the raw search.
+          if (!string.IsNullOrWhiteSpace(query.Search) && !this.CallerIsTin())
+          {
+            var me = this.Sub();
+            var term = query.Search.Trim();
+            rows = rows
+              .Where(d =>
+              {
+                var shown = d.For(me);
+                return shown.Record.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                  || shown.Record.Description.Contains(term, StringComparison.OrdinalIgnoreCase);
+              })
+              .ToArray();
+          }
+          return rows.AsEnumerable();
+        },
+        Errors.MapNone
+      );
     return this.ReturnResult(x);
   }
 

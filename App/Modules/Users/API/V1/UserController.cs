@@ -53,8 +53,8 @@ public class UserController(
     [FromQuery] SearchUserQuery query
   )
   {
-    var x = await userSearchQueryValidator
-      .ValidateAsyncResult(query, "Invalid SearchUserQuery")
+    var x = await Task.FromResult(this.GuardHiddenFields(null, (nameof(query.Email), !string.IsNullOrEmpty(query.Email))))
+      .ThenAwait(_ => userSearchQueryValidator.ValidateAsyncResult(query, "Invalid SearchUserQuery"))
       .ThenAwait(q => service.Search(q.ToDomain()))
       .Then(x => x.Select(u => u.ToRes()).ToResult());
     return this.ReturnResult(x);

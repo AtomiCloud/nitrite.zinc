@@ -232,6 +232,20 @@ public class AirwallexCardPaymentGatewayTests
     o.MustVoid.Should().BeFalse();
   }
 
+  [Fact]
+  public async Task AnUnknownProviderDeclineCodeBecomesOtherAndNeverTravelsOn()
+  {
+    // Arrange: the code field carries free text with personal details
+    var (g, _) = Make(_ =>
+      Json(Intent("REQUIRES_PAYMENT_METHOD", attempt: """{"status":"FAILED","failure_code":"Declined for JANE DOE 4242424242424242"}"""))
+    );
+    // Act
+    var o = await g.Authorize(Req());
+    // Assert
+    o.Kind.Should().Be(CardAuthKind.Declined);
+    o.Code.Should().Be("other");
+  }
+
   public static TheoryData<string> ADeclineDeliveredAsAnHttpErrorIsADeclineData =>
     new()
     {
