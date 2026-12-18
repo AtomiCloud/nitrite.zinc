@@ -40,7 +40,6 @@ public class LogtoUserDeletionJobs(
   MainDbContext db,
   ILogtoUserClient client,
   IOptions<LogtoUserDeletionOption> options,
-  TimeProvider clock,
   ILogger<LogtoUserDeletionJobs> logger
 ) : ILogtoUserDeletionJobs
 {
@@ -49,11 +48,16 @@ public class LogtoUserDeletionJobs(
   // longer than a token request + a delete at their 15 s timeouts, shorter than the worker interval
   public static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
 
-  public static DateTime NextAttempt(DateTime now, int attemptsSoFar) =>
-    now.AddMinutes(Math.Min(Math.Pow(2, Math.Min(attemptsSoFar + 1, 10)), MaxBackoffMinutes));
+  // minutes to wait after the (attemptsSoFar+1)th failed attempt: 2, 4, 8 ... capped
+  public static int BackoffMinutes(int attemptsSoFar) =>
+    (int)Math.Min(Math.Pow(2, Math.Min(attemptsSoFar + 1, 10)), MaxBackoffMinutes);
 
   // test seam: runs after the due jobs were read and before the first one is claimed (a "stale snapshot")
   public Func<LogtoUserDeletionJobData, Task>? AfterRead { get; set; }
+
+  // EVERY time decision (due, lease, back-off, created/done stamps) is taken by the DATABASE clock
+  // (now() inside the statement), never by a pod's wall clock: pods with skewed clocks can neither steal
+  // a live lease early nor push NextAttemptAt/ClaimedUntil far into the future.
 
   // ONE atomic statement on the caller's transaction (unique index on LogtoUserId): the job exists
   // iff the erasure commits, and a second enqueue for the same user changes nothing.
@@ -61,21 +65,23 @@ public class LogtoUserDeletionJobs(
   {
     try
     {
-      var now = clock.GetUtcNow().UtcDateTime;
       await db.Database.ExecuteSqlRawAsync(
         "INSERT INTO \"LogtoUserDeletionJobs\" (\"Id\", \"LogtoUserId\", \"Attempts\", \"CreatedAt\") "
-          + "VALUES ({0}, {1}, 0, {2}) ON CONFLICT (\"LogtoUserId\") DO NOTHING",
+          + "VALUES ({0}, {1}, 0, now()) ON CONFLICT (\"LogtoUserId\") DO NOTHING",
         Guid.NewGuid(),
-        userId,
-        now
+        userId
       );
       return new Unit();
     }
     catch (Exception e)
     {
-      logger.LogError("Failed to queue a Logto user deletion ({Type})", e.GetType().Name);
+      // The driver's exception can carry the failing value or SQL; the caller (the transaction manager)
+      // logs the failure it gets back in full. So hand back a SANITIZED failure (type only, no message,
+      // no inner exception). Returning a failure still makes the erasure transaction roll back.
+      var type = e.GetType().Name;
+      logger.LogError("Failed to queue a Logto user deletion ({Type})", type);
       db.ChangeTracker.Clear();
-      return e;
+      return new ApplicationException($"Failed to queue a Logto user deletion ({type})");
     }
   }
 
@@ -86,15 +92,14 @@ public class LogtoUserDeletionJobs(
       return 0;
     try
     {
-      var due = clock.GetUtcNow().UtcDateTime;
       // due, unleased jobs only, longest-waiting first
       var jobs = await db
-        .LogtoUserDeletionJobs.AsNoTracking()
-        .Where(j =>
-          j.DoneAt == null
-          && (j.NextAttemptAt == null || j.NextAttemptAt <= due)
-          && (j.ClaimedUntil == null || j.ClaimedUntil <= due)
+        .LogtoUserDeletionJobs.FromSqlRaw(
+          "SELECT * FROM \"LogtoUserDeletionJobs\" WHERE \"DoneAt\" IS NULL "
+            + "AND (\"NextAttemptAt\" IS NULL OR \"NextAttemptAt\" <= now()) "
+            + "AND (\"ClaimedUntil\" IS NULL OR \"ClaimedUntil\" <= now())"
         )
+        .AsNoTracking()
         .OrderBy(j => j.NextAttemptAt ?? j.CreatedAt)
         .Take(limit)
         .ToListAsync(ct);
@@ -109,21 +114,15 @@ public class LogtoUserDeletionJobs(
         // CLAIM (compare-and-set on what we read): only the pod whose UPDATE matches calls Logto. A
         // peer that completed, backed off or claimed this job since we read it makes this match
         // nothing, so a stale snapshot never reaches Logto.
-        var now = clock.GetUtcNow().UtcDateTime;
         var token = Guid.NewGuid();
-        var until = now + Lease;
-        var claimed = await db
-          .LogtoUserDeletionJobs.Where(x =>
-            x.Id == j.Id
-            && x.DoneAt == null
-            && x.Attempts == j.Attempts
-            && (x.NextAttemptAt == null || x.NextAttemptAt <= now)
-            && (x.ClaimedUntil == null || x.ClaimedUntil <= now)
-          )
-          .ExecuteUpdateAsync(
-            s => s.SetProperty(x => x.ClaimedUntil, until).SetProperty(x => x.ClaimToken, token),
-            ct
-          );
+        var claimed = await db.Database.ExecuteSqlRawAsync(
+          "UPDATE \"LogtoUserDeletionJobs\" SET \"ClaimedUntil\" = now() + make_interval(secs => {0}), \"ClaimToken\" = {1} "
+            + "WHERE \"Id\" = {2} AND \"DoneAt\" IS NULL AND \"Attempts\" = {3} "
+            + "AND (\"NextAttemptAt\" IS NULL OR \"NextAttemptAt\" <= now()) "
+            + "AND (\"ClaimedUntil\" IS NULL OR \"ClaimedUntil\" <= now())",
+          [(int)Lease.TotalSeconds, token, j.Id, j.Attempts],
+          ct
+        );
         if (claimed == 0)
           continue;
 
@@ -140,18 +139,14 @@ public class LogtoUserDeletionJobs(
         }
         if (r.Done)
         {
-          var finished = clock.GetUtcNow().UtcDateTime;
-          // confirmed gone: always correct to record, whoever holds the lease now
-          var marked = await db
-            .LogtoUserDeletionJobs.Where(x => x.Id == j.Id && x.DoneAt == null)
-            .ExecuteUpdateAsync(
-              s =>
-                s.SetProperty(x => x.DoneAt, finished)
-                  .SetProperty(x => x.LastError, (string?)null)
-                  .SetProperty(x => x.ClaimedUntil, (DateTime?)null)
-                  .SetProperty(x => x.ClaimToken, (Guid?)null),
-              ct
-            );
+          // confirmed gone: monotonic and always correct to record, whoever holds the lease now (a
+          // duplicate DELETE after an expired lease is harmless: success and 404 both mean done)
+          var marked = await db.Database.ExecuteSqlRawAsync(
+            "UPDATE \"LogtoUserDeletionJobs\" SET \"DoneAt\" = now(), \"LastError\" = NULL, \"ClaimedUntil\" = NULL, \"ClaimToken\" = NULL "
+              + "WHERE \"Id\" = {0} AND \"DoneAt\" IS NULL",
+            [j.Id],
+            ct
+          );
           if (marked > 0)
             done++;
         }
@@ -159,20 +154,16 @@ public class LogtoUserDeletionJobs(
         {
           failed++;
           var msg = r.Detail.Length > 64 ? r.Detail[..64] : r.Detail;
-          // back-off from the value we CLAIMED (not a stale read) and from when the attempt FAILED
-          var next = NextAttempt(clock.GetUtcNow().UtcDateTime, j.Attempts);
-          // only the lease holder writes the outcome
-          await db
-            .LogtoUserDeletionJobs.Where(x => x.Id == j.Id && x.DoneAt == null && x.ClaimToken == token)
-            .ExecuteUpdateAsync(
-              s =>
-                s.SetProperty(x => x.Attempts, j.Attempts + 1)
-                  .SetProperty(x => x.LastError, msg)
-                  .SetProperty(x => x.NextAttemptAt, next)
-                  .SetProperty(x => x.ClaimedUntil, (DateTime?)null)
-                  .SetProperty(x => x.ClaimToken, (Guid?)null),
-              ct
-            );
+          // only the lease holder writes a failure (ClaimToken fence): a stale failure from a pod whose
+          // lease expired can neither bump the attempts nor reset a peer's lease or back-off. The
+          // back-off starts at the DATABASE's now() and is sized from the claimed attempt count.
+          await db.Database.ExecuteSqlRawAsync(
+            "UPDATE \"LogtoUserDeletionJobs\" SET \"Attempts\" = {0}, \"LastError\" = {1}, "
+              + "\"NextAttemptAt\" = now() + make_interval(mins => {2}), \"ClaimedUntil\" = NULL, \"ClaimToken\" = NULL "
+              + "WHERE \"Id\" = {3} AND \"DoneAt\" IS NULL AND \"ClaimToken\" = {4}",
+            [j.Attempts + 1, msg, BackoffMinutes(j.Attempts), j.Id, token],
+            ct
+          );
         }
       }
       if (failed > 0)

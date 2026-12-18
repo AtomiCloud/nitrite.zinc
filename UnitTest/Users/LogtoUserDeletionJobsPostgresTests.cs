@@ -58,13 +58,6 @@ public class LogtoUserDeletionJobsPostgresTests
     );
   }
 
-  internal sealed class Clock(DateTimeOffset start) : TimeProvider
-  {
-    public DateTimeOffset Now { get; set; } = start;
-
-    public override DateTimeOffset GetUtcNow() => this.Now;
-  }
-
   internal sealed class FakeClient(Func<string, LogtoDeleteOutcome> answer) : ILogtoUserClient
   {
     public List<string> Calls { get; } = [];
@@ -89,20 +82,42 @@ public class LogtoUserDeletionJobsPostgresTests
       this.Lines.Add(f(state, e) + (e?.ToString() ?? ""));
   }
 
-  internal static readonly DateTimeOffset T0 = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+  // the DATABASE's clock: the only clock the job logic uses
+  internal static async Task<DateTime> DbNow()
+  {
+    await using var c = NewDb();
+    return (await c.Database.SqlQueryRaw<DateTime>("SELECT now() AS \"Value\"").ToListAsync())[0];
+  }
+
+  internal static async Task Sql(string sql, params object[] args)
+  {
+    await using var c = NewDb();
+    await c.Database.ExecuteSqlRawAsync(sql, args);
+  }
+
+  internal static Task MakeDue(string id) =>
+    Sql("UPDATE \"LogtoUserDeletionJobs\" SET \"NextAttemptAt\" = now() - interval '1 second' WHERE \"LogtoUserId\" = {0}", id);
+
+  internal static Task ExpireLease(string id) =>
+    Sql("UPDATE \"LogtoUserDeletionJobs\" SET \"ClaimedUntil\" = now() - interval '1 second' WHERE \"LogtoUserId\" = {0}", id);
+
+  // a stamp written from the database's now() lands between the DB time read just before and just after
+  internal static void ShouldBeNear(DateTime? actual, DateTime before, DateTime after, TimeSpan offset)
+  {
+    actual.Should().NotBeNull();
+    actual!.Value.Should().BeOnOrAfter(before + offset - TimeSpan.FromSeconds(1)).And.BeOnOrBefore(after + offset + TimeSpan.FromSeconds(1));
+  }
 
   internal static LogtoUserDeletionJobs Jobs(
     MainDbContext db,
     ILogtoUserClient client,
     bool enabled = true,
-    Clock? clock = null,
     ILogger<LogtoUserDeletionJobs>? log = null
   ) =>
     new(
       db,
       client,
       Options.Create(new LogtoUserDeletionOption { Enabled = enabled }),
-      clock ?? new Clock(T0),
       log ?? NullLogger<LogtoUserDeletionJobs>.Instance
     );
 
@@ -167,34 +182,54 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var db = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
     var client = new FakeClient(_ => new LogtoDeleteOutcome(false, "http_500"));
-    var jobs = Jobs(db, client, clock: clock);
+    var jobs = Jobs(db, client);
     await jobs.Enqueue(id);
 
+    var before = await DbNow();
     (await jobs.Drain(10)).Should().Be(0);
+    var after = await DbNow();
     var first = (await Row(id))!;
     first.DoneAt.Should().BeNull();
     first.Attempts.Should().Be(1);
     first.LastError.Should().Be("http_500");
-    first.NextAttemptAt.Should().Be(T0.UtcDateTime.AddMinutes(2));
+    ShouldBeNear(first.NextAttemptAt, before, after, TimeSpan.FromMinutes(2));
 
     // not due yet: no second call
     await jobs.Drain(10);
     client.Calls.Should().HaveCount(1);
 
-    clock.Now = T0.AddMinutes(3);
+    await MakeDue(id);
+    before = await DbNow();
     await jobs.Drain(10);
+    after = await DbNow();
     var second = (await Row(id))!;
     second.Attempts.Should().Be(2);
-    second.NextAttemptAt.Should().Be(T0.UtcDateTime.AddMinutes(3).AddMinutes(4));
+    ShouldBeNear(second.NextAttemptAt, before, after, TimeSpan.FromMinutes(4));
     client.Calls.Should().HaveCount(2);
   }
 
   [Fact]
-  public async Task The_back_off_is_capped()
+  public void The_back_off_doubles_and_is_capped()
   {
-    LogtoUserDeletionJobs.NextAttempt(T0.UtcDateTime, 30).Should().Be(T0.UtcDateTime.AddMinutes(60));
+    LogtoUserDeletionJobs.BackoffMinutes(0).Should().Be(2);
+    LogtoUserDeletionJobs.BackoffMinutes(1).Should().Be(4);
+    LogtoUserDeletionJobs.BackoffMinutes(4).Should().Be(32);
+    LogtoUserDeletionJobs.BackoffMinutes(5).Should().Be(60);
+    LogtoUserDeletionJobs.BackoffMinutes(30).Should().Be(60);
+  }
+
+  [Fact]
+  public void No_pod_clock_is_an_input_to_the_job_logic()
+  {
+    // due checks, leases and back-off are the database's now(): the job takes no TimeProvider at all, so a
+    // skewed or far-future pod clock can neither steal a live lease nor push a stamp out of bounds
+    typeof(LogtoUserDeletionJobs)
+      .GetConstructors()
+      .Single()
+      .GetParameters()
+      .Should()
+      .NotContain(p => p.ParameterType == typeof(TimeProvider));
   }
 
   [Fact]
@@ -204,15 +239,14 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var db = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
     var ok = false;
     var client = new FakeClient(_ => ok ? new LogtoDeleteOutcome(true, "http_204") : new LogtoDeleteOutcome(false, "timeout"));
-    var jobs = Jobs(db, client, clock: clock);
+    var jobs = Jobs(db, client);
     await jobs.Enqueue(id);
     await jobs.Drain(10);
 
     ok = true;
-    clock.Now = T0.AddHours(1);
+    await MakeDue(id);
     (await jobs.Drain(10)).Should().Be(1);
 
     var row = (await Row(id))!;
@@ -221,30 +255,29 @@ public class LogtoUserDeletionJobsPostgresTests
   }
 
   [Fact]
-  public async Task Back_off_counts_from_when_the_attempt_failed_not_from_the_batch_start()
+  public async Task Back_off_starts_at_the_database_time_of_the_failure_not_at_the_batch_start()
   {
     if (Conn == null)
       return;
     await using var db = await FreshDb();
-    var clock = new Clock(T0);
     var first = NewId();
     var second = NewId();
-    // the first job takes 3 minutes; the second fails right after it
     var client = new FakeClient(u =>
     {
       if (u == first)
-        clock.Now = clock.Now.AddMinutes(3);
+        Thread.Sleep(3000); // the first job is slow; the second fails right after it
       return new LogtoDeleteOutcome(false, "http_500");
     });
-    var jobs = Jobs(db, client, clock: clock);
+    var jobs = Jobs(db, client);
     await jobs.Enqueue(first);
     await jobs.Enqueue(second);
 
     await jobs.Drain(10);
+    var after = await DbNow();
 
     var late = (await Row(second))!;
-    late.NextAttemptAt.Should().BeAfter(clock.Now.UtcDateTime, "a retry is never due before the back-off has elapsed");
-    late.NextAttemptAt.Should().Be(clock.Now.UtcDateTime.AddMinutes(2));
+    late.NextAttemptAt.Should().BeAfter(after.AddMinutes(2) - TimeSpan.FromSeconds(2), "counted from the failure, i.e. after the 3 s the first job took");
+    late.NextAttemptAt.Should().BeOnOrBefore(after.AddMinutes(2) + TimeSpan.FromSeconds(1));
   }
 
   [Fact]
@@ -377,7 +410,7 @@ public class LogtoUserDeletionJobsPostgresTests
 
   // ---- concurrent drains (two pods): lease / compare-and-set claim -----------------
 
-  private static LogtoUserDeletionJobs Pod(MainDbContext db, ILogtoUserClient c, Clock clock) => Jobs(db, c, clock: clock);
+  private static LogtoUserDeletionJobs Pod(MainDbContext db, ILogtoUserClient c) => Jobs(db, c);
 
   // holds a row lock from ANOTHER connection until disposed (a peer's open write)
   private sealed class RowLock : IAsyncDisposable
@@ -422,27 +455,28 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var seed = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
-    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), clock).Enqueue(id);
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
 
     var entered = new TaskCompletionSource();
     var release = new TaskCompletionSource();
     var a = new BlockingClient(entered, release.Task, new LogtoDeleteOutcome(false, "http_500"));
     await using var dbA = NewDb();
-    var drainA = Pod(dbA, a, clock).Drain(10);
+    var before = await DbNow();
+    var drainA = Pod(dbA, a).Drain(10);
     await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
     // pod B runs a full drain while A is mid-attempt
     await using var dbB = NewDb();
     var b = new FakeClient(_ => new LogtoDeleteOutcome(true, "http_204"));
-    (await Pod(dbB, b, clock).Drain(10)).Should().Be(0);
+    (await Pod(dbB, b).Drain(10)).Should().Be(0);
     b.Calls.Should().BeEmpty("the job is leased by pod A");
 
     release.SetResult();
     await drainA;
+    var after = await DbNow();
     var row = (await Row(id))!;
     row.Attempts.Should().Be(1);
-    row.NextAttemptAt.Should().Be(T0.UtcDateTime.AddMinutes(2));
+    ShouldBeNear(row.NextAttemptAt, before, after, TimeSpan.FromMinutes(2));
     row.ClaimedUntil.Should().BeNull();
     row.ClaimToken.Should().BeNull();
   }
@@ -454,16 +488,15 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var seed = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
-    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), clock).Enqueue(id);
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
 
     await using var dbA = NewDb();
     await using var dbB = NewDb();
     var a = new FakeClient(_ => new LogtoDeleteOutcome(true, "http_204"));
     var b = new FakeClient(_ => new LogtoDeleteOutcome(true, "http_204"));
-    var podB = Pod(dbB, b, clock);
+    var podB = Pod(dbB, b);
     // B has READ the job (stale snapshot); only then does A finish it
-    podB.AfterRead = async _ => await Pod(dbA, a, clock).Drain(10);
+    podB.AfterRead = async _ => await Pod(dbA, a).Drain(10);
 
     (await podB.Drain(10)).Should().Be(0);
 
@@ -479,23 +512,24 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var seed = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
-    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), clock).Enqueue(id);
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
 
     await using var dbA = NewDb();
     await using var dbB = NewDb();
     var a = new FakeClient(_ => new LogtoDeleteOutcome(false, "http_500"));
     var b = new FakeClient(_ => new LogtoDeleteOutcome(false, "http_502"));
-    var podB = Pod(dbB, b, clock);
-    podB.AfterRead = async _ => await Pod(dbA, a, clock).Drain(10);
+    var podB = Pod(dbB, b);
+    var before = await DbNow();
+    podB.AfterRead = async _ => await Pod(dbA, a).Drain(10);
 
     await podB.Drain(10);
+    var after = await DbNow();
 
     b.Calls.Should().BeEmpty();
     var row = (await Row(id))!;
     row.Attempts.Should().Be(1, "exactly one failed attempt happened");
     row.LastError.Should().Be("http_500");
-    row.NextAttemptAt.Should().Be(T0.UtcDateTime.AddMinutes(2));
+    ShouldBeNear(row.NextAttemptAt, before, after, TimeSpan.FromMinutes(2));
   }
 
   [Fact]
@@ -504,10 +538,9 @@ public class LogtoUserDeletionJobsPostgresTests
     if (Conn == null)
       return;
     await using var seed = await FreshDb();
-    var clock = new Clock(T0);
     var ids = Enumerable.Range(0, 6).Select(_ => NewId()).ToList();
     foreach (var id in ids)
-      await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), clock).Enqueue(id);
+      await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
     var calls = new System.Collections.Concurrent.ConcurrentBag<string>();
     ILogtoUserClient Counting() =>
       new FakeClient(u =>
@@ -521,7 +554,7 @@ public class LogtoUserDeletionJobsPostgresTests
       .Select(async _ =>
       {
         await using var db = NewDb();
-        return await Pod(db, Counting(), clock).Drain(10);
+        return await Pod(db, Counting()).Drain(10);
       });
     var done = await Task.WhenAll(drains);
 
@@ -536,24 +569,171 @@ public class LogtoUserDeletionJobsPostgresTests
       return;
     await using var seed = await FreshDb();
     var id = NewId();
-    var clock = new Clock(T0);
-    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), clock).Enqueue(id);
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
     // a pod claimed the job and then died mid-attempt: its lease row is all that is left
-    await seed.Database.ExecuteSqlRawAsync(
-      "UPDATE \"LogtoUserDeletionJobs\" SET \"ClaimedUntil\" = {0}, \"ClaimToken\" = {1} WHERE \"LogtoUserId\" = {2}",
-      (T0 + LogtoUserDeletionJobs.Lease).UtcDateTime,
+    await Sql(
+      "UPDATE \"LogtoUserDeletionJobs\" SET \"ClaimedUntil\" = now() + make_interval(secs => {0}), \"ClaimToken\" = {1} WHERE \"LogtoUserId\" = {2}",
+      (int)LogtoUserDeletionJobs.Lease.TotalSeconds,
       Guid.NewGuid(),
       id
     );
     var alive = new FakeClient(_ => new LogtoDeleteOutcome(true, "http_204"));
     await using var db = NewDb();
 
-    (await Pod(db, alive, clock).Drain(10)).Should().Be(0);
+    (await Pod(db, alive).Drain(10)).Should().Be(0);
     alive.Calls.Should().BeEmpty("the dead pod's lease is still running");
 
-    clock.Now = T0 + LogtoUserDeletionJobs.Lease + TimeSpan.FromSeconds(1);
-    (await Pod(db, alive, clock).Drain(10)).Should().Be(1);
+    await ExpireLease(id);
+    (await Pod(db, alive).Drain(10)).Should().Be(1);
     (await Row(id))!.DoneAt.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task The_lease_is_stamped_from_the_database_clock_and_is_bounded()
+  {
+    if (Conn == null)
+      return;
+    await using var seed = await FreshDb();
+    var id = NewId();
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
+    var entered = new TaskCompletionSource();
+    var release = new TaskCompletionSource();
+    var a = new BlockingClient(entered, release.Task, new LogtoDeleteOutcome(true, "http_204"));
+    await using var dbA = NewDb();
+    var before = await DbNow();
+    var drain = Pod(dbA, a).Drain(10);
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    var after = await DbNow();
+
+    var row = (await Row(id))!;
+    ShouldBeNear(row.ClaimedUntil, before, after, LogtoUserDeletionJobs.Lease);
+
+    release.SetResult();
+    await drain;
+  }
+
+  // ---- an expired lease while the first holder is still in flight -----------------------
+
+  // pod A holds the job and is stuck in Logto; its lease expires; pod B takes over. Both may DELETE: success
+  // and 404 are monotonic, and a stale FAILURE from A is fenced by the claim token.
+  private static async Task<(string Id, TaskCompletionSource Release, Task<int> DrainA)> HolderInFlight(LogtoDeleteOutcome aAnswer)
+  {
+    await using var seed = await FreshDb();
+    var id = NewId();
+    await Pod(seed, new FakeClient(_ => new LogtoDeleteOutcome(true, "x"))).Enqueue(id);
+    var entered = new TaskCompletionSource();
+    var release = new TaskCompletionSource();
+    var dbA = NewDb(); // lives until the test process ends the connection with the drain
+    var drainA = Task.Run(async () =>
+    {
+      await using var _ = dbA;
+      return await Pod(dbA, new BlockingClient(entered, release.Task, aAnswer)).Drain(10);
+    });
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    await ExpireLease(id);
+    return (id, release, drainA);
+  }
+
+  [Fact]
+  public async Task After_a_peer_took_over_an_expired_lease_a_stale_failure_cannot_undo_its_success()
+  {
+    if (Conn == null)
+      return;
+    var (id, release, drainA) = await HolderInFlight(new LogtoDeleteOutcome(false, "http_500"));
+    await using var dbB = NewDb();
+    var b = new FakeClient(_ => new LogtoDeleteOutcome(true, "http_204"));
+
+    (await Pod(dbB, b).Drain(10)).Should().Be(1);
+    b.Calls.Should().Equal(id); // the duplicate DELETE is fine
+    release.SetResult();
+    (await drainA).Should().Be(0);
+
+    var row = (await Row(id))!;
+    row.DoneAt.Should().NotBeNull("done is monotonic");
+    row.Attempts.Should().Be(0, "the stale failure was fenced");
+    row.LastError.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task After_a_peer_took_over_an_expired_lease_a_stale_failure_cannot_clobber_its_back_off()
+  {
+    if (Conn == null)
+      return;
+    var (id, release, drainA) = await HolderInFlight(new LogtoDeleteOutcome(false, "http_503"));
+    await using var dbB = NewDb();
+    var b = new FakeClient(_ => new LogtoDeleteOutcome(false, "http_500"));
+    var before = await DbNow();
+    await Pod(dbB, b).Drain(10);
+    var after = await DbNow();
+    var mid = (await Row(id))!;
+
+    release.SetResult();
+    await drainA;
+
+    var row = (await Row(id))!;
+    row.Attempts.Should().Be(1, "only the lease holder (B) counted an attempt");
+    row.LastError.Should().Be("http_500");
+    row.NextAttemptAt.Should().Be(mid.NextAttemptAt);
+    ShouldBeNear(row.NextAttemptAt, before, after, TimeSpan.FromMinutes(2));
+  }
+
+  [Fact]
+  public async Task A_late_success_from_the_first_holder_still_completes_the_job_after_a_peer_failed_it()
+  {
+    if (Conn == null)
+      return;
+    var (id, release, drainA) = await HolderInFlight(new LogtoDeleteOutcome(true, "http_404"));
+    await using var dbB = NewDb();
+    await Pod(dbB, new FakeClient(_ => new LogtoDeleteOutcome(false, "http_500"))).Drain(10);
+
+    release.SetResult();
+    (await drainA).Should().Be(1);
+
+    (await Row(id))!.DoneAt.Should().NotBeNull("success/404 is monotonic whoever reports it");
+  }
+
+  // ---- the enqueue failure is sanitised --------------------------------------------------
+
+  private sealed class CapturingTxLogger : ILogger<App.Modules.System.TransactionManager>
+  {
+    public List<string> Lines { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state)
+      where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel l, EventId id, TState state, Exception? e, Func<TState, Exception?, string> f) =>
+      this.Lines.Add(f(state, e) + (e?.ToString() ?? ""));
+  }
+
+  [Fact]
+  public async Task A_failing_enqueue_returns_a_sanitised_failure_rolls_back_and_leaks_nothing_through_the_transaction_log()
+  {
+    if (Conn == null)
+      return;
+    await using var db = await FreshDb();
+    var other = NewId();
+    var marker = "PII-MARKER-" + new string('x', 140); // too long for varchar(128): the database refuses it
+    var log = new CapturingLogger();
+    var txLog = new CapturingTxLogger();
+    var jobs = Jobs(db, new FakeClient(_ => new LogtoDeleteOutcome(true, "x")), log: log);
+    var tx = new App.Modules.System.TransactionManager(txLog);
+
+    var r = await tx.Start(async () =>
+    {
+      (await jobs.Enqueue(other)).IsSuccess().Should().BeTrue();
+      return await jobs.Enqueue(marker);
+    });
+
+    r.IsFailure().Should().BeTrue("the erasure must roll back when its job cannot be written");
+    var e = r.FailureOrDefault()!;
+    e.Should().BeOfType<ApplicationException>();
+    e.InnerException.Should().BeNull();
+    e.Message.Should().NotContain("PII-MARKER").And.NotContain("varying").And.NotContain("INSERT");
+    (await Row(other)).Should().BeNull("the earlier enqueue in the same transaction was rolled back too");
+    txLog.Lines.Should().NotBeEmpty();
+    txLog.Lines.Concat(log.Lines).Should().NotContain(l => l.Contains("PII-MARKER") || l.Contains("varying") || l.Contains("INSERT INTO"));
   }
 
   // ---- cancellation reaches persistence -----------------------------------------------
