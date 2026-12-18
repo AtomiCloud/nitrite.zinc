@@ -828,7 +828,11 @@ public class WithdrawalService(
   // anything inconclusive (still in flight, not found, or the lookup itself
   // failing) increments the attempt counter and parks the withdrawal at the
   // cap. Never moves money itself.
-  public async Task<Result<WithdrawalPrincipal>> Reconcile(Guid id)
+  public Task<Result<WithdrawalPrincipal>> Reconcile(Guid id) => this.ReconcileCore(id, true);
+
+  public Task<Result<WithdrawalPrincipal>> Poke(Guid id) => this.ReconcileCore(id, false);
+
+  private async Task<Result<WithdrawalPrincipal>> ReconcileCore(Guid id, bool countInconclusive)
   {
     var read = await repo.Get(id, null).NullToError(id.ToString());
     if (read.IsFailure())
@@ -887,8 +891,8 @@ public class WithdrawalService(
           ? w.Principal
           : await reconciler.ResetStrikes(id, payout);
       default:
-        // inconclusive: count the sweep
-        return await reconciler.CountInconclusive(id, payout.Attempt);
+        // inconclusive: count the sweep (a webhook poke is not a sweep)
+        return countInconclusive ? await reconciler.CountInconclusive(id, payout.Attempt) : w.Principal;
     }
   }
 

@@ -212,8 +212,14 @@ public class AirwallexWebhookService(
     return await paymentService.CompleteById(id, record).Then(_ => new Unit(), Errors.MapNone);
   }
 
-  // At most this many open payouts are re-read when a payout event names no payout we can identify
-  private const int MaxOpenPayoutRechecks = 50;
+  // At most this many open PayNow payouts are re-read when a payout event names no payout we can identify, and such a
+  // broad re-check runs at most once per window (every status event of every payout would otherwise repeat it)
+  private const int MaxOpenPayoutRechecks = 20;
+  private static readonly TimeSpan BroadRecheckWindow = TimeSpan.FromSeconds(30);
+  private static long lastBroadRecheckTicks;
+
+  // tests only: forget that a broad re-check just ran
+  public static void ResetBroadRecheckForTests() => Interlocked.Exchange(ref lastBroadRecheckTicks, 0);
 
   // payout.transfer.* is a POKE: the body decides at most WHICH payout to look at, never what happened. The withdrawal
   // is reconciled against the gateway (a GET of the transfer), and only that answer settles or fails it. If the body
@@ -237,18 +243,28 @@ public class AirwallexWebhookService(
       targets.Add(mine);
     else
     {
-      var open = await withdrawalService.Search(
-        new WithdrawalSearch { Status = WithdrawStatus.Processing, Limit = MaxOpenPayoutRechecks }
-      );
+      var now = DateTime.UtcNow.Ticks;
+      var last = Interlocked.Read(ref lastBroadRecheckTicks);
+      if (now - last < BroadRecheckWindow.Ticks || Interlocked.CompareExchange(ref lastBroadRecheckTicks, now, last) != last)
+      {
+        logger.LogInformation("Payout event '{Name}' names no payout of ours; a broad re-check ran moments ago, the sweep covers the rest", evt.Name);
+        return new Unit();
+      }
+      var open = await withdrawalService.Search(new WithdrawalSearch { Status = WithdrawStatus.Processing, Limit = 50 });
       if (open.IsSuccess())
-        targets.AddRange(open.SuccessOrDefault()!.Select(w => w.Id));
+        targets.AddRange(
+          open.SuccessOrDefault()!
+            .Where(w => w.Record.Method == WithdrawalMethod.PayNow)
+            .Take(MaxOpenPayoutRechecks)
+            .Select(w => w.Id)
+        );
       else
         logger.LogWarning("Could not list open payouts to re-check after '{Name}'; the sweep will", evt.Name);
     }
 
     foreach (var id in targets)
     {
-      var r = await withdrawalService.Reconcile(id);
+      var r = await withdrawalService.Poke(id);
       if (r.IsFailure() && r.FailureOrDefault() is not InvalidWithdrawalOperationException)
         logger.LogWarning(
           "Re-check of payout {WithdrawalId} after '{Name}' failed: {Error}",

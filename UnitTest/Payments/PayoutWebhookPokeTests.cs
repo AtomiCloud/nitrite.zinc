@@ -92,13 +92,13 @@ public class PayoutWebhookPokeTests
 
     protected override object? Invoke(MethodInfo? m, object?[]? args)
     {
-      Calls.Add(m!.Name + (m.Name == "Reconcile" ? ":" + args![0] : ""));
+      Calls.Add(m!.Name + (m.Name == "Poke" ? ":" + args![0] : ""));
       return m.Name switch
       {
         "Search" => Task.FromResult(
           (Result<IEnumerable<WithdrawalPrincipal>>)(Open.Select(Principal).ToList() as IEnumerable<WithdrawalPrincipal>).ToResult()
         ),
-        "Reconcile" => Task.FromResult(OnReconcile?.Invoke((Guid)args![0]!) ?? Principal((Guid)args![0]!).ToResult()),
+        "Poke" => Task.FromResult(OnReconcile?.Invoke((Guid)args![0]!) ?? Principal((Guid)args![0]!).ToResult()),
         _ => throw new InvalidOperationException("the poke must never call " + m.Name),
       };
     }
@@ -117,6 +117,7 @@ public class PayoutWebhookPokeTests
 
   private static (AirwallexWebhookService svc, Spy spy, AirwallexHmacCalculator calc) Make()
   {
+    AirwallexWebhookService.ResetBroadRecheckForTests();
     var spy = DispatchProxy.Create<IWithdrawalService, Spy>();
     var calc = new AirwallexHmacCalculator(
       Options.Create(
@@ -146,7 +147,7 @@ public class PayoutWebhookPokeTests
     var id = Guid.NewGuid();
     var r = await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"id":"trf_1","request_id":"@ID-2","status":"PAID"}}}""".Replace("@ID", id.ToString()));
     r.IsSuccess().Should().BeTrue();
-    spy.Calls.Should().Equal($"Reconcile:{id}");
+    spy.Calls.Should().Equal($"Poke:{id}");
   }
 
   [Fact]
@@ -156,7 +157,7 @@ public class PayoutWebhookPokeTests
     var id = Guid.NewGuid();
     var r = await Deliver(svc, calc, """{"name":"payout.transfer.sent","data":{"id":"trf_1","request_id":"@ID-1","status":"SENT"}}""".Replace("@ID", id.ToString()));
     r.IsSuccess().Should().BeTrue();
-    spy.Calls.Should().Equal($"Reconcile:{id}");
+    spy.Calls.Should().Equal($"Poke:{id}");
   }
 
   [Fact]
@@ -167,7 +168,19 @@ public class PayoutWebhookPokeTests
     spy.Open = [a, b];
     var r = await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"status":"PAID"}}""");
     r.IsSuccess().Should().BeTrue();
-    spy.Calls.Should().Equal("Search", $"Reconcile:{a}", $"Reconcile:{b}");
+    spy.Calls.Should().Equal("Search", $"Poke:{a}", $"Poke:{b}");
+  }
+
+  [Fact]
+  public async Task AnotherBodyWithNoIdWithinTheWindowDoesNotRepeatTheBroadRecheck()
+  {
+    var (svc, spy, calc) = Make();
+    spy.Open = [Guid.NewGuid()];
+    await Deliver(svc, calc, """{"name":"payout.transfer.sent","data":{"status":"SENT"}}""");
+    var callsAfterFirst = spy.Calls.Count;
+    var r = await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"status":"PAID"}}""");
+    r.IsSuccess().Should().BeTrue();
+    spy.Calls.Count.Should().Be(callsAfterFirst, "the sweep covers the rest");
   }
 
   [Fact]
@@ -177,7 +190,7 @@ public class PayoutWebhookPokeTests
     var a = Guid.NewGuid();
     spy.Open = [a];
     await Deliver(svc, calc, """{"name":"payout.transfer.paid","data":{"object":{"id":"trf_x","request_id":"made-by-hand"}}}""");
-    spy.Calls.Should().Equal("Search", $"Reconcile:{a}");
+    spy.Calls.Should().Equal("Search", $"Poke:{a}");
   }
 
   [Fact]

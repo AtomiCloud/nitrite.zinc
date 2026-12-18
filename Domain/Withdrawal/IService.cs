@@ -123,6 +123,11 @@ public interface IWithdrawalService
   // settle/fail accordingly, else count the sweep and park at the cap
   Task<Result<WithdrawalPrincipal>> Reconcile(Guid id);
 
+  // A gateway webhook said "look at your payouts": the same lookup as Reconcile and the same guarded settle/fail,
+  // but an inconclusive or still-in-flight answer is NOT counted as a strike (a poke is not a sweep; counting it would
+  // park healthy payouts after a few status events).
+  Task<Result<WithdrawalPrincipal>> Poke(Guid id);
+
   // Admin only: RequireManualIntervention -> Pending, after verifying at the
   // gateway that no live transfer exists
   Task<Result<WithdrawalPrincipal>> Requeue(Guid id);
