@@ -55,8 +55,8 @@ public static class UserMapper
   {
     data.Username = record.Username;
     // The email pair (Email, EmailVerified, EmailSnapshotAt) is deliberately NOT copied here: it is
-    // written as one atomic conditional UPDATE by UserRepository.Update (snapshot ordering needs the
-    // database to arbitrate concurrent token syncs, not this in-memory copy).
+    // written by UserRepository.Update under the row lock, in the same transaction as the rest of
+    // the sync (snapshot ordering and iat rules live there, not in this blind copy).
     data.Roles = record.Roles;
     // ExtraRoles is deliberately NOT copied: the frontend token sync drives
     // Update with a record built from the JWT (which knows nothing about

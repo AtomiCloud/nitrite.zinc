@@ -14,8 +14,8 @@ namespace UnitTest.Users;
 // when its ID token is stale) must not blank the address, or no booking/ticket email reaches the
 // user (verified-only rule). A validated ID token WITHOUT email claims IS authoritative and clears
 // the pair (the address was removed at the identity provider). An older still-valid token must not
-// roll a newer snapshot back. The email pair is written by ONE atomic conditional UPDATE in
-// UserRepository (never through in-memory change tracking), so these run against a real Postgres.
+// roll a newer snapshot back. The whole sync (username/roles + the email pair) is ONE transaction
+// under a row lock on the live user (UserRepository.Update), so these run against a real Postgres.
 public class UserEmailSyncMapperTests
 {
   [Fact]
@@ -310,5 +310,82 @@ public class UserEmailSnapshotPostgresTests
       r.EmailVerified.Should().NotBe(true, $"iteration {i}");
       r.EmailSnapshotAt.Should().Be(T1, $"iteration {i}");
     }
+  }
+
+  // Deterministic wipe-vs-sync: the wipe transaction holds the user row lock, the sync is proven to be
+  // WAITING on it (pg_stat_activity), then the wipe commits. The sync must read not-found and must not
+  // restore any erased PII - with or without an email snapshot in the request.
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task A_sync_waiting_on_a_wipe_never_restores_the_erased_pii(bool withSnapshot)
+  {
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T0);
+    var attempted = withSnapshot ? Rec("back@example.com", true, T2, "restored_" + Guid.NewGuid().ToString("N")) : Rec(null, null, null, "restored_" + Guid.NewGuid().ToString("N"));
+
+    await using var wipeDb = NewDb();
+    await using var wipeTx = await wipeDb.Database.BeginTransactionAsync();
+    var live = await wipeDb.Users.SingleAsync(x => x.Id == id);
+    UserRepository.ApplyWipe(live, "admin", T1);
+    await wipeDb.SaveChangesAsync(); // takes the row lock
+
+    await using var syncDb = NewDb();
+    var sync = Task.Run(() => new UserRepository(syncDb, NullLogger<UserRepository>.Instance).Update(id, attempted));
+
+    // the sync must be blocked on the wipe's lock before the wipe is allowed to commit
+    await using var probe = NewDb();
+    var deadline = DateTime.UtcNow.AddSeconds(30);
+    while (true)
+    {
+      var waiting = await probe.Database
+        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%' AND query LIKE '%Users%'")
+        .SingleAsync();
+      if (waiting > 0) break;
+      sync.IsCompleted.Should().BeFalse("the sync must wait on the wipe's row lock, not run past it");
+      DateTime.UtcNow.Should().BeBefore(deadline, "the sync never reached its lock wait");
+      await Task.Delay(25);
+    }
+
+    await wipeTx.CommitAsync();
+    var res = await sync;
+    res.IsSuccess().Should().BeTrue(res.FailureOrDefault()?.ToString());
+    res.SuccessOrDefault().Should().BeNull();
+
+    var r = await Row(id);
+    r.WipedAt.Should().NotBeNull();
+    r.Username.Should().NotStartWith("restored_");
+    r.Username.Should().Be(UserWipeService.AnonymizedUsername(id));
+    r.Email.Should().BeEmpty();
+    r.EmailVerified.Should().BeFalse();
+    r.EmailSnapshotAt.Should().BeNull();
+    r.Roles.Should().BeNull();
+  }
+
+  // The sync is one transaction: a snapshot that cannot be persisted (email beyond the column length)
+  // rolls back the username/roles written in the same sync and keeps the old verified address.
+  [Fact]
+  public async Task A_failed_snapshot_write_rolls_back_the_username_and_roles_too()
+  {
+    if (Conn is null) return;
+    var id = await Seed("seal@example.com", true, T1);
+    await using (var db = NewDb())
+    {
+      var u = await db.Users.SingleAsync(x => x.Id == id);
+      u.Roles = ["old"];
+      await db.SaveChangesAsync();
+    }
+
+    await using var syncDb = NewDb();
+    var tooLong = new string('x', 300) + "@example.com";
+    var act = () => new UserRepository(syncDb, NullLogger<UserRepository>.Instance).Update(id, Rec(tooLong, true, T2, "renamed_" + Guid.NewGuid().ToString("N")));
+    await act.Should().ThrowAsync<Exception>();
+
+    var r = await Row(id);
+    r.Username.Should().Be(id);
+    r.Roles.Should().BeEquivalentTo("old");
+    r.Email.Should().Be("seal@example.com");
+    r.EmailVerified.Should().BeTrue();
+    r.EmailSnapshotAt.Should().Be(T1);
   }
 }
