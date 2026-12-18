@@ -20,6 +20,7 @@ public class PiiCostDiscountTests : IAsyncLifetime
   private DiscountPrincipal combined = null!;
   private DiscountPrincipal noneWithUser = null!;
   private DiscountPrincipal general = null!;
+  private DiscountPrincipal historical = null!;
 
   private static DiscountPrincipal Make(string name, DiscountMatchMode mode, params DiscountMatch[] matches) =>
     new()
@@ -46,11 +47,13 @@ public class PiiCostDiscountTests : IAsyncLifetime
       new DiscountMatch { Type = DiscountMatchType.UserId, Value = PiiKit.Victim }
     );
     this.general = Make("Early bird", DiscountMatchMode.None);
+    // an older general discount with personal text typed into it
+    this.historical = Make("Promo for jane.doe@example.com E7612341B", DiscountMatchMode.None);
 
     var service = new CostService(
       new FakeCost(),
       new FakePolicies(),
-      new FakeDiscounts([this.combined, this.noneWithUser, this.general]),
+      new FakeDiscounts([this.combined, this.noneWithUser, this.general, this.historical]),
       new DiscountMatcher(NullLogger<DiscountMatcher>.Instance),
       new DiscountCalculator(),
       NullLogger<CostService>.Instance
@@ -75,7 +78,7 @@ public class PiiCostDiscountTests : IAsyncLifetime
     names.Should().Contain(DiscountPrivacy.HiddenName(combinedId));
     names.Should().Contain(DiscountPrivacy.HiddenName(noneId));
     names.Should().Contain("Early bird", "a general promotion keeps its text");
-    discounts.GetRawText().Should().NotContain("Alice").And.NotContain("E7612341B").And.NotContain("Bob Lee").And.NotContain("91234567");
+    discounts.GetRawText().Should().NotContain("Alice").And.NotContain("E7612341B").And.NotContain("Bob Lee").And.NotContain("91234567").And.NotContain("jane.doe");
   }
 
   [Fact]
@@ -85,7 +88,7 @@ public class PiiCostDiscountTests : IAsyncLifetime
 
     other.Status.Should().Be(200);
     AssertHiddenFor(other.Body.GetProperty("discounts"), this.combined.Id, this.noneWithUser.Id);
-    other.Body.GetProperty("final").GetDecimal().Should().Be(13m - 3m, "the price still uses all three real discounts");
+    other.Body.GetProperty("final").GetDecimal().Should().Be(13m - 4m, "the price still uses all four real discounts");
   }
 
   [Fact]

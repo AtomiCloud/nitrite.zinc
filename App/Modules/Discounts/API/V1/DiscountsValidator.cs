@@ -13,6 +13,12 @@ public class DiscountSearchQueryValidator : AbstractValidator<DiscountSearchQuer
     this.RuleFor(x => x.DiscountType).DiscountTypeValid();
     this.RuleFor(x => x.MatchMode).DiscountMatchModeValid();
     this.RuleForEach(x => x.MatchTarget).MaximumLength(255);
+    // A target filter compares raw match values, which for a user match are hidden from
+    // everyone but the targeted user: an email / passport / phone-shaped probe could be
+    // used to confirm a hidden value, so such filters are refused.
+    this.RuleForEach(x => x.MatchTarget)
+      .Must(v => !PiiText.LooksPersonal(v))
+      .WithMessage("MatchTarget must be a user id or a role, not an email address, passport or phone number");
   }
 }
 

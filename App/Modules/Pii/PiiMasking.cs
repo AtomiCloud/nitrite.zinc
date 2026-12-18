@@ -118,16 +118,27 @@ public static class PiiMasking
   public const string TargetedDiscountText = DiscountPrivacy.HiddenDescription;
 
   public static DiscountPrincipalRes For(this DiscountPrincipalRes d, string? viewer) =>
-    !IsUserTargeted(d) || d.Target.Matches.Any(m => m.MatchType == "UserId" && SeesRaw(viewer, m.Value))
-      ? d
-      : d with
+    !IsUserTargeted(d)
+      ? d with
+      {
+        // not aimed at anyone: older rows may still hold typed personal text (the old
+        // validator only checked length), so it is masked on every read
+        Record = d.Record with { Name = PiiText.SafeText(d.Record.Name), Description = PiiText.SafeText(d.Record.Description) },
+        Target = d.Target with
+        {
+          Matches = d.Target.Matches.Select(m => m with { Value = PiiText.SafeText(m.Value) }).ToArray(),
+        },
+      }
+      : d.Target.Matches.Any(m => m.MatchType == "UserId" && SeesRaw(viewer, m.Value))
+        ? d
+        : d with
       {
         Record = d.Record with { Name = DiscountPrivacy.HiddenName(d.Id), Description = TargetedDiscountText },
         // the typed value of a user match is staff-entered text: the discount id stands in
         Target = d.Target with
         {
           Matches = d.Target.Matches
-            .Select(m => m.MatchType == "UserId" ? m with { Value = d.Id.ToString() } : m)
+            .Select(m => m.MatchType == "UserId" ? m with { Value = d.Id.ToString() } : m with { Value = PiiText.SafeText(m.Value) })
             .ToArray(),
         },
       };
@@ -147,7 +158,11 @@ public static class PiiMasking
     p with
     {
       Lines = p
-        .Lines.Select(l => l.Kind == "discount" && !publicNames.Contains(l.Name) ? l with { Name = HiddenDiscountLine } : l)
+        .Lines.Select(l =>
+          l.Kind != "discount" ? l
+          : !publicNames.Contains(l.Name) ? l with { Name = HiddenDiscountLine }
+          : l with { Name = PiiText.SafeText(l.Name) }
+        )
         .ToArray(),
     };
 
@@ -166,9 +181,10 @@ public static class PiiMasking
   {
     var rows = a.Components.ToArray();
     var hidden = rows.Where(c => c.Kind == "discount" && !publicNames.Contains(c.Name)).ToArray();
+    // names kept are the public ones; text that older rows typed into them is still masked
+    var kept = rows.Except(hidden).Select(c => c.Kind == "discount" ? c with { Name = PiiText.SafeText(c.Name) } : c);
     if (hidden.Length == 0)
-      return a;
-    var kept = rows.Except(hidden);
+      return a with { Components = kept.ToArray() };
     var merged = new PriceComponentRes("discount", OtherDiscountsName, hidden.Sum(c => c.TimesApplied), hidden.Sum(c => c.TotalDelta));
     return a with { Components = kept.Append(merged).ToArray() };
   }

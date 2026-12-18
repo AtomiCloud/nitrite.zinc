@@ -460,4 +460,21 @@ public class PiiProviderTextTests : IAsyncLifetime
     v.Validate(Req("Goodwill", "call 91234567")).Errors.Should().Contain(e => e.PropertyName == "Description");
     v.Validate(Req("Early bird", "10 off weekday trains")).Errors.Should().NotContain(e => e.PropertyName == "Name" || e.PropertyName == "Description");
   }
+
+  [Fact]
+  public void Public_discount_names_in_analysis_still_have_older_typed_personal_text_masked()
+  {
+    var analysis = new BookingAnalysisRes(
+      [],
+      null!,
+      [],
+      [new PriceComponentRes("discount", "Promo for jane.doe@example.com E7612341B", 1, -1m)],
+      new ComponentsCoverageRes(1, 1)
+    );
+
+    var shown = analysis.WithPublicDiscountNames(new HashSet<string> { "Promo for jane.doe@example.com E7612341B" }).Components.Single();
+
+    shown.Name.Should().NotContain("jane.doe").And.NotContain("E7612341B");
+    shown.TotalDelta.Should().Be(-1m);
+  }
 }

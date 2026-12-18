@@ -17,9 +17,14 @@ public static class DiscountPrivacy
 
   public static string HiddenName(Guid id) => $"Discount {id}";
 
-  // the record a viewer may read (the math always uses the real one)
+  // the record a viewer may read (the math always uses the real one): a targeted user sees
+  // their own discount as typed; for everyone else a user-targeted discount is the id and
+  // a fixed text, and any other discount has emails, passports and phone numbers masked
+  // (older rows were written when the text was only length-checked)
   public static DiscountRecord ForViewer(DiscountPrincipal d, string? viewer) =>
-    !IsUserTargeted(d.Target) || IsTargetedAt(d.Target, viewer)
-      ? d.Record
-      : d.Record with { Name = HiddenName(d.Id), Description = HiddenDescription };
+    IsUserTargeted(d.Target)
+      ? IsTargetedAt(d.Target, viewer)
+        ? d.Record
+        : d.Record with { Name = HiddenName(d.Id), Description = HiddenDescription }
+      : d.Record with { Name = Pii.PiiText.SafeText(d.Record.Name), Description = Pii.PiiText.SafeText(d.Record.Description) };
 }
