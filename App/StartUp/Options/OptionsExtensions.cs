@@ -206,8 +206,15 @@ public static class OptionsExtensions
 
     // Register SMTP Options
     services.AddSingleton<IValidateOptions<Dictionary<string, SmtpOption>>, SmtpOptionsValidator>();
-    services
-      .RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key)
+    // register + conditional-schema rewrite are ONE step on the shared process-wide schema (see Utils.OptionSchemaGate)
+    OptionsBuilder<Dictionary<string, SmtpOption>> smtp;
+    lock (Utils.OptionSchemaGate)
+    {
+      smtp = services.RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key);
+      SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
+    }
+
+    smtp
       .Validate(
         c => c.All(x => SmtpProviders.Any(d => d == x.Key)),
         "Smtp.Key (Config File) must be in SmtpProviders (Class)"
@@ -216,9 +223,6 @@ public static class OptionsExtensions
         (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape, app.Value.SmtpRelayLandscapes) is null,
         "Smtp hosts must be loopback catchers and Ses is not allowed outside a relay landscape (App:SmtpRelayLandscapes, see SmtpTransportPolicy)"
       );
-
-    lock (Utils.OptionSchemaGate)
-      SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
 
     return services;
   }
