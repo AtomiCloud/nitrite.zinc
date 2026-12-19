@@ -148,7 +148,8 @@ public class PaymentController(
 
   // which payment features the site may show; anonymous, nothing secret
   [HttpGet("features")]
-  public ActionResult<PaymentFeaturesRes> Features() => this.Ok(paymentOptions.Value.ToRes());
+  public ActionResult<PaymentFeaturesRes> Features([FromServices] IOptions<BookingOption>? booking = null) =>
+    this.Ok(paymentOptions.Value.ToRes(booking?.Value));
 
   // Airwallex acknowledges on HTTP 200: every success (including events we
   // ignore on purpose) is 200 and every failure is non-2xx so it is retried.
