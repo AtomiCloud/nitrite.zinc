@@ -1,5 +1,6 @@
 using System.Globalization;
 using FluentValidation;
+using App.Utility;
 
 namespace App.Modules.Invoices.API.V1;
 
@@ -38,6 +39,10 @@ public class SetInvoiceSettingsReqValidator : AbstractValidator<SetInvoiceSettin
     this.RuleFor(x => x.Infrastructure).GreaterThanOrEqualTo(0m);
     this.RuleFor(x => x.RecoveryPerBoost).GreaterThanOrEqualTo(0m);
     this.RuleFor(x => x.RecoveryPerTicket).GreaterThanOrEqualTo(0m);
+    // agreed SGD terms are typed money: whole cents (the share stays a free-form percentage)
+    this.RuleFor(x => x.Infrastructure).WholeCents();
+    this.RuleFor(x => x.RecoveryPerBoost).WholeCents();
+    this.RuleFor(x => x.RecoveryPerTicket).WholeCents();
   }
 }
 

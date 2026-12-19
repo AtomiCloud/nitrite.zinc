@@ -3,6 +3,7 @@ using App.Modules.Admin.API.V1;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Costs.API.V1;
 using App.Modules.Discounts.API.V1;
+using App.Modules.Invoices.API.V1;
 using App.Modules.Withdrawals.API.V1;
 using App.Utility;
 using FluentAssertions;
@@ -75,6 +76,17 @@ public class WholeCentsMoneyInputTests
     var errors = new CreateWithdrawalReqValidator().Validate(new CreateWithdrawalReq(10.005m, "91234567", "PayNow")).Errors;
     errors.Should().ContainSingle(e => e.PropertyName == "Amount")
       .Which.ErrorMessage.Should().Be("Amount must be in whole cents (at most 2 decimal places)");
+  }
+
+  // agreed invoice terms in SGD are typed money; the marketing share is a percentage
+  [Fact]
+  public void InvoiceSettingsMoneyTermsAreWholeCents()
+  {
+    var v = new SetInvoiceSettingsReqValidator();
+    SubCentError(v, new SetInvoiceSettingsReq(12.345m, 100.005m, 0m, 0m, null), "Infrastructure").Should().BeTrue();
+    SubCentError(v, new SetInvoiceSettingsReq(12.345m, 0m, 0.105m, 0m, null), "RecoveryPerBoost").Should().BeTrue();
+    SubCentError(v, new SetInvoiceSettingsReq(12.345m, 0m, 0m, 1.001m, null), "RecoveryPerTicket").Should().BeTrue();
+    v.Validate(new SetInvoiceSettingsReq(12.345m, 100.00000000m, 0.10m, 1m, null)).IsValid.Should().BeTrue();
   }
 
   private static DiscountRecordReq Discount(decimal amount, string type) =>
