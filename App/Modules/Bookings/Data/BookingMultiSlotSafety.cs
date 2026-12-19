@@ -19,8 +19,8 @@ namespace App.Modules.Bookings.Data;
 //    TransactionScope or an EF transaction). Lock refuses anything else (a RepeatableRead snapshot taken before the
 //    lock wait would decide on stale rows).
 //  - Call Lock BEFORE mutating the booking: it reloads the row (pending in-memory changes of it are discarded).
-//  - Helpers never write to Redis. When StartBuying / RecomputePin return true (the party pin changed), the caller
-//    emits a booking CDC event AFTER commit.
+//  - Helpers never write to Redis. Feature writes stage a CDC outbox row in this
+//    same transaction; the background publisher delivers it after commit.
 //  - StartBuying and RecomputePin only change tracked entities; the caller's SaveChanges persists them. OwnTicket
 //    saves itself (its row must exist before any capture).
 public static class BookingMultiSlotSafety
@@ -434,7 +434,7 @@ public static class BookingMultiSlotSafety
 
   // Feature rows only, under Lock, in the transaction that writes Pending -> Buying: Time = the attempt time, a new
   // BuyAttemptId, a clean fence, and the party pin when the party is not pinned yet. The caller writes the status.
-  // Returns true when the party pin changed (emit CDC after commit). Ordinary rows: no-op, false.
+  // Returns true when the party pin changed; its invalidation commits with the write. Ordinary rows: no-op, false.
   public static async Task<bool> StartBuying(MainDbContext db, BookingData row, TimeOnly? time, Guid attemptId)
   {
     if (!row.IsFeatureRow())
@@ -444,11 +444,13 @@ public static class BookingMultiSlotSafety
     row.BuyAttemptId = attemptId;
     row.PayStartedAt = null;
     row.PayToken = null;
+    BookingCdcOutbox.Enqueue(db, row.Id, "update");
     var party = await PartyOf(db, row);
     if (party == null || party.PinnedTime != null)
       return false;
     party.PinnedTime = row.Time;
     party.PinnedByBookingId = row.Id;
+    BookingCdcOutbox.Enqueue(db, row.Id, "pin");
     return true;
   }
 
@@ -465,7 +467,7 @@ public static class BookingMultiSlotSafety
   // After every transition of any party member (and on ktmb-cancellation-confirmed), same transaction, under Lock:
   // the pin stays while ANY member may hold a seat on it (Buying, Recovering, RMI, Completed, Terminated without a
   // confirmed cancellation, unreconciled stale proof, unresolved fence); otherwise it is lifted. Reads the members'
-  // tracked (possibly unsaved) state. Returns true when PinnedTime changed (emit CDC after commit).
+  // tracked (possibly unsaved) state. Returns true when PinnedTime changed and stages its durable invalidation.
   public static async Task<bool> RecomputePin(MainDbContext db, BookingData row, CancellationToken ct = default)
   {
     var party = await PartyOf(db, row, ct);
@@ -512,6 +514,7 @@ public static class BookingMultiSlotSafety
       var changed = party.PinnedTime != null;
       party.PinnedTime = null;
       party.PinnedByBookingId = null;
+      if (changed) BookingCdcOutbox.Enqueue(db, row.Id, "pin");
       return changed;
     }
 
@@ -529,6 +532,7 @@ public static class BookingMultiSlotSafety
       ? pinner.Time
       // proof only: the earliest stale proof's train (claims and grants refuse while proofs disagree with the pin)
       : proofs.OrderBy(e => e.CreatedAt).ThenBy(e => e.Id).First().Train;
+    BookingCdcOutbox.Enqueue(db, row.Id, "pin");
     return true;
   }
 

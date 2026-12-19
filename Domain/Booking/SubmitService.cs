@@ -240,7 +240,7 @@ public class SubmitService(
       return response;
     });
     // Post-commit hook. Receipt email delivery is deliberately outside this release.
-    if (result.IsSuccess() && created)
+    if (result.IsSuccess() && created && !request.Lines.Any(l => l.IsFeature))
       await cdc.Add("create");
     return result;
   }
@@ -336,7 +336,7 @@ public class SubmitService(
       return booking.Get();
     });
     // Post-commit hook, like Create.
-    if (result.IsSuccess() && created)
+    if (result.IsSuccess() && created && record.SlotOptions == null && record.PartyId == null)
       await cdc.Add("create");
     return result;
   }

@@ -53,6 +53,7 @@ public class MainDbContext(
   public DbSet<App.Modules.PayNow.Data.PayNowRefundData> PayNowRefunds { get; set; }
 
   public DbSet<BookingCancellationData> BookingCancellations { get; set; }
+  public DbSet<BookingCdcOutboxData> BookingCdcOutbox { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
@@ -212,6 +213,7 @@ public class MainDbContext(
       .HasFilter("\"PayStartedAt\" IS NOT NULL AND \"FenceResolvedAt\" IS NULL")
       .HasDatabaseName("IX_Bookings_UnresolvedFence");
     var party = modelBuilder.Entity<BookingPartyData>();
+    modelBuilder.Entity<BookingCdcOutboxData>().HasIndex(x => new { x.AvailableAt, x.CreatedAt });
     party.HasOne<UserData>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
     var safety = modelBuilder.Entity<MultiSlotSafetyData>();
     safety.ToTable("MultiSlotSafety", t => t.HasCheckConstraint("CK_MultiSlotSafety_Singleton", "\"Id\" = 1"));

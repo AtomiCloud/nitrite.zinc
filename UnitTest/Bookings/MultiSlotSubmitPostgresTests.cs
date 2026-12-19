@@ -492,7 +492,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     await using var toggleDb = NewDb();
     await toggleDb.Database.OpenConnectionAsync();
     var pid = await toggleDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
-    var safety = new MultiSlotSafetyService(toggleDb, MultiSlotLifecyclePostgresTests.Keyer, new Events(), NullLogger<MultiSlotSafetyService>.Instance);
+    var safety = new MultiSlotSafetyService(toggleDb, MultiSlotLifecyclePostgresTests.Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var toggle = safety.GuardOff("test", DateTimeOffset.UtcNow);
     try
     {

@@ -496,6 +496,8 @@ public partial class BookingRepository(
       }
 
       var r = db.Bookings.Add(data);
+      if (BookingMultiSlotSafety.IsFeature(data))
+        BookingCdcOutbox.Enqueue(db, data.Id, "create");
       await db.SaveChangesAsync();
 
       return r.Entity.ToPrincipal();
@@ -607,6 +609,8 @@ public partial class BookingRepository(
         v1 = v1.UpdateData(complete);
 
       var updated = db.Bookings.Update(v1);
+      if (BookingMultiSlotSafety.IsFeature(v1))
+        BookingCdcOutbox.Enqueue(db, v1.Id, "update");
       await db.SaveChangesAsync();
       if (BookingMultiSlotSafety.IsFeature(v1) && status != null)
       {

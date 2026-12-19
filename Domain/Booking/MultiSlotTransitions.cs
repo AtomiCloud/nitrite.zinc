@@ -19,8 +19,7 @@ public partial class BookingService
         .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
         .ThenAwait(_ => repo.Update(null, id,
           new BookingStatus { Status = BookStatus.Pending, CompletedAt = null }, null, null))
-    ).DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
-      .DoAwait(DoType.Ignore, b => this.FeatureCdc(b));
+    ).DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
   private static Result<int> CheckPayAbort(BookingPrincipal b, Guid attemptId, Guid token)
@@ -34,9 +33,7 @@ public partial class BookingService
 
   public Task<Result<BookingAttemptEvidence>> RecordAttemptEvidence(Guid id, Guid attemptId,
     Guid? payToken, BookingAttemptEvidenceRequest request) =>
-    transaction.StartReadCommitted(() => repo.RecordAttemptEvidence(id, attemptId, payToken, request))
-      .DoAwait(DoType.Ignore, e => e.Unreconciled
-        ? cdcRepository.Add("pin") : Task.FromResult(new Unit().ToResult()));
+    transaction.StartReadCommitted(() => repo.RecordAttemptEvidence(id, attemptId, payToken, request));
 
   public Task<Result<IReadOnlyList<BookingAttemptEvidence>>> AttemptEvidence(Guid id, Guid attemptId) =>
     repo.AttemptEvidence(id, attemptId);
@@ -44,9 +41,11 @@ public partial class BookingService
   private Task<Result<int>> GuardFence(Booking b, bool acceptLoss = false) =>
     Task.FromResult(MultiSlotBooking.CheckFence(b.Principal, acceptLoss));
 
-  private Task<Result<Unit>> FeatureCdc(BookingPrincipal? b) =>
+  private Task<Result<Unit>> PublishCdc(string action, BookingPrincipal? b) =>
     b != null && MultiSlotBooking.IsFeature(b)
-      ? cdcRepository.Add("update") : Task.FromResult(new Unit().ToResult());
+      ? Task.FromResult(new Unit().ToResult()) : cdcRepository.Add(action);
+
+  private Task<Result<Unit>> PublishCdc(string action, Booking? b) => this.PublishCdc(action, b?.Principal);
 
   private Task<Result<int>> GuardRefundDeadline(Booking b, bool acceptLoss)
   {

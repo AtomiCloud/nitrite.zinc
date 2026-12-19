@@ -19,6 +19,7 @@ using Domain.Schedule;
 using Domain.Timings;
 using Domain.User;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
@@ -402,6 +403,10 @@ public partial class BookingController(
   public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery([FromQuery] string? exclude = null,
     [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RecoveryExpireReq? request = null)
   {
+    var hasBody = this.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody
+      ?? (this.Request.ContentLength > 0 || this.Request.Headers.ContainsKey("Transfer-Encoding"));
+    if (hasBody && (request == null || this.Request.Query.ContainsKey("exclude")))
+      return this.BadRequest(new { reason = "invalid_exclude", message = "Send a JSON object or a legacy query, never null or both forms" });
     HashSet<Guid>? excluded = null;
     if (request?.Exclude != null)
     {

@@ -70,6 +70,12 @@ public class MultiSlotPaymentLifecyclePostgresTests
     }
   }
 
+  private sealed class PublisherClock : TimeProvider
+  {
+    public DateTimeOffset Now = DateTimeOffset.UtcNow.AddSeconds(1);
+    public override DateTimeOffset GetUtcNow() => this.Now;
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
@@ -84,7 +90,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     booking.PartyId = party.Id;
     await db.SaveChangesAsync();
     var cdc = new ThrowingCdc(persistent);
-    var charges = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance, cdc);
+    var charges = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
     var card = await db.SavedCards.AsNoTracking().SingleAsync(x => x.UserId == booking.UserId && x.Status == 1);
     CardCharge charge;
     await using (var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted))
@@ -95,12 +101,38 @@ public class MultiSlotPaymentLifecyclePostgresTests
     var intent = "intent_committed_" + charge.Id.ToString("N");
     var result = await charges.AuthorizeAndStartBuying(charge.Id, booking.Id, intent, Early);
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
-    result.Get().Should().BeTrue("the adoption was already committed before Redis failed");
-    cdc.Calls.Should().Be(persistent ? 3 : 2, "a transient notification failure is retried after the commit");
+    result.Get().Should().BeTrue();
+    cdc.Calls.Should().Be(0, "buying only commits the invalidation; Redis is never called on its response path");
+    var queued = await db.BookingCdcOutbox.AsNoTracking().SingleAsync(x => x.BookingId == booking.Id);
+    queued.Action.Should().Be("pin");
+    var clock = new PublisherClock();
+    var publisher = new BookingCdcOutboxPublisher(db, cdc, clock, NullLogger<BookingCdcOutboxPublisher>.Instance);
+    (await publisher.PublishOne(eventId: queued.Id)).Should().BeTrue();
+    (await db.BookingCdcOutbox.AsNoTracking().SingleAsync(x => x.Id == queued.Id)).Attempts.Should().Be(1);
+    clock.Now = clock.Now.AddSeconds(3);
+    (await publisher.PublishOne(eventId: queued.Id)).Should().BeTrue();
+    cdc.Calls.Should().Be(2, "the background publisher retries a retained event after its backoff");
+    (await db.BookingCdcOutbox.AsNoTracking().AnyAsync(x => x.Id == queued.Id)).Should().Be(persistent);
     (await Row(booking.Id)).Status.Should().Be((byte)BookStatus.Buying);
     (await Charge(charge.Id)).State.Should().Be((byte)CardChargeState.Authorized);
     (await Charge(charge.Id)).IntentId.Should().Be(intent);
     (await Party(party.Id)).PinnedTime.Should().Be(Early);
+  }
+
+  private static async Task<HashSet<Guid>> PinEvents(Guid bookingId)
+  {
+    await using var db = L.NewDb();
+    return [.. (await db.BookingCdcOutbox.AsNoTracking().Where(x => x.BookingId == bookingId && x.Action == "pin")
+      .Select(x => x.Id).ToListAsync())];
+  }
+
+  private static async Task PublishNewPin(World w, Guid bookingId, HashSet<Guid> before)
+  {
+    var added = (await PinEvents(bookingId)).Except(before).ToArray();
+    added.Should().ContainSingle();
+    await using var db = L.NewDb();
+    var publisher = new BookingCdcOutboxPublisher(db, w.Events, TimeProvider.System, NullLogger<BookingCdcOutboxPublisher>.Instance);
+    (await publisher.PublishOne(eventId: added[0])).Should().BeTrue();
   }
 
   private static async Task<World> NewWorld()
@@ -109,7 +141,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     await L.GuardOn(db);
     var gateway = new FakePayGateway();
     var events = new L.Events();
-    var charges = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance, events);
+    var charges = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
     var settlement = new CardSettlement(charges, gateway, null!, NullLogger<CardSettlement>.Instance);
     var svc = new BookingService(
       L.Repo(db, events),
@@ -450,8 +482,11 @@ public class MultiSlotPaymentLifecyclePostgresTests
     (await w.Svc.PayNotSent(b.Booking.Id, b.Attempt, b.Token)).IsSuccess().Should().BeTrue();
     (await Party(b.Booking.PartyId!.Value)).PinnedTime.Should().BeNull();
     w.Events.Actions.Clear();
+    var before = await PinEvents(b.Booking.Id);
     (await w.Svc.ManualIntervention(b.Booking.Id, b.Attempt, true, BookStatus.Pending)).IsSuccess().Should().BeTrue();
     (await Party(b.Booking.PartyId.Value)).PinnedTime.Should().Be(Early);
+    w.Events.Actions.Should().BeEmpty("the committed pin event waits in the outbox, not in the request");
+    await PublishNewPin(w, b.Booking.Id, before);
     w.Events.Actions.Should().Equal("pin");
     (await w.Svc.ManualIntervention(b.Booking.Id, b.Attempt, true, BookStatus.RequireManualIntervention)).IsSuccess().Should().BeTrue();
     w.Events.Actions.Should().ContainSingle("an unchanged pin needs no second CDC event").Which.Should().Be("pin");
@@ -663,9 +698,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     var departed = BookingPurchaseTiming.DepartureUtc(b.Booking.Date, Late).AddMinutes(1);
     var sweeper = new MultiSlotSafetyService(
       L.NewDb(),
-      L.Keyer,
-      w.Events,
-      NullLogger<MultiSlotSafetyService>.Instance
+      L.Keyer, NullLogger<MultiSlotSafetyService>.Instance
     );
 
     if (sweepFirst)
@@ -719,11 +752,14 @@ public class MultiSlotPaymentLifecyclePostgresTests
       .Record(b.Booking.Id)).IsSuccess().Should().BeTrue();
     (await Party(partyId)).PinnedTime.Should().Be(Early);
     var pinEventsBefore = w.Events.Actions.Count(a => a == "pin");
+    var before = await PinEvents(b.Booking.Id);
 
     var confirmed = await w.Svc.ConfirmKtmbCancellation(b.Booking.Id, "run-1");
 
     confirmed.IsSuccess().Should().BeTrue(confirmed.FailureOrDefault()?.ToString());
     (await Party(partyId)).PinnedTime.Should().BeNull("the cancellation is confirmed: no seat is held any more");
+    w.Events.Actions.Count(a => a == "pin").Should().Be(pinEventsBefore);
+    await PublishNewPin(w, b.Booking.Id, before);
     w.Events.Actions.Count(a => a == "pin").Should().Be(pinEventsBefore + 1, "one pin event, emitted after the commit");
 
     // idempotent: confirming again changes nothing and emits nothing

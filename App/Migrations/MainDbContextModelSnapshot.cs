@@ -102,6 +102,36 @@ namespace App.Migrations
                     b.ToTable("BookingCancellations");
                 });
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingCdcOutboxData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("AvailableAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AvailableAt", "CreatedAt");
+
+                    b.ToTable("BookingCdcOutbox");
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingData", b =>
                 {
                     b.Property<Guid>("Id")

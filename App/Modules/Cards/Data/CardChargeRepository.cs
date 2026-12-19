@@ -11,8 +11,7 @@ namespace App.Modules.Cards.Data;
 public class CardChargeRepository(
   MainDbContext db,
   TimeProvider clock,
-  ILogger<CardChargeRepository> logger,
-  IBookingCdcRepository? bookingCdc = null
+  ILogger<CardChargeRepository> logger
 ) : ICardChargeRepository
 {
   private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -254,7 +253,7 @@ public class CardChargeRepository(
         await tx.RollbackAsync();
         return false;
       }
-      var pinChanged = await BookingMultiSlotSafety.StartBuying(db, booking, time, chargeId);
+      await BookingMultiSlotSafety.StartBuying(db, booking, time, chargeId);
       // ExecuteUpdate bypasses tracking; only persist the feature fields the
       // helper changed, without writing the stale pre-transition status.
       booking.Status = (byte)BookStatus.Buying;
@@ -263,23 +262,6 @@ public class CardChargeRepository(
       await db.SaveChangesAsync();
       await tx.CommitAsync();
       db.ChangeTracker.Clear();
-      if (pinChanged && bookingCdc != null)
-      {
-        for (var attempt = 1; attempt <= 3; attempt++)
-        {
-          try
-          {
-            var notified = await bookingCdc.Add("pin");
-            if (notified.IsSuccess())
-              break;
-            logger.LogError(notified.FailureOrDefault(), "Failed to publish the committed pin change for booking {BookingId} (attempt {Attempt})", bookingId, attempt);
-          }
-          catch (Exception e)
-          {
-            logger.LogError(e, "Failed to publish the committed pin change for booking {BookingId} (attempt {Attempt})", bookingId, attempt);
-          }
-        }
-      }
       return true;
     }
     catch (Exception e)

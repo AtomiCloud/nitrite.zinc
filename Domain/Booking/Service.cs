@@ -86,7 +86,7 @@ public partial class BookingService(
       return Task.FromResult((Result<BookingPrincipal>)timing.FailureOrDefault()!);
     // the per-user lock can be refused by a concurrent writer of the same account (40001): run again on a fresh snapshot
     return this.RetrySerialization(() => transaction.Start(() => this.CreateCore(userId, cost, record, breakdown, paymentMethod)))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("create"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("create", b));
   }
 
   // The shared guard of every queue writer: the user's row, THEN the slot (one lock order everywhere, so a legacy purchase
@@ -169,7 +169,7 @@ public partial class BookingService(
   public Task<Result<BookingPrincipal?>> Update(string? userId, Guid id, BookingRecord record)
   {
     return repo.Update(userId, id, null, record, null)
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b));
   }
 
   // This is an attempt to get what should be reserved next. This is a "Get".
@@ -273,7 +273,7 @@ public partial class BookingService(
             }
           )
           .ThenAwait(_ => repo.StartBuying(id, time, Guid.NewGuid()))
-    ).DoAwait(DoType.Ignore, b => this.FeatureCdc(b));
+    );
   }
 
   // Revert moves a stuck Buying booking back to Pending so it re-enters the
@@ -345,8 +345,7 @@ public partial class BookingService(
           )
     )
       // the attempt ended without a ticket: cancel the open card authorisation (after the commit)
-      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
-      .DoAwait(DoType.Ignore, b => this.FeatureCdc(b));
+      .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
   // RecoverRevert recycles a 'Recovering' booking back to 'Pending' so it
@@ -420,7 +419,7 @@ public partial class BookingService(
             )
           )
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
@@ -605,7 +604,6 @@ public partial class BookingService(
     BookStatus? expectedStatus
   )
   {
-    TimeOnly? previousPin = null;
     return transaction.StartReadCommitted(
       () =>
         repo.GetForTransition(null, id)
@@ -645,7 +643,6 @@ public partial class BookingService(
           .DoAwait(DoType.MapErrors, _ => this.CheckExpectedStatus(id, expectedStatus))
           .ThenAwait(b =>
           {
-            previousPin = b.Principal.PartyPinnedTime;
             return repo.Update(
               null,
               id,
@@ -660,9 +657,6 @@ public partial class BookingService(
           .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, x => MultiSlotBooking.IsFeature(x.Principal)
-        && x.Principal.PartyPinnedTime != previousPin
-          ? cdcRepository.Add("pin") : Task.FromResult(new Unit().ToResult()))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingManualIntervention(x)
         .Match(s =>
           {
@@ -750,7 +744,7 @@ public partial class BookingService(
         )
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCompleted(x)
           .Match(s => s,
             exception =>
@@ -904,7 +898,7 @@ public partial class BookingService(
           await settlement.Void(toVoidLate);
         return new Unit().ToResult();
       })
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCompleted(x)
           .Match(s => s,
             exception =>
@@ -1026,11 +1020,9 @@ public partial class BookingService(
   public async Task<Result<KtmbCancellationConfirmation?>> ConfirmKtmbCancellation(Guid id, string attemptId)
   {
     Domain.Card.CardRefund? request = null;
-    var pinChanged = false;
     var result = await this.RetrySerialization(() =>
     {
       request = null;
-      pinChanged = false;
       return transaction.StartReadCommitted(
         () =>
           repo.GetForTransition(null, id)
@@ -1068,7 +1060,6 @@ public partial class BookingService(
               var pin = await repo.RecomputePartyChanged(id);
               if (pin.IsFailure())
                 return pin.FailureOrDefault()!;
-              pinChanged = pin.Get();
               if (!IsCard(b) || cardRefunds == null)
                 return new KtmbCancellationConfirmation { RefundStatus = null };
               var started = await cardRefunds.StartRequest(id, attemptId);
@@ -1080,8 +1071,6 @@ public partial class BookingService(
             })
       );
     });
-    if (result.IsSuccess() && pinChanged)
-      await cdcRepository.Add("pin");
     // after the commit: the gateway refund (idempotent request id; the worker finishes it after a crash)
     if (result.IsSuccess() && request != null && cardRefunds != null)
       await cardRefunds.Send(request);
@@ -1212,7 +1201,7 @@ public partial class BookingService(
               })
         )
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b));
   }
 
   // Cheap single-booking probe for the admin UI: does this booking carry a
@@ -1326,7 +1315,7 @@ public partial class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCancelled(x)
         .Match(s =>
           {
@@ -1441,7 +1430,7 @@ public partial class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingDuplicate(x)
         .Match(s =>
@@ -1571,7 +1560,7 @@ public partial class BookingService(
       .NullToError(id.ToString())
       // terminate the booking in KTMB through tin (a card booking's request is also durable: see the outbox)
       .DoAwait(DoType.Ignore, b => this.PublishCancellation(b))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(
         DoType.Ignore,
         async b =>
@@ -1736,7 +1725,7 @@ public partial class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("refund"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("refund", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, notificationService.NotifyBookingRefunded)
       .Then(x => x.Principal, Errors.MapNone);
@@ -2374,7 +2363,7 @@ public partial class BookingService(
             )
             .NullToError(id.ToString())
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b))
       .Then(BookingPrincipal? (x) => x, Errors.MapNone);
   }
 }

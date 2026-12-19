@@ -203,6 +203,7 @@ public partial class BookingRepository
       CreatedAt = evidenceNow.UtcDateTime, Unreconciled = unresolved,
     };
     db.BookingAttemptEvidence.Add(evidence);
+    if (unresolved) BookingCdcOutbox.Enqueue(db, row.Id, "pin");
     await db.SaveChangesAsync();
     await BookingMultiSlotSafety.RecomputePin(db, row);
     await db.SaveChangesAsync();

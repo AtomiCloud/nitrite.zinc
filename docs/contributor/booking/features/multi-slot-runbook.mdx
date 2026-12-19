@@ -28,6 +28,8 @@ KTMB ownership keys stay case-sensitive and trim the same explicit Unicode white
 
 `NormalizeKtmbTicketIdentifiers` installs or updates the normalization function under the migration role. The API backfill only repairs data; the runtime role needs table access and function execution, never ownership of the migration function or permission to replace it.
 
+`AddBookingCdcOutbox` adds the durable invalidation queue. Every feature booking write and pin change stores its event in the same database transaction. The runtime role needs SELECT, INSERT, UPDATE and DELETE on `BookingCdcOutbox`. A background publisher claims only outbox rows with `FOR UPDATE SKIP LOCKED`, publishes to Redis, and deletes them after success. Failure retains the event with a bounded retry backoff. Delivery is at least once; duplicate invalidations are safe. A slow Redis call never holds a booking, user or party lock and never delays the feature buying response. The publisher stays on when the feature flags are off.
+
 ## The one lock order
 
 Every final Pending → Buying claim (ordinary and feature, wallet and card) and every transition of a feature row runs `BookingMultiSlotSafety.Lock` inside a **read committed** transaction. It refuses any other isolation level.
@@ -81,7 +83,7 @@ An erased booking from before the passport-key backfill (blank passport, no key,
 
 ## The party pin
 
-`StartBuying` pins an unpinned party to the claim's time. `RecomputePin` runs after every member transition, under the party lock, using the members' committed state (the transition row uses its unsaved state). The pin stays while any member is `Buying`, `Recovering`, `RequireManualIntervention`, `Completed`, `Terminated` without a confirmed cancellation, has unreconciled stale proof, or has an unresolved fence. Otherwise it is lifted. When the pin is re-established and only stale proof holds it, the pin is the proof's train (not the member's later attempt time). Both return `true` when the pin changed; the caller emits a booking CDC event after commit.
+`StartBuying` pins an unpinned party to the claim's time. `RecomputePin` runs after every member transition, under the party lock, using the members' committed state (the transition row uses its unsaved state). The pin stays while any member is `Buying`, `Recovering`, `RequireManualIntervention`, `Completed`, `Terminated` without a confirmed cancellation, has unreconciled stale proof, or has an unresolved fence. Otherwise it is lifted. When the pin is re-established and only stale proof holds it, the pin is the proof's train (not the member's later attempt time). Both return `true` when the pin changed and stage the CDC event in that same transaction; the background publisher emits it after commit.
 
 ## KTMB ticket ownership (`OwnTicket`)
 
@@ -154,7 +156,7 @@ Before activation, verify `Payment:Card:Enabled`, `Payment:Card:BookingsEnabled`
 
 1. Set `Booking:MultiSlotEnabled` and `Booking:PartyTogetherEnabled` to false and deploy. New feature submits stop; existing feature rows keep their rules.
 2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time. A `termination_unconfirmed` row never clears through the sweep: keep zinc's cancellation publisher and tin's terminator running until KTMB positively confirms cancellation through [the cancellation-confirmation endpoint](../surfaces/robot-endpoints.mdx). Departure alone cannot clear that drain row.
-3. `POST multi-slot-guard/off` (refused while the drain list is not empty).
+3. Wait for `SELECT count(*) FROM "BookingCdcOutbox";` to return zero, keeping the outbox publisher and Redis running. Then `POST multi-slot-guard/off` (refused while the drain list is not empty).
 4. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list is not empty. The migration cannot be reverted.
 
 Config flags never turn the guard off; only the admin endpoint does.

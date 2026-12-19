@@ -123,7 +123,7 @@ public class MultiSlotSafetyPostgresTests
       .SetProperty(x => x.TicketBackfillAt, DateTime.UtcNow));
     try
     {
-      var service = new MultiSlotSafetyService(db, new FailingStamp(), new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      var service = new MultiSlotSafetyService(db, new FailingStamp(), NullLogger<MultiSlotSafetyService>.Instance);
       await service.Sweep(Now);
       (await service.State()).PassportBackfillAt.Should().BeNull("a failed batch cannot retain an obsolete ready stamp");
       (await db.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).PassportKeyId.Should().Equal(OtherKeyer.Identity);
@@ -149,7 +149,7 @@ public class MultiSlotSafetyPostgresTests
     await sweepDb.Database.OpenConnectionAsync();
     var pid = await sweepDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
     using var cancel = new CancellationTokenSource();
-    var service = new MultiSlotSafetyService(sweepDb, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(sweepDb, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var sweep = service.Sweep(Now, cancel.Token);
     try
     {
@@ -638,9 +638,8 @@ public class MultiSlotSafetyPostgresTests
     var user = await NewUser(db);
     await Insert(db, user, Passport(), Future(), new Seed(T(8), Keyed: false));
     var live = await Insert(db, user, Passport(), Future(), new Seed(T(8), Options: [T(8), T(9)]));
-    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
-    var unconfigured = new MultiSlotSafetyService(db, new PassportKeyer(Options.Create(new BookingOption())), new Cdc(),
-      NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
+    var unconfigured = new MultiSlotSafetyService(db, new PassportKeyer(Options.Create(new BookingOption())), NullLogger<MultiSlotSafetyService>.Instance);
     try
     {
       Code((await unconfigured.GuardOn("test", Now))).Should().Be("passport_key_unconfigured");
@@ -668,7 +667,7 @@ public class MultiSlotSafetyPostgresTests
     var pax = Passport();
     var id = await Insert(db, user, pax, Future(), new Seed(T(8), Keyed: false));
     var erased = await Insert(db, user, pax, Future(), new Seed(T(8), Keyed: false, Erased: true));
-    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var r = (await service.BackfillPassportKeys(Now)).Get();
     r.ErasedBlockers.Should().BeGreaterThan(0);
     await using var check = NewDb();
@@ -752,7 +751,7 @@ public class MultiSlotSafetyPostgresTests
     var oldTerminated = await Insert(db, user, Passport(), Past(), new Seed(T(8), BookStatus.Terminated, Options: [T(8), T(9)], BookingNo: "B", TicketNo: "T"));
     var oldCompleted = await Insert(db, user, Passport(), Past(), new Seed(T(8), BookStatus.Completed, Options: [T(8), T(9)], BookingNo: "B", TicketNo: "T"));
     var ordinary = await Insert(db, user, Passport(), Future(), new Seed(T(8)));
-    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var drain = await service.Drain(Now, 100_000);
     drain.Should().Contain(r => r.Id == oldOpen && r.Reason == "open");
     drain.Should().Contain(r => r.Id == oldTerminated && r.Reason == "termination_unconfirmed");
@@ -895,7 +894,7 @@ public class MultiSlotSafetyPostgresTests
     {
       // a pod with ANOTHER secret starts its backfill while the guard was still off
       await using var podDb = NewDb();
-      var pod = new MultiSlotSafetyService(podDb, OtherKeyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      var pod = new MultiSlotSafetyService(podDb, OtherKeyer, NullLogger<MultiSlotSafetyService>.Instance);
       var backfill = Task.Run(() => pod.BackfillPassportKeys(Now));
       await Task.Delay(500);
       backfill.IsCompleted.Should().BeFalse("each key batch waits for the shared guard lock");
@@ -926,14 +925,14 @@ public class MultiSlotSafetyPostgresTests
     try
     {
       await using var podDb = NewDb();
-      var pod = new MultiSlotSafetyService(podDb, OtherKeyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      var pod = new MultiSlotSafetyService(podDb, OtherKeyer, NullLogger<MultiSlotSafetyService>.Instance);
       await pod.Sweep(Now);
       await using var check = NewDb();
       (await check.MultiSlotSafety.AsNoTracking().SingleAsync()).PassportBackfillAt.Should().NotBeNull(
         "a pod whose secret is not the guard's leaves readiness alone");
 
       // the guard's own pod sees the row keyed by another secret and fails closed
-      var own = new MultiSlotSafetyService(podDb, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      var own = new MultiSlotSafetyService(podDb, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
       await own.Sweep(Now);
       // it re-keys what it can in the same sweep; readiness is cleared only if something is still un-keyed
       var row = await check.MultiSlotSafety.AsNoTracking().SingleAsync();
@@ -1083,7 +1082,7 @@ public class MultiSlotSafetyPostgresTests
     await db.SaveChangesAsync();
     db.ChangeTracker.Clear();
     await SetGuard(false);
-    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     try
     {
       Code(await service.GuardOn("test", Now)).Should().Be("backfill_incomplete");
@@ -1139,7 +1138,7 @@ public class MultiSlotSafetyPostgresTests
       var replace = () => runtime.Database.ExecuteSqlRawAsync(
         "CREATE OR REPLACE FUNCTION booking_ticket_identifier(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1'");
       (await replace.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be("42501");
-      var service = new MultiSlotSafetyService(runtime, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      var service = new MultiSlotSafetyService(runtime, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
       (await service.BackfillTickets(Now)).Get().Complete.Should().BeTrue("the runtime backfill repairs data without owning any schema object");
       var owner = await runtime.KtmbTickets.AsNoTracking().SingleAsync(x => x.BookingId == id);
       owner.BookingNumber.Should().Be(bn);
@@ -1265,7 +1264,7 @@ public class MultiSlotSafetyPostgresTests
     await db.SaveChangesAsync();
 
     var cdc = new Cdc();
-    var service = new MultiSlotSafetyService(db, Keyer, cdc, NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var r = await service.Sweep(Now);
     r.FencesResolved.Should().BeGreaterThan(0);
 
@@ -1274,7 +1273,12 @@ public class MultiSlotSafetyPostgresTests
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == ahead)).FenceResolvedAt.Should().BeNull("its departure is ahead");
     (await check.BookingAttemptEvidence.AsNoTracking().AnyAsync(e => e.BookingId == pending && e.Unreconciled)).Should().BeFalse();
     (await check.BookingParties.AsNoTracking().SingleAsync(x => x.Id == party)).PinnedTime.Should().BeNull();
-    cdc.Count.Should().BeGreaterThan(0, "a pin change emits CDC");
+    cdc.Count.Should().Be(0, "the sweep commits the pin event for background publication");
+    var pinEvent = await check.BookingCdcOutbox.AsNoTracking().FirstAsync(x =>
+      (x.BookingId == ended || x.BookingId == pending) && x.Action == "pin");
+    var publisher = new BookingCdcOutboxPublisher(check, cdc, TimeProvider.System, NullLogger<BookingCdcOutboxPublisher>.Instance);
+    (await publisher.PublishOne(eventId: pinEvent.Id)).Should().BeTrue();
+    cdc.Count.Should().BeGreaterThan(0, "the worker emits the committed pin event");
 
     // a second sweep changes nothing for these rows
     var again = await service.Sweep(Now);
@@ -1294,7 +1298,7 @@ public class MultiSlotSafetyPostgresTests
     // erasure happened after keying: give the erased rows a key (Insert keys only a present passport)
     await db.Database.ExecuteSqlRawAsync(
       "UPDATE \"Bookings\" SET \"PassportKey\" = '\\x01'::bytea WHERE \"Id\" = ANY({0})", new[] { gone, fenced, protectedRow });
-    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     await service.Sweep(Now);
     await using var check = NewDb();
     (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == gone)).PassportKey.Should().BeNull();

@@ -22,7 +22,6 @@ public sealed record MultiSlotSweepResult(int FencesResolved, int Reconciled, in
 public sealed class MultiSlotSafetyService(
   MainDbContext db,
   IPassportKeyer keyer,
-  IBookingCdcRepository cdc,
   ILogger<MultiSlotSafetyService> logger
 )
 {
@@ -361,13 +360,6 @@ public sealed class MultiSlotSafetyService(
       {
         db.ChangeTracker.Clear();
       }
-    }
-    if (pins > 0)
-    {
-      ct.ThrowIfCancellationRequested();
-      // Redis CDC uses the client's configured command timeout; it has no
-      // cancellation-token overload. The following phase checks cancellation.
-      await cdc.Add("pin");
     }
 
     var cleared = await this.ClearEndedKeys(now, ct);

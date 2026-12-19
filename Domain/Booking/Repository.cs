@@ -5,6 +5,8 @@ namespace Domain.Booking;
 
 public interface IBookingRepository
 {
+  // Feature writes commit their CDC invalidation in the same transaction.
+  // Redis publication belongs to the outbox worker, never the response path.
   // These reads acquire the shared transition locks before reading mutable
   // state. A non-database repository has no concurrency boundary to acquire.
   Task<Result<Booking?>> GetForTransition(string? userId, Guid id) => this.Get(userId, id);

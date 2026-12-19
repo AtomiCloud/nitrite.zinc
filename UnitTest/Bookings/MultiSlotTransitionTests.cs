@@ -107,7 +107,7 @@ public class MultiSlotTransitionTests
     var result = await rig.Service.Revert(rig.Repo.Booking!.Principal.Id, false);
     result.IsSuccess().Should().BeTrue();
     rig.Repo.LastStatus.Should().Be(BookStatus.Pending);
-    rig.Events.Actions.Should().ContainSingle();
+    rig.Events.Actions.Should().BeEmpty("feature writes queue CDC atomically and never publish Redis on the response path");
   }
 
   [Fact]

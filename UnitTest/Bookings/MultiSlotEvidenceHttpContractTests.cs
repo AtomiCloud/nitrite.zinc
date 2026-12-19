@@ -110,6 +110,19 @@ public class MultiSlotEvidenceHttpContractTests
     status.Should().Be(200, raw);
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RecoveryExpiryRejectsLiteralJsonNullBeforeAnySweep(bool query)
+  {
+    var service = Stub<IBookingService>.Make(out _);
+    await using var host = await PiiHost.Start(service);
+    using var payload = JsonDocument.Parse("null");
+    var route = "/api/v1/Booking/recovery-expire" + (query ? "?exclude=" + Guid.NewGuid() : "");
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin", payload.RootElement);
+    status.Should().Be(400, raw);
+  }
+
   [Fact]
   public async Task PayingReturnsTheCommittedGrantWithTinsExactFieldNames()
   {
@@ -150,8 +163,10 @@ public class MultiSlotEvidenceHttpContractTests
     body.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("payStartedAt", "attemptId", "payToken");
   }
 
-  [Fact]
-  public async Task TinPayloadBindsAndPostAndGetUseTheSameTicketFieldNames()
+  [Theory]
+  [InlineData("verified")]
+  [InlineData("observed")]
+  public async Task TinPayloadBindsAndPostAndGetUseTheKindActuallyStoredAndTheSameTicketFieldNames(string storedKind)
   {
     var id = Guid.NewGuid();
     var attempt = Guid.NewGuid();
@@ -166,7 +181,7 @@ public class MultiSlotEvidenceHttpContractTests
       args[2].Should().Be(token);
       captured = (BookingAttemptEvidenceRequest)args[3]!;
       stored = new BookingAttemptEvidence(Guid.NewGuid(), id, attempt, captured.Train,
-        captured.BookingNumber, captured.TicketNumber, captured.Kind,
+        captured.BookingNumber, captured.TicketNumber, storedKind,
         new DateTimeOffset(2026, 12, 19, 8, 0, 0, TimeSpan.Zero), false);
       return Task.FromResult(stored.ToResult());
     };
@@ -187,18 +202,18 @@ public class MultiSlotEvidenceHttpContractTests
     captured.BookingNumber.Should().Be("KTMB-BOOKING-1");
     captured.TicketNumber.Should().Be("KTMB-TICKET-1");
     captured.Kind.Should().Be("verified");
-    AssertTinFields(Body, attempt);
+    AssertTinFields(Body, attempt, storedKind);
 
     var get = await host.Send(HttpMethod.Get,
       $"/api/v1/Booking/machine/attempt-evidence/{id}?attemptId={attempt}", "tin-worker", "tin");
     get.Status.Should().Be(200, get.Raw);
     get.Body.GetArrayLength().Should().Be(1);
-    AssertTinFields(get.Body[0], attempt);
+    AssertTinFields(get.Body[0], attempt, storedKind);
   }
 
-  private static void AssertTinFields(JsonElement evidence, Guid attempt)
+  private static void AssertTinFields(JsonElement evidence, Guid attempt, string storedKind)
   {
-    evidence.GetProperty("kind").GetString().Should().Be("verified");
+    evidence.GetProperty("kind").GetString().Should().Be(storedKind);
     evidence.GetProperty("attemptId").GetGuid().Should().Be(attempt);
     evidence.GetProperty("time").GetString().Should().Be("08:30:00");
     evidence.GetProperty("ktmbBookingNo").GetString().Should().Be("KTMB-BOOKING-1");
