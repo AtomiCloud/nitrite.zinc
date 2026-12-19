@@ -55,8 +55,8 @@ public class CardService(
     DateTime? until = null;
     var cap = max * StartCapFactor;
     if (attempted.Count >= max)
-      until = attempted[attempted.Count - max].CreatedAt.AddDays(1);
-    if (started.Count >= cap && started[started.Count - cap].CreatedAt.AddDays(1) is var capUntil && (until == null || capUntil > until))
+      until = attempted[^max].CreatedAt.AddDays(1);
+    if (started.Count >= cap && started[^cap].CreatedAt.AddDays(1) is var capUntil && (until == null || capUntil > until))
       until = capUntil;
     if (until == null)
       return (CardOperationException?)null;
