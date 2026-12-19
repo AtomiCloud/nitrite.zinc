@@ -117,6 +117,10 @@ public interface ICardGateway
   // attempt (the consent itself carries none), so ConsentView.ThreeDsResult is filled for a VERIFIED consent
   Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true);
 
+  // cancel a setup intent nobody tried a card on, so a stale hosted-page tab cannot confirm it later. Success = the
+  // gateway says CANCELLED; any failure (already attempted, unknown, gateway down) = it may still be usable
+  Task<Result<Unit>> CancelSetupIntent(string intentId);
+
   Task<Result<Unit>> DisableConsent(string consentId, string requestId);
 }
 

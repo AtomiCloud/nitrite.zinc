@@ -199,6 +199,27 @@ public class AirwallexCardGatewayTests
   }
 
   [Fact]
+  public async Task CancelSetupIntentCallsTheCancelRouteAndNeedsTheIntentToSayCancelled()
+  {
+    // Arrange
+    var (ok, h) = Make(_ => Json("""{"id":"int_1","status":"CANCELLED","amount":0}"""));
+    var (stillOpen, _) = Make(_ => Json("""{"id":"int_1","status":"REQUIRES_PAYMENT_METHOD","amount":0}"""));
+    var (otherIntent, _) = Make(_ => Json("""{"id":"int_other","status":"CANCELLED","amount":0}"""));
+    var (refused, _) = Make(_ =>
+      Json("""{"code":"invalid_status_for_operation","message":"The PaymentIntent status SUCCEEDED is invalid for operation cancel."}""", HttpStatusCode.BadRequest)
+    );
+
+    // Act & Assert
+    (await ok.CancelSetupIntent("int_1")).IsSuccess().Should().BeTrue();
+    h.Calls.Should().Contain("POST /api/v1/pa/payment_intents/int_1/cancel");
+    // a 2xx that does not say CANCELLED for THIS intent is not a cancel
+    (await stillOpen.CancelSetupIntent("int_1")).IsFailure().Should().BeTrue();
+    (await otherIntent.CancelSetupIntent("int_1")).IsFailure().Should().BeTrue();
+    // an intent a card was already tried on cannot be cancelled
+    (await refused.CancelSetupIntent("int_1")).FailureOrDefault().Should().BeOfType<CardOperationException>();
+  }
+
+  [Fact]
   public async Task CustomerComesFromTheGateway()
   {
     // Arrange

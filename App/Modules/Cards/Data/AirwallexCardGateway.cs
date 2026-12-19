@@ -120,6 +120,18 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
     return view with { ThreeDsResult = outcome };
   }
 
+  public async Task<Result<Unit>> CancelSetupIntent(string intentId)
+  {
+    var r = await client.CancelCardIntent(
+      intentId,
+      new AirwallexCancelCardIntentReq { RequestId = $"ssx_{intentId}", CancellationReason = "card setup replaced" }
+    );
+    if (r.IsFailure())
+      return Down(r.FailureOrDefault());
+    // a 2xx is not proof: the intent itself must say CANCELLED, and be the intent we asked about
+    return r.SuccessOrDefault() is { Status: "CANCELLED" } c && c.Id == intentId ? new Unit() : Down(null);
+  }
+
   public async Task<Result<Unit>> DisableConsent(string consentId, string requestId)
   {
     var r = await client.DisablePaymentConsent(consentId, requestId);

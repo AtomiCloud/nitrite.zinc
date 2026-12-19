@@ -406,6 +406,19 @@ public sealed class FakeCardGateway : ICardGateway
 
   public bool DisableFails;
 
+  // setup intents cancelled at the gateway (a newer setup replaced them), and a switch to make the cancel fail
+  public readonly List<string> CancelledSetupIntents = [];
+  public bool CancelFails;
+
+  public Task<Result<Unit>> CancelSetupIntent(string intentId)
+  {
+    if (this.Down || this.CancelFails || !this.SetupIntents.TryGetValue(intentId, out var v) || v.HasAttempt || v.Cancelled)
+      return Task.FromResult(this.Unavailable<Unit>());
+    this.SetupIntents[intentId] = v with { Status = "CANCELLED" };
+    this.CancelledSetupIntents.Add(intentId);
+    return Task.FromResult(new Unit().ToResult());
+  }
+
   public Task<Result<Unit>> DisableConsent(string consentId, string requestId)
   {
     if (this.DisableFails)

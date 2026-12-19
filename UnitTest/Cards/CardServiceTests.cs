@@ -152,6 +152,46 @@ public class CardServiceSetupTests
   }
 
   [Fact]
+  public async Task ANewSetupCancelsTheUnattemptedIntentItReplacesButNotAnAttemptedOne()
+  {
+    // Arrange
+    var h = new CardHarness();
+    var abandoned = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+    var tried = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+    h.Gateway.CancelledSetupIntents.Should().Equal(abandoned.IntentId);
+    h.Gateway.SetupIntents[abandoned.IntentId].Cancelled.Should().BeTrue();
+    h.Gateway.Attempt(tried.IntentId);
+
+    // Act: the customer started a card on `tried`, then opens a third setup
+    var third = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+
+    // Assert: the one with a card attempt is left alone (it may be finishing 3DS), and only the live one is open
+    h.Gateway.CancelledSetupIntents.Should().Equal(abandoned.IntentId);
+    h.Gateway.SetupIntents[tried.IntentId].Cancelled.Should().BeFalse();
+    h.Gateway.SetupIntents.Values.Count(v => !v.Cancelled && !v.HasAttempt).Should().Be(1);
+    h.Gateway.SetupIntents[third.IntentId].Cancelled.Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task AReplacedIntentThatCouldNotBeCancelledStillCounts()
+  {
+    // Arrange: the gateway refuses every cancel, so each replaced intent stays open (a stale tab could confirm it)
+    var h = new CardHarness();
+    h.Gateway.CancelFails = true;
+    for (var i = 0; i < 5; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    // 4 replaced-and-open + the live one = 4 counted: one allowance left
+    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+
+    // Act: now 5 replaced-and-open intents count
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Code.Should().Be(CardCodes.SetupLimit);
+    e.RetryAfter.Should().NotBeNull();
+  }
+
+  [Fact]
   public async Task AnIntentTheGatewayDoesNotKnowCountsBecauseNothingProvesItWasNeverTried()
   {
     // Arrange: 5 setups; the gateway answers "no such intent" (or a 404 from a bad URL) for each
@@ -184,10 +224,10 @@ public class CardServiceSetupTests
   [Fact]
   public async Task UnattemptedSetupsAreCappedToo()
   {
-    // Arrange: an unattempted intent can still be confirmed from a stale tab, so starts are capped at 3x the allowance
+    // Arrange: a loose safety valve on gateway calls: starts are capped at 2x the allowance
     var h = new CardHarness(s => s with { MaxSetupsPerDay = 2 });
     var started = new List<DateTime>();
-    for (var i = 0; i < 6; i++)
+    for (var i = 0; i < 4; i++)
     {
       (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
       started.Add(h.Clock.GetUtcNow().UtcDateTime);

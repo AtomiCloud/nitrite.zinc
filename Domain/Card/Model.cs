@@ -98,6 +98,9 @@ public record SetupIntentView
   // Unknown is taken as true: the daily limit never loosens on a guess
   public bool HasAttempt { get; init; } = true;
 
+  // the gateway cancelled it (by us, when a newer setup replaced it): a hosted page opened on it can no longer take a card
+  public bool Cancelled => this.Status.Equals("CANCELLED", StringComparison.OrdinalIgnoreCase);
+
   public bool Succeeded => this.Status.Equals("SUCCEEDED", StringComparison.OrdinalIgnoreCase);
 
   // still being worked on by the customer (not an error: the browser may retry)
