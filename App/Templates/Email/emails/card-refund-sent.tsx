@@ -1,4 +1,4 @@
-import { Heading, Text } from '@react-email/components';
+import { H1, P } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { TextCallToAction } from './lib/call-to-action';
 
@@ -19,14 +19,6 @@ interface CardRefundSentEmailProps {
   cardLast4: string;
   refundAmount: string;
 }
-
-const body = {
-  fontSize: '18px',
-  color: '#111827',
-  lineHeight: '1.75',
-  margin: '0 0 24px 0',
-  fontWeight: '500',
-} as const;
 
 export const CardRefundSentEmail = ({
   baseUrl = '{{ baseUrl }}',
@@ -61,25 +53,14 @@ export const CardRefundSentEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Your refund is on its way, {userName}
-      </Heading>
+      <H1>Your refund is on its way, {userName}</H1>
 
-      <Text style={body}>
+      <P>
         KTMB confirmed the cancellation of your {bookingTime} {direction} train on {bookingDate}. We sent a refund of{' '}
         <strong>S${refundAmount}</strong> to your card ••{cardLast4}.
-      </Text>
+      </P>
 
-      <Text style={body}>Banks usually show it within 5-10 business days. Booking ID: {bookingId}.</Text>
+      <P>Banks usually show it within 5-10 business days. Booking ID: {bookingId}.</P>
 
       <TextCallToAction href={`${baseUrl}/payment-methods`} text="Manage your card" />
     </EmailLayout>

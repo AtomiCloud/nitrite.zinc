@@ -1,4 +1,4 @@
-import { Text, Heading, Section, Row, Column } from '@react-email/components';
+import { H1, P, Panel, Small, A } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails, RefundInfo } from './lib/booking-details';
 
@@ -58,31 +58,20 @@ export const BookingTerminatedEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Booking Terminated, {userName}
-      </Heading>
+      <H1>Booking Terminated, {userName}</H1>
 
       <div>
         {'{{#if isCard}}'}
-        <Text style={emailStyles.message}>
-          Your booking has been terminated as requested. Refund of S${refundAmount} will go to your card ••{cardLast4}
+        <P>
+          Your booking has been terminated as requested. Refund of S${refundAmount} will go to your card ••{cardLast4}{' '}
           once KTMB confirms the cancellation. We will email you again when the refund is sent. Usually it shows on your
           statement within 5-10 business days.
-        </Text>
+        </P>
         {'{{else}}'}
-        <Text style={emailStyles.message}>
+        <P>
           Your booking has been terminated as requested. According to our cancellation policy, a partial refund has been
           instantly credited to your wallet as {brandName} credits.
-        </Text>
+        </P>
         {'{{/if}}'}
       </div>
 
@@ -107,36 +96,23 @@ export const BookingTerminatedEmail = ({
         {'{{/unless}}'}
       </div>
 
-      <Section style={emailStyles.infoSection}>
-        <Row>
-          <Column>
-            <Heading as="h3" style={emailStyles.infoHeading}>
-              ℹ️ Important Information
-            </Heading>
-            <Text style={emailStyles.infoText}>
-              <strong>Cancellation Policy:</strong> Bookings terminated after confirmation are subject to our
-              cancellation policy. The refund amount is calculated based on the time between termination and original
-              departure time.{' '}
-              <a href={baseUrl + '/policy'} style={emailStyles.policyLink}>
-                Learn more about our policy
-              </a>
-              .
-            </Text>
-          </Column>
-        </Row>
-      </Section>
+      <Panel tone="info" title="ℹ️ Important Information">
+        <strong>Cancellation Policy:</strong> Bookings terminated after confirmation are subject to our cancellation
+        policy. The refund amount is calculated based on the time between termination and original departure time.{' '}
+        <A href={baseUrl + '/policy'}>Learn more about our policy</A>.
+      </Panel>
 
-      <Text style={emailStyles.message}>
+      <P>
         <strong>Need assistance?</strong>
         <br />
         If you have any questions about your termination or refund, our customer support team is ready to help. You can
         also view detailed policy information on our website.
-      </Text>
+      </P>
 
-      <Text style={emailStyles.message}>
-        We understand plans can change, and we're here to help make it as smooth as possible. Thank you for choosing
+      <P>
+        We understand plans can change, and we're here to help make it as smooth as possible. Thank you for choosing{' '}
         {brandName}!
-      </Text>
+      </P>
     </EmailLayout>
   );
 };
@@ -163,40 +139,3 @@ BookingTerminatedEmail.PreviewProps = {
 } as BookingTerminatedEmailProps;
 
 export default BookingTerminatedEmail;
-
-const emailStyles = {
-  greeting: {
-    fontSize: '24px',
-    color: '#2c3e50',
-    margin: '0 0 20px 0',
-    fontWeight: '600',
-  },
-  message: {
-    fontSize: '16px',
-    lineHeight: '1.6',
-    color: '#555555',
-    margin: '0 0 25px 0',
-  },
-  infoSection: {
-    backgroundColor: '#f8f9fa',
-    borderLeft: '4px solid #6c757d',
-    padding: '20px',
-    margin: '25px 0',
-    borderRadius: '0 8px 8px 0',
-  },
-  infoHeading: {
-    color: '#2c3e50',
-    margin: '0 0 15px 0',
-    fontSize: '18px',
-    fontWeight: '600',
-  },
-  infoText: {
-    color: '#555555',
-    fontSize: '14px',
-    lineHeight: '1.5',
-    margin: '0',
-  },
-  policyLink: {
-    color: '#667eea',
-  },
-};

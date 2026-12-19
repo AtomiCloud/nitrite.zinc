@@ -1,4 +1,4 @@
-import { Heading, Section, Text } from '@react-email/components';
+import { H1, P, Panel, Bullets } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 
 // Generalized fee announcement: works for withdrawal AND deposit fees,
@@ -59,122 +59,33 @@ export const FeeAnnouncementEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        An Important Update on your Wallet, {userName}
-      </Heading>
+      <H1>An Important Update on your Wallet, {userName}</H1>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         We're writing to let you know about a change to the {feeKind} fees on your {brandName} wallet. We don't make
         changes like this lightly, and we want to be upfront about why.
-      </Text>
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
-        {reasoning}
-      </Text>
+      <P>{reasoning}</P>
 
-      <Section
-        style={{
-          background: 'linear-gradient(to right, #ecfdf5, #ccfbf1)',
-          borderRadius: '16px',
-          border: '1px solid #99f6e4',
-          padding: '24px 28px',
-          margin: '0 0 32px 0',
-        }}
-      >
-        <Heading
-          as="h3"
-          style={{
-            color: '#111827',
-            fontSize: '20px',
-            fontWeight: '600',
-            margin: '0 0 16px 0',
-          }}
-        >
-          What's changing
-        </Heading>
-        <Text
-          style={{
-            fontSize: '16px',
-            color: '#111827',
-            lineHeight: '1.75',
-            margin: '0',
-            fontWeight: '500',
-          }}
-        >
-          • <strong>{changeLine}</strong>
-          <br />• {deductLine}
-          <br />• {effectiveLine}
-        </Text>
-      </Section>
+      <Panel tone="info" title="What's changing">
+        <Bullets items={[<strong key="c">{changeLine}</strong>, deductLine, effectiveLine]} />
+      </Panel>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         Nothing else changes: your credits, bookings and refunds all work exactly as before, and using your wallet
         balance for bookings stays free.
-      </Text>
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         We're sorry for any inconvenience this causes. This step is necessary to keep {brandName} sustainable and fair
         for everyone.
-      </Text>
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         If you have any questions, our support team is happy to help. Thank you for your understanding and for being
         part of {brandName}.
-      </Text>
+      </P>
     </EmailLayout>
   );
 };

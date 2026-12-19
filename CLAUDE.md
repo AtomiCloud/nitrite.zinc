@@ -367,3 +367,12 @@ bun run export
 **Template Variables:**
 
 Common template variables include `{{USER_NAME}}`, `{{BOOKING_ID}}`, `{{DIRECTION}}`, `{{BOOKING_DATE}}`, `{{BOOKING_TIME}}`, `{{TICKET_NUMBER}}`, `{{BOOKING_NUMBER}}` and conditional blocks for optional content.
+
+**SnatcherSeal email look (all emails):**
+
+- Theme tokens in `emails/lib/theme.ts` (argon "seal" palette, same as the Logto sign-in emails in nitrite.infra), blocks in `emails/lib/ui.tsx`. Tables + inline styles only; class names exist only for dark-mode (`dm-*`) and mobile overrides.
+- Fonts: Figtree / Bricolage Grotesque with system fallbacks; layout never depends on them.
+- The seal logo is `${Brand:SiteUrl}/brand/email/logo-128.png` (a PNG served by argon, not `Brand:LogoUrl`).
+- Contact channels in the footer (and the "contact us at" lines) appear only when the Brand setting is real: `BrandEmailContacts` sets `hasWhatsApp / hasTelegram / hasSupportEmail / hasContact`; placeholders (`*.example`, `0000000000`) are hidden. Every template send passes these flags.
+- `cd App/Templates/Email && bun test` renders every template, fills the Handlebars markers and checks no placeholder is emailed (CI runs it in the unit tier). Screenshots: `docs/branding-screens/emails/`.
+- Emails are English only (there is no per-user language yet).

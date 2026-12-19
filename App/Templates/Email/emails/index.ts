@@ -5,11 +5,11 @@ export { default as BookingTerminatedEmail } from './booking-terminated';
 export { default as BookingRefundedEmail } from './booking-refunded';
 export { default as BookingDuplicateEmail } from './booking-duplicate';
 export { default as BookingManualInterventionEmail } from './booking-manual-intervention';
+export { default as FeeAnnouncementEmail } from './fee-announcement';
 export { default as CardDeclinedEmail } from './card-declined';
 export { default as CardRefundSentEmail } from './card-refund-sent';
 export { default as PayNowReceiptEmail } from './paynow-receipt';
 export { default as PayNowRefundSentEmail } from './paynow-refund-sent';
-export { default as FeeAnnouncementEmail } from './fee-announcement';
 
 // Component library
 export * from './lib/header';

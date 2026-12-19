@@ -1,4 +1,4 @@
-import { Text, Heading } from '@react-email/components';
+import { H1, P, Panel, Steps } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails } from './lib/booking-details';
 import { CallToAction } from './lib/call-to-action';
@@ -54,31 +54,9 @@ export const BookingCompletedEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        🎉 Great news, {userName}!
-      </Heading>
+      <H1>🎉 Great news, {userName}!</H1>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
-        We've successfully secured your tickets - no more queue and crowd stress!
-      </Text>
+      <P>We've successfully secured your tickets - no more queue and crowd stress!</P>
 
       <BookingDetails
         bookingId={bookingId}
@@ -92,46 +70,15 @@ export const BookingCompletedEmail = ({
 
       <CallToAction href={`${baseUrl}/bookings/${bookingId}`} text="View My Tickets" emoji="🎫" />
 
-      <div
-        style={{
-          backgroundColor: '#f0fdf4',
-          border: '1px solid #bbf7d0',
-          borderRadius: '16px',
-          padding: '24px',
-          marginBottom: '32px',
-        }}
-      >
-        <Heading
-          as="h3"
-          style={{
-            color: '#14532d',
-            fontSize: '18px',
-            fontWeight: '600',
-            marginBottom: '16px',
-            margin: '0 0 16px 0',
-          }}
-        >
-          ✅ What's next?
-        </Heading>
-        <div style={{ marginBottom: '12px' }}>
-          <span style={{ color: '#15803d', fontWeight: 'bold', marginRight: '12px', fontSize: '18px' }}>1.</span>
-          <Text style={{ color: '#111827', margin: '0', display: 'inline', fontWeight: '500' }}>
-            Save this confirmation email for your records
-          </Text>
-        </div>
-        <div style={{ marginBottom: '12px' }}>
-          <span style={{ color: '#15803d', fontWeight: 'bold', marginRight: '12px', fontSize: '18px' }}>2.</span>
-          <Text style={{ color: '#111827', margin: '0', display: 'inline', fontWeight: '500' }}>
-            Arrive at the station 20 minutes before departure
-          </Text>
-        </div>
-        <div>
-          <span style={{ color: '#15803d', fontWeight: 'bold', marginRight: '12px', fontSize: '18px' }}>3.</span>
-          <Text style={{ color: '#111827', margin: '0', display: 'inline', fontWeight: '500' }}>
-            Contact us if you are unsure or worried about anything
-          </Text>
-        </div>
-      </div>
+      <Panel tone="success" title="✅ What's next?">
+        <Steps
+          items={[
+            'Save this confirmation email for your records',
+            'Arrive at the station 20 minutes before departure',
+            'Contact us if you are unsure or worried about anything',
+          ]}
+        />
+      </Panel>
     </EmailLayout>
   );
 };

@@ -1,56 +1,68 @@
-import { Section, Row, Column, Text, Link, Img } from '@react-email/components';
+import { color, font } from './theme';
 
 interface HeaderProps {
   baseUrl: string;
   brandName: string;
-  logoUrl: string;
   tagline: string;
 }
 
-// Brand name, logo and tagline all come from zinc's `Brand` settings block
-// (substituted by Handlebars at send time), so nothing here is hard-coded.
-export const BrandHeader = ({ baseUrl, brandName, logoUrl, tagline }: HeaderProps) => {
+// Seal mark + wordmark on the navy band with the coral rule, same as the Logto emails.
+// The mark is a small PNG (transparent, cream halo so it reads on navy AND when a client
+// darkens things) served from the site: `${baseUrl}/brand/email/logo-128.png`.
+// brandName / tagline come from zinc's `Brand` settings (Handlebars at send time).
+export const BrandHeader = ({ baseUrl, brandName, tagline }: HeaderProps) => {
   return (
-    <Section
-      style={{
-        background: 'linear-gradient(135deg, #1e3a5f 0%, #0f766e 100%)',
-        padding: '64px 32px',
-        textAlign: 'center' as const,
-      }}
-    >
-      <Row>
-        <Column>
-          <Link
-            href={baseUrl}
+    <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+      <tbody>
+        <tr>
+          <td
+            align="center"
+            bgcolor={color.sea}
+            className="px"
             style={{
-              color: '#ffffff',
-              textDecoration: 'none',
-              display: 'inline-block',
-              marginBottom: '12px',
+              backgroundColor: color.sea,
+              padding: '40px 24px 32px 24px',
+              borderBottom: `6px solid ${color.coral}`,
+              borderRadius: '14px 14px 0 0',
+              textAlign: 'center',
             }}
           >
-            <Img
-              src={logoUrl}
-              alt={brandName}
-              width="64"
-              height="64"
-              style={{ display: 'block', margin: '0 auto 12px auto' }}
-            />
-            <span style={{ fontSize: '36px', fontWeight: 'bold' }}>{brandName}</span>
-          </Link>
-          <Text
-            style={{
-              color: '#ffffff',
-              opacity: '0.95',
-              fontSize: '18px',
-              margin: '0',
-              fontWeight: '500',
-            }}
-          >
-            {tagline}
-          </Text>
-        </Column>
-      </Row>
-    </Section>
+            <a href={baseUrl} style={{ display: 'inline-block', color: color.cream, textDecoration: 'none' }}>
+              <img
+                src={`${baseUrl}/brand/email/logo-128.png`}
+                alt={brandName}
+                width={64}
+                height={60}
+                style={{ display: 'block', margin: '0 auto 12px auto', width: '64px', height: '60px', border: 0 }}
+              />
+              <span
+                style={{
+                  fontFamily: font.heading,
+                  fontSize: '34px',
+                  lineHeight: '42px',
+                  fontWeight: 800,
+                  letterSpacing: '-1px',
+                  color: color.cream,
+                }}
+              >
+                {brandName}
+              </span>
+            </a>
+            <p
+              style={{
+                margin: '10px 0 0 0',
+                color: color.onBlock,
+                fontSize: '17px',
+                lineHeight: '25px',
+                fontWeight: 500,
+                fontFamily: font.body,
+              }}
+            >
+              {tagline}
+            </p>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   );
 };

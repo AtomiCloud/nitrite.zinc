@@ -1,4 +1,6 @@
-import { Section, Row, Column, Text, Heading } from '@react-email/components';
+import type { ReactNode } from 'react';
+import { color, font, tones, type Tone } from './theme';
+import { Badge, H3, Panel } from './ui';
 
 interface BookingDetailsProps {
   bookingId: string;
@@ -13,6 +15,8 @@ interface BookingDetailsProps {
   refundDate?: string;
 }
 
+// The details card: cream-on-navy-soft panel with label / value rows (a real table, one
+// row per field, so it never relies on flex or grid).
 export const BookingDetails = ({
   bookingId,
   status,
@@ -26,27 +30,37 @@ export const BookingDetails = ({
   refundDate,
 }: BookingDetailsProps) => {
   return (
-    <Section className="bg-gray-50 border border-gray-300 rounded-2xl p-8 my-8">
-      <Row>
-        <Column>
-          <Heading as="h3" className="text-gray-900 text-xl font-bold mb-6 m-0">
-            📋 {getHeadingTitle(status)} Details
-          </Heading>
+    <table role="presentation" width="100%" cellPadding={0} cellSpacing={0} style={{ margin: '8px 0 28px 0' }}>
+      <tbody>
+        <tr>
+          <td
+            bgcolor="#fbf5ec"
+            className="dm-page dm-line dm-ink"
+            style={{
+              backgroundColor: color.paper,
+              color: color.ink,
+              border: `1px solid ${color.lineStrong}`,
+              borderRadius: '16px',
+              padding: '24px',
+            }}
+          >
+            <H3>📋 {getHeadingTitle(status)} Details</H3>
 
-          <DetailItem label="Booking ID" value={bookingId} isStrong />
-          <DetailItem label="Status" value={<StatusBadge status={status} />} />
-          <DetailItem label="Direction" value={direction} />
-          <DetailItem label={getDateLabel(status)} value={bookingDate} />
-          <DetailItem label={getTimeLabel(status)} value={bookingTime} />
+            <DetailItem label="Booking ID" value={bookingId} isStrong />
+            <DetailItem label="Status" value={<StatusBadge status={status} />} />
+            <DetailItem label="Direction" value={direction} />
+            <DetailItem label={getDateLabel(status)} value={bookingDate} />
+            <DetailItem label={getTimeLabel(status)} value={bookingTime} />
 
-          {ticketNumber && <DetailItem label="Ticket Number" value={ticketNumber} isStrong />}
-          {bookingNumber && <DetailItem label="Booking Reference" value={bookingNumber} isStrong />}
-          {cancellationDate && <DetailItem label="Cancellation Date" value={cancellationDate} />}
-          {terminationDate && <DetailItem label="Termination Date" value={terminationDate} />}
-          {refundDate && <DetailItem label="Refund Date" value={refundDate} />}
-        </Column>
-      </Row>
-    </Section>
+            {ticketNumber && <DetailItem label="Ticket Number" value={ticketNumber} isStrong />}
+            {bookingNumber && <DetailItem label="Booking Reference" value={bookingNumber} isStrong />}
+            {cancellationDate && <DetailItem label="Cancellation Date" value={cancellationDate} />}
+            {terminationDate && <DetailItem label="Termination Date" value={terminationDate} />}
+            {refundDate && <DetailItem label="Refund Date" value={refundDate} />}
+          </td>
+        </tr>
+      </tbody>
+    </table>
   );
 };
 
@@ -58,6 +72,12 @@ interface RefundInfoProps {
   variant?: 'green' | 'blue' | 'yellow';
 }
 
+const refundTone: Record<NonNullable<RefundInfoProps['variant']>, Tone> = {
+  green: 'success',
+  blue: 'sky',
+  yellow: 'warning',
+};
+
 export const RefundInfo = ({
   refundType,
   refundStatus,
@@ -65,122 +85,93 @@ export const RefundInfo = ({
   withdrawalAvailable,
   variant = 'green',
 }: RefundInfoProps) => {
-  const getVariantClasses = () => {
-    switch (variant) {
-      case 'green':
-        return 'bg-green-50 border-green-200';
-      case 'blue':
-        return 'bg-blue-50 border-blue-200';
-      case 'yellow':
-        return 'bg-yellow-50 border-yellow-200';
-      default:
-        return 'bg-green-50 border-green-200';
-    }
-  };
-
+  const tone = refundTone[variant] ?? 'success';
   return (
-    <Section className={`${getVariantClasses()} border rounded-2xl p-8 my-8`}>
-      <Row>
-        <Column>
-          <Heading as="h3" className="text-gray-900 text-xl font-semibold mb-6 flex items-center">
-            💰 Refund Information
-          </Heading>
-
-          <DetailItem label="Refund Type" value={refundType} />
-          <DetailItem
-            label="Refund Status"
-            value={
-              <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-green-100 text-green-800">
-                {refundStatus}
-              </span>
-            }
-          />
-          <DetailItem label="Refund Method" value={refundMethod} />
-          <DetailItem label="Withdrawal Available" value={withdrawalAvailable ? 'Yes - Anytime' : 'No'} />
-        </Column>
-      </Row>
-    </Section>
+    <Panel tone={tone} title="💰 Refund Information">
+      <DetailItem label="Refund Type" value={refundType} tone={tone} />
+      <DetailItem
+        label="Refund Status"
+        value={
+          <Badge tone={tone} onPanel>
+            {refundStatus}
+          </Badge>
+        }
+        tone={tone}
+      />
+      <DetailItem label="Refund Method" value={refundMethod} tone={tone} />
+      <DetailItem label="Withdrawal Available" value={withdrawalAvailable ? 'Yes - Anytime' : 'No'} tone={tone} />
+    </Panel>
   );
 };
 
 interface DetailItemProps {
   label: string;
-  value: React.ReactNode;
+  value: ReactNode;
   isStrong?: boolean;
+  tone?: Tone;
 }
 
-const DetailItem = ({ label, value, isStrong }: DetailItemProps) => (
-  <table width="100%" style={{ borderBottom: '1px solid #e5e7eb', padding: '8px 0' }}>
-    <tr>
-      <td
-        style={{
-          padding: '8px 0',
-          verticalAlign: 'top',
-          width: '35%',
-        }}
-      >
-        <Text
-          style={{
-            color: '#6b7280',
-            fontWeight: '500',
-            fontSize: '13px',
-            margin: '0',
-            textTransform: 'uppercase',
-            letterSpacing: '0.5px',
-          }}
-        >
-          {label}
-        </Text>
-      </td>
-      <td
-        style={{
-          padding: '8px 0 8px 12px',
-          verticalAlign: 'top',
-        }}
-      >
-        <Text
-          style={{
-            color: '#111827',
-            fontSize: '15px',
-            margin: '0',
-            fontWeight: isStrong ? '700' : '600',
-          }}
-        >
-          {value}
-        </Text>
-      </td>
-    </tr>
-  </table>
-);
-
-const StatusBadge = ({ status }: { status: string }) => {
-  const getStatusClasses = () => {
-    switch (status) {
-      case 'Confirmed':
-        return 'bg-green-100 text-green-800';
-      case 'Cancelled':
-        return 'bg-red-100 text-red-800';
-      case 'Terminated':
-        return 'bg-yellow-100 text-yellow-800';
-      case 'Refunded':
-        return 'bg-blue-100 text-blue-800';
-      case 'Duplicate':
-        return 'bg-blue-100 text-blue-800';
-      case 'Under Review':
-        return 'bg-yellow-100 text-yellow-800';
-      default:
-        return 'bg-gray-100 text-gray-800';
-    }
-  };
-
+// Label above value on phones (the .stack classes), side by side on wide screens.
+const DetailItem = ({ label, value, isStrong, tone }: DetailItemProps) => {
+  const ink = tone ? tones[tone].ink : color.ink;
+  const soft = tone ? tones[tone].ink : color.inkSoft;
+  const line = tone ? tones[tone].line : color.line;
+  const inkCls = tone ? `dm-fg-${tone}` : 'dm-ink';
+  const softCls = tone ? `dm-fg-${tone}` : 'dm-soft';
+  const lineCls = tone ? `dm-bd-${tone}` : 'dm-rule';
   return (
-    <span
-      className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-medium uppercase tracking-wide ${getStatusClasses()}`}
-    >
-      {status}
-    </span>
+    <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+      <tbody>
+        <tr>
+          <td
+            className={`stack stack-label ${softCls} ${lineCls}`}
+            width="38%"
+            valign="top"
+            style={{
+              padding: '11px 0 2px 0',
+              borderTop: `1px solid ${line}`,
+              color: soft,
+              fontFamily: font.body,
+              fontSize: '12px',
+              lineHeight: '20px',
+              fontWeight: 700,
+              textTransform: 'uppercase',
+              letterSpacing: '0.6px',
+            }}
+          >
+            {label}
+          </td>
+          <td
+            className={`stack ${inkCls} ${lineCls}`}
+            valign="top"
+            style={{
+              padding: '9px 0 9px 12px',
+              borderTop: `1px solid ${line}`,
+              color: ink,
+              fontFamily: font.body,
+              fontSize: '15px',
+              lineHeight: '22px',
+              fontWeight: isStrong ? 800 : 600,
+            }}
+          >
+            {value}
+          </td>
+        </tr>
+      </tbody>
+    </table>
   );
 };
+
+const statusTone: Record<string, Tone> = {
+  Confirmed: 'success',
+  Cancelled: 'danger',
+  Terminated: 'warning',
+  Refunded: 'sky',
+  Duplicate: 'sky',
+  'Under Review': 'warning',
+};
+
+const StatusBadge = ({ status }: { status: string }) => <Badge tone={statusTone[status] ?? 'info'}>{status}</Badge>;
 
 const getHeadingTitle = (status: string) => {
   switch (status) {

@@ -1,4 +1,4 @@
-import { Section, Row, Column, Text, Link, Heading, Container, Button, Hr } from '@react-email/components';
+import { color, font } from './theme';
 
 interface BrandFooterProps {
   supportEmail?: string;
@@ -9,6 +9,63 @@ interface BrandFooterProps {
   userEmail?: string;
 }
 
+// Handlebars flags set by zinc (hasWhatsApp / hasTelegram / hasSupportEmail / hasContact):
+// a contact channel whose Brand setting is still a placeholder is left out, so no email
+// ever points at a fake number or address.
+const IF = (flag: string) => `{{#if ${flag}}}`;
+const END = '{{/if}}';
+
+const contactButton = (href: string, label: string, bg: string, fg: string) => (
+  <table role="presentation" width="100%" cellPadding={0} cellSpacing={0} style={{ margin: '0 0 8px 0' }}>
+    <tbody>
+      <tr>
+        <td align="center" bgcolor={bg} style={{ backgroundColor: bg, borderRadius: '8px', textAlign: 'center' }}>
+          <a
+            href={href}
+            style={{
+              display: 'block',
+              padding: '11px 16px',
+              color: fg,
+              fontFamily: font.body,
+              fontSize: '15px',
+              lineHeight: '22px',
+              fontWeight: 700,
+              textDecoration: 'none',
+            }}
+          >
+            {label}
+          </a>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+);
+
+const legalLink = (href: string, label: string) => (
+  <a
+    href={href}
+    style={{
+      display: 'inline-block',
+      padding: '8px 10px',
+      color: color.onBlock,
+      textDecoration: 'underline',
+      fontSize: '13px',
+      lineHeight: '20px',
+    }}
+  >
+    {label}
+  </a>
+);
+
+const small = (extra: object = {}) => ({
+  margin: 0,
+  color: color.grey,
+  fontFamily: font.body,
+  fontSize: '12px',
+  lineHeight: '19px',
+  ...extra,
+});
+
 export const BrandFooter = ({
   supportEmail,
   whatsappUrl,
@@ -17,269 +74,171 @@ export const BrandFooter = ({
   brandName,
   userEmail,
 }: BrandFooterProps = {}) => {
+  const bg = { backgroundColor: color.block, color: color.onBlock } as const;
   return (
-    <>
-      <Section
-        style={{
-          backgroundColor: '#0f0f0f',
-          padding: '0',
-        }}
-      >
-        <Container
-          style={{
-            maxWidth: '600px',
-            margin: '0 auto',
-            padding: '48px 20px',
-          }}
-        >
-          <Row>
-            <Column align="center">
-              <Heading
-                as="h2"
-                style={{
-                  color: '#ffffff',
-                  fontSize: '20px',
-                  fontWeight: '700',
-                  margin: '0 0 8px 0',
-                  letterSpacing: '-0.5px',
-                }}
+    <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+      <tbody>
+        <tr>
+          <td
+            align="center"
+            bgcolor={color.block}
+            className="px"
+            style={{ ...bg, padding: '40px 24px 8px 24px', textAlign: 'center' }}
+          >
+            <h2
+              style={{
+                margin: '0 0 8px 0',
+                fontFamily: font.heading,
+                fontSize: '22px',
+                lineHeight: '28px',
+                fontWeight: 700,
+                color: color.onBlock,
+              }}
+            >
+              Need Help?
+            </h2>
+            <p
+              style={{
+                margin: '0 0 24px 0',
+                color: color.grey,
+                fontFamily: font.body,
+                fontSize: '14px',
+                lineHeight: '22px',
+              }}
+            >
+              {'{{#if hasContact}}'}Our team is here to assist you{'{{else}}'}Visit {brandName} for help with your
+              account.
+              {END}
+            </p>
+
+            <div>
+              {'{{#if hasContact}}'}
+              <table
+                role="presentation"
+                width="100%"
+                cellPadding={0}
+                cellSpacing={0}
+                style={{ maxWidth: '380px', margin: '0 auto' }}
               >
-                Need Help?
-              </Heading>
-
-              <Text
-                style={{
-                  color: '#6b7280',
-                  fontSize: '14px',
-                  lineHeight: '20px',
-                  margin: '0 0 32px 0',
-                }}
-              >
-                Our team is here to assist you
-              </Text>
-
-              <Container
-                style={{
-                  backgroundColor: '#1a1a1a',
-                  borderRadius: '12px',
-                  padding: '24px',
-                  marginBottom: '32px',
-                  maxWidth: '380px',
-                }}
-              >
-                <Row>
-                  <Column align="center">
-                    <div style={{ marginBottom: '24px' }}>
-                      <Text
-                        style={{
-                          color: '#9ca3af',
-                          fontSize: '12px',
-                          fontWeight: '600',
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.5px',
-                          margin: '0 0 16px 0',
-                        }}
-                      >
-                        Instant Support
-                      </Text>
-
-                      <div style={{ marginBottom: '8px' }}>
-                        <Button
-                          href={whatsappUrl}
-                          style={{
-                            backgroundColor: '#25d366',
-                            color: '#ffffff',
-                            padding: '8px',
-                            borderRadius: '6px',
-                            fontSize: '13px',
-                            fontWeight: '600',
-                            textDecoration: 'none',
-                            display: 'inline-block',
-                            width: '100%',
-                            textAlign: 'center',
-                          }}
-                        >
-                          💬 WhatsApp Us
-                        </Button>
-                      </div>
-
-                      <div>
-                        <Button
-                          href={telegramUrl}
-                          style={{
-                            backgroundColor: '#0088cc',
-                            color: '#ffffff',
-                            padding: '8px',
-                            borderRadius: '6px',
-                            fontSize: '13px',
-                            fontWeight: '600',
-                            textDecoration: 'none',
-                            display: 'inline-block',
-                            width: '100%',
-                            textAlign: 'center',
-                          }}
-                        >
-                          ✈️ Telegram
-                        </Button>
-                      </div>
-
-                      <Text
-                        style={{
-                          color: '#6b7280',
-                          fontSize: '12px',
-                          margin: '12px 0 0 0',
-                          textAlign: 'center',
-                        }}
-                      >
-                        Available 24/7
-                      </Text>
-                    </div>
-
-                    <Hr
+                <tbody>
+                  <tr>
+                    <td
+                      align="center"
+                      bgcolor={color.sea}
                       style={{
-                        borderColor: '#2a2a2a',
-                        margin: '20px 0',
+                        backgroundColor: color.sea,
+                        border: '1px solid #4f5a72',
+                        borderRadius: '12px',
+                        padding: '20px',
+                        textAlign: 'center',
                       }}
-                    />
-
-                    <div>
-                      <Text
-                        style={{
-                          color: '#9ca3af',
-                          fontSize: '12px',
-                          fontWeight: '600',
+                    >
+                      {IF('hasWhatsApp')}
+                      {contactButton(whatsappUrl ?? '', '💬 WhatsApp Us', '#25d366', '#0b1a3a')}
+                      {END}
+                      {IF('hasTelegram')}
+                      {contactButton(telegramUrl ?? '', '✈️ Telegram', '#2aabee', '#0b1a3a')}
+                      {END}
+                      {IF('hasSupportEmail')}
+                      <p
+                        style={small({
+                          margin: '12px 0 4px 0',
                           textTransform: 'uppercase',
                           letterSpacing: '0.5px',
-                          margin: '0 0 8px 0',
-                        }}
+                          fontWeight: 700,
+                        })}
                       >
                         Email Support
-                      </Text>
-                      <Link
+                      </p>
+                      <a
                         href={`mailto:${supportEmail}`}
                         style={{
-                          color: '#ffffff',
-                          textDecoration: 'none',
+                          color: color.onBlock,
+                          fontFamily: font.body,
                           fontSize: '15px',
-                          fontWeight: '500',
+                          lineHeight: '22px',
+                          fontWeight: 600,
+                          textDecoration: 'underline',
                         }}
                       >
                         {supportEmail}
-                      </Link>
-                      <Text
-                        style={{
-                          color: '#6b7280',
-                          fontSize: '12px',
-                          margin: '4px 0 0 0',
-                        }}
-                      >
-                        We'll get back to you soon
-                      </Text>
-                    </div>
-                  </Column>
-                </Row>
-              </Container>
-              <Row>
-                <Column align="center">
-                  <Text
-                    style={{
-                      color: '#6b7280',
-                      fontSize: '13px',
-                      lineHeight: '20px',
-                      margin: '0 0 16px 0',
-                    }}
-                  >
-                    <Link
-                      href={`${baseUrl}/policy`}
-                      style={{
-                        color: '#6b7280',
-                        textDecoration: 'none',
-                      }}
-                    >
-                      Policies
-                    </Link>
-                    <span style={{ margin: '0 12px', color: '#4b5563' }}>•</span>
-                    <Link
-                      href={`${baseUrl}/privacy`}
-                      style={{
-                        color: '#6b7280',
-                        textDecoration: 'none',
-                      }}
-                    >
-                      Privacy
-                    </Link>
-                    <span style={{ margin: '0 12px', color: '#4b5563' }}>•</span>
-                    <Link
-                      href={`${baseUrl}/terms`}
-                      style={{
-                        color: '#6b7280',
-                        textDecoration: 'none',
-                      }}
-                    >
-                      Terms
-                    </Link>
-                  </Text>
-
-                  <Hr
-                    style={{
-                      borderColor: '#1f1f1f',
-                      margin: '32px 0 24px 0',
-                    }}
-                  />
-
-                  <Text
-                    style={{
-                      color: '#4b5563',
-                      fontSize: '12px',
-                      lineHeight: '18px',
-                      margin: '0',
-                    }}
-                  >
-                    <span style={{ fontWeight: '600', color: '#6b7280', textTransform: 'uppercase' as const }}>
-                      {brandName}
-                    </span>
-                    <br />
-                    60 Paya Lebar Road, #07-54
-                    <br />
-                    Paya Lebar Square, Singapore 409051
-                  </Text>
-                </Column>
-              </Row>
-            </Column>
-          </Row>
-        </Container>
-      </Section>
-      <Section
-        style={{
-          backgroundColor: '#000000',
-          padding: '0',
-        }}
-      >
-        <Container
-          style={{
-            maxWidth: '600px',
-            margin: '0 auto',
-            padding: '24px 20px',
-          }}
-        >
-          <Row>
-            <Column align="center">
-              <Text
-                style={{
-                  fontSize: '11px',
-                  lineHeight: '16px',
-                  margin: '0',
-                  color: '#4b5563',
-                }}
+                      </a>
+                      {END}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              {'{{else}}'}
+              <table
+                role="presentation"
+                width="100%"
+                cellPadding={0}
+                cellSpacing={0}
+                style={{ maxWidth: '380px', margin: '0 auto' }}
               >
-                © {new Date().getFullYear()} {brandName}. All rights reserved.
-                <br />
-                This email was sent to <span style={{ color: '#6b7280' }}>{userEmail}</span>
-              </Text>
-            </Column>
-          </Row>
-        </Container>
-      </Section>
-    </>
+                <tbody>
+                  <tr>
+                    <td
+                      align="center"
+                      bgcolor={color.sea}
+                      style={{
+                        backgroundColor: color.sea,
+                        border: '1px solid #4f5a72',
+                        borderRadius: '12px',
+                        padding: '20px',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {contactButton(baseUrl ?? '', `Visit ${brandName}`, color.coral, color.onCoral)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              {END}
+            </div>
+
+            <p style={{ margin: '24px 0 16px 0', textAlign: 'center' }}>
+              {legalLink(`${baseUrl}/policy`, 'Policies')}
+              {legalLink(`${baseUrl}/privacy`, 'Privacy')}
+              {legalLink(`${baseUrl}/terms`, 'Terms')}
+            </p>
+
+            <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+              <tbody>
+                <tr>
+                  <td
+                    align="center"
+                    bgcolor={color.block}
+                    style={{ ...bg, borderTop: '1px solid #4f5a72', paddingTop: '24px', textAlign: 'center' }}
+                  >
+                    <p style={small()}>
+                      <strong style={{ color: color.onBlock, textTransform: 'uppercase' }}>{brandName}</strong>
+                      <br />
+                      60 Paya Lebar Road, #07-54
+                      <br />
+                      Paya Lebar Square, Singapore 409051
+                    </p>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td
+            align="center"
+            bgcolor={color.block}
+            className="px"
+            style={{ ...bg, padding: '16px 24px 24px 24px', textAlign: 'center', borderRadius: '0 0 14px 14px' }}
+          >
+            <p style={small({ fontSize: '11px', lineHeight: '18px' })}>
+              © {new Date().getFullYear()} {brandName}. All rights reserved.
+              <br />
+              This email was sent to <span style={{ color: color.onBlock }}>{userEmail}</span>
+            </p>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   );
 };

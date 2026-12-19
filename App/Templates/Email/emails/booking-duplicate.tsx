@@ -1,4 +1,4 @@
-import { Heading, Text } from '@react-email/components';
+import { H1, P, SupportContact } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails, RefundInfo } from './lib/booking-details';
 
@@ -51,33 +51,13 @@ export const BookingDuplicateEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Duplicate Booking Refunded, {userName}
-      </Heading>
+      <H1>Duplicate Booking Refunded, {userName}</H1>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         While processing this booking we found that you already have a ticket for the same trip — booked through another
         channel or as a duplicate request. To avoid charging you twice, we've cancelled this booking and refunded it in
         full to your wallet as {brandName} credits.
-      </Text>
+      </P>
 
       <BookingDetails
         bookingId={bookingId}
@@ -96,34 +76,14 @@ export const BookingDuplicateEmail = ({
         variant="green"
       />
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         <strong>Think this is a mistake?</strong>
         <br />
-        If you did <em>not</em> already have a ticket for this trip, please contact us at {supportEmail} and we'll make
-        it right straight away.
-      </Text>
+        If you did <em>not</em> already have a ticket for this trip, please contact us at{' '}
+        <SupportContact supportEmail={supportEmail} baseUrl={baseUrl} /> and we'll make it right straight away.
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
-        Thanks for using {brandName}.
-      </Text>
+      <P>Thanks for using {brandName}.</P>
     </EmailLayout>
   );
 };

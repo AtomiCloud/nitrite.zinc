@@ -1,4 +1,4 @@
-import { Text, Heading } from '@react-email/components';
+import { H1, P } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails, RefundInfo } from './lib/booking-details';
 
@@ -51,23 +51,12 @@ export const BookingRefundedEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Refund Processed, {userName}
-      </Heading>
+      <H1>Refund Processed, {userName}</H1>
 
-      <Text style={emailStyles.message}>
+      <P>
         We've processed a full refund for your booking due to system processing issues. Your refund has been instantly
         credited to your wallet as {brandName} credits. We apologize for any inconvenience this may have caused.
-      </Text>
+      </P>
 
       <BookingDetails
         bookingId={bookingId}
@@ -86,25 +75,23 @@ export const BookingRefundedEmail = ({
         variant="blue"
       />
 
-      <Text style={emailStyles.message}>
+      <P>
         <strong>Your credits are ready!</strong>
         <br />
         • Use credits for future bookings instantly
         <br />
         • Withdraw credits to your bank account anytime
         <br />• Credits never expire - use them when you're ready
-      </Text>
+      </P>
 
-      <Text style={emailStyles.message}>
+      <P>
         <strong>Our commitment:</strong>
         <br />
         We're continuously improving our platform to prevent such issues. Your satisfaction is our priority, and we
         appreciate your patience and understanding.
-      </Text>
+      </P>
 
-      <Text style={emailStyles.message}>
-        Thank you for giving us the opportunity to make this right. We look forward to serving you better!
-      </Text>
+      <P>Thank you for giving us the opportunity to make this right. We look forward to serving you better!</P>
     </EmailLayout>
   );
 };
@@ -128,18 +115,3 @@ BookingRefundedEmail.PreviewProps = {
 } as BookingRefundedEmailProps;
 
 export default BookingRefundedEmail;
-
-const emailStyles = {
-  greeting: {
-    fontSize: '24px',
-    color: '#2c3e50',
-    margin: '0 0 20px 0',
-    fontWeight: '600',
-  },
-  message: {
-    fontSize: '16px',
-    lineHeight: '1.6',
-    color: '#555555',
-    margin: '0 0 25px 0',
-  },
-};

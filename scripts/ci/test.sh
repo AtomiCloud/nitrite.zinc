@@ -19,6 +19,11 @@ out="reports/${tier}"
 rm -rf "${out}"
 mkdir -p "${out}"
 
+if [ "${tier}" = "unit" ]; then
+  # email templates: render + Handlebars fill + "no placeholder contact is ever emailed" guard
+  (cd App/Templates/Email && bun install --frozen-lockfile && bun test)
+fi
+
 dotnet test "${project}" \
   --collect:"XPlat Code Coverage" \
   --results-directory "${out}/raw" \
