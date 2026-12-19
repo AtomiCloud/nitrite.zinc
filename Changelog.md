@@ -1,3 +1,10 @@
+## [1.85.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.84.0...v1.85.0) (2026-12-19)
+
+
+### ✨ Features ✨
+
+* AWS SES email transport + verified-address-only emails ([#39](https://github.com/AtomiCloud/nitrite.zinc/issues/39)) ([5b1f6be](https://github.com/AtomiCloud/nitrite.zinc/commit/5b1f6befac019292fc6c6d39dec5f046779c28e4))
+
 ## [1.84.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.83.1...v1.84.0) (2026-12-18)
 
 
