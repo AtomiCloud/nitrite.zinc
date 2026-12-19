@@ -59,6 +59,7 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       PayeePhone = o.PayeePhone,
       ReceiptEmailSentAt = o.ReceiptEmailSentAt,
       LastCheckedAt = o.LastCheckedAt,
+      OrphanIntentId = o.OrphanIntentId,
       CreatedAt = o.CreatedAt,
       UpdatedAt = o.UpdatedAt,
       BookingIds = bookingIds,
@@ -82,8 +83,23 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
         UpdatedAt = now,
       });
       await db.SaveChangesAsync();
+      // fix each booking's whole-cent share of the charge now (same transaction as the bookings)
+      var lines = await this.Lines(order.Id);
+      var shares = PayNowAmounts.Allocate(PayNowAmounts.Gateway(order.Amount), lines);
+      foreach (var (bookingId, share) in shares)
+        await db.Bookings.Where(b => b.Id == bookingId)
+          .ExecuteUpdateAsync(u => u.SetProperty(b => b.PayNowShare, share));
       return new Unit();
     });
+
+  // (booking id, ticket + priority fee) of every booking of an order
+  private async Task<IReadOnlyList<(Guid Id, decimal Price)>> Lines(Guid orderId) =>
+    (await db.Bookings.AsNoTracking()
+      .Where(b => b.SubmissionId == orderId)
+      .Join(db.Transactions, b => b.TransactionId, t => t.Id, (b, t) => new { b.Id, t.Amount, b.PriorityFee })
+      .ToListAsync())
+    .Select(l => (l.Id, l.Amount + (l.PriorityFee ?? 0m)))
+    .ToList();
 
   public Task<Result<PayNowOrder?>> Get(Guid id, string? userId = null) =>
     this.Run<PayNowOrder?>("get", async () =>
@@ -177,6 +193,33 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       return (await this.Map(rows)).ToResult();
     });
 
+  public Task<Result<Unit>> MarkOrphan(Guid id, string intentId) =>
+    this.Run<Unit>("mark orphan", async () =>
+    {
+      await db.PayNowOrders.Where(o => o.Id == id && o.Status != Open)
+        .ExecuteUpdateAsync(u => u.SetProperty(o => o.OrphanIntentId, intentId).SetProperty(o => o.UpdatedAt, this.Now));
+      return new Unit();
+    });
+
+  public Task<Result<Unit>> ClearOrphan(Guid id, string intentId) =>
+    this.Run<Unit>("clear orphan", async () =>
+    {
+      await db.PayNowOrders.Where(o => o.Id == id && o.OrphanIntentId == intentId)
+        .ExecuteUpdateAsync(u => u.SetProperty(o => o.OrphanIntentId, (string?)null).SetProperty(o => o.UpdatedAt, this.Now));
+      return new Unit();
+    });
+
+  public Task<Result<IReadOnlyList<PayNowOrder>>> ListOrphans(int limit) =>
+    this.Run<IReadOnlyList<PayNowOrder>>("list orphans", async () =>
+    {
+      var rows = await db.PayNowOrders.AsNoTracking()
+        .Where(o => o.OrphanIntentId != null)
+        .OrderBy(o => o.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      return (await this.Map(rows)).ToResult();
+    });
+
   public Task<Result<IReadOnlyList<PayNowOrder>>> ListReceiptsDue(DateTime paidBefore, int limit) =>
     this.Run<IReadOnlyList<PayNowOrder>>("list receipts due", async () =>
     {
@@ -229,7 +272,7 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
         return ToDomain(existing);
       var booking = await db.Bookings.AsNoTracking()
         .Where(b => b.Id == bookingId)
-        .Select(b => new { b.Id, b.UserId, b.SubmissionId, b.PriorityFee, b.TransactionId })
+        .Select(b => new { b.Id, b.UserId, b.SubmissionId, b.PriorityFee, b.TransactionId, b.PayNowShare })
         .SingleOrDefaultAsync();
       if (booking?.SubmissionId is not { } orderId)
         return new InvalidOperationException("A PayNow refund needs the booking's PayNow order");
@@ -238,13 +281,10 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
         return new InvalidOperationException("A PayNow refund needs the booking's PayNow order");
       // what THIS booking paid, in whole cents: its share of what the QR actually charged (the order's parts add up
       // to the charge exactly). A refund is never more than that share, and is always whole cents.
-      var lines = await db.Bookings.AsNoTracking()
-        .Where(b => b.SubmissionId == orderId)
-        .Join(db.Transactions, b => b.TransactionId, t => t.Id, (b, t) => new { b.Id, t.Amount, b.PriorityFee })
-        .ToListAsync();
-      var charged = order.PaidAmount ?? PayNowAmounts.Gateway(order.Amount);
-      var shares = PayNowAmounts.Allocate(charged, lines.Select(l => (l.Id, l.Amount + (l.PriorityFee ?? 0m))).ToList());
-      var share = shares.TryGetValue(bookingId, out var s) ? s : 0m;
+      // the share fixed at order time; an order made before shares were stored is split the same way now
+      var share = booking.PayNowShare
+        ?? (PayNowAmounts.Allocate(PayNowAmounts.Gateway(order.Amount), await this.Lines(orderId))
+          .TryGetValue(bookingId, out var s) ? s : 0m);
       decimal? paid = amount is { } part
         ? Math.Min(share, Math.Max(0m, decimal.Round(part, 2, MidpointRounding.ToZero)))
         : share;

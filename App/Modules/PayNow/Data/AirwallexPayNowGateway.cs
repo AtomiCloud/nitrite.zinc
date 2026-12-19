@@ -115,5 +115,7 @@ public class AirwallexPayNowGateway(AirWallexClient client, ILogger<AirwallexPay
       Amount = i.Amount,
       CapturedAmount = i.CapturedAmount,
       Currency = i.Currency,
+      // never null from the gateway: a missing merchant order id matches no order
+      OrderRef = i.MerchantOrderId ?? "",
     };
 }

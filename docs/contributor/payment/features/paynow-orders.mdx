@@ -149,7 +149,7 @@ Each end state that delivers no ticket records **one** refund per booking (`PayN
 | Order `LatePaid`                                      | ticket + priority fee, every booking             |
 | `Completed`                                           | nothing                                          |
 
-Amounts are whole cents. The QR charges the order total rounded to cents. Each booking's share of that charge is split in whole cents (largest remainder, the same split every time), so the shares add up to exactly what was charged. A refund is that share (full refunds) or the part owed rounded down to cents, never more than the share. Receipts show the same shares.
+Amounts are whole cents. The QR charges the order total rounded to cents. Each booking's share of that charge is split in whole cents (largest remainder, the same split every time) and fixed on the booking when the order is made (`PayNowShare`), so the shares add up to exactly what was charged. Revenue reports use the same share. A refund is that share (full refunds) or the part owed rounded down to cents, never more than the share. Receipts show the same shares.
 
 A paid boost (`prioritize`) is refused for a PayNow booking: choose priority when paying. Sending the refunds by PayNow transfer is described in the PayNow refunds feature.
 

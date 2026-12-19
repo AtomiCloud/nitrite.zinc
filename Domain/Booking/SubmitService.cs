@@ -37,7 +37,7 @@ public class SubmitService(
       .ThenAwait(_ => this.Evaluate(userId, lines, callerTokenRoles, null, payNow));
 
   public async Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
-    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Domain.PayNow.PayNowPayee? payee,
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Func<Task<Result<Domain.PayNow.PayNowPayee?>>> payee,
     TimeSpan ttl, string currency)
   {
     var validKey = ValidateKey(key);
@@ -59,8 +59,11 @@ public class SubmitService(
         return Replayed(stored, requestHash)
           .Then(r => new PayNowSubmitted(r.Deserialize<BookingSubmitResponse>()!.SubmissionId, false), Errors.MapNone);
 
-      // a NEW order needs somewhere to send refunds (a replay keeps the payee snapshotted on its order)
-      if (payee == null)
+      // a NEW order needs somewhere to send refunds; read only now (a replay keeps the payee snapshotted on its
+      // order, and never depends on the profile, nor on reading it)
+      var profile = await payee();
+      if (profile.IsFailure()) return profile.FailureOrDefault()!;
+      if (profile.Get() is not { } target)
         return new BookingSubmitException(422, "paynow_profile_required",
           "Add your PayNow details (legal name and mobile number) first: refunds are sent there");
 
@@ -122,7 +125,7 @@ public class SubmitService(
         Amount = total,
         Currency = currency,
         ExpiresAt = Domain.PayNow.PayNowExpiry.For(now, ttl, request.Lines.Select(l => l.Booking)),
-        Payee = payee,
+        Payee = target,
       });
       if (order.IsFailure()) return order.FailureOrDefault()!;
       return new PayNowSubmitted(id, true);

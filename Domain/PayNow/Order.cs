@@ -47,6 +47,7 @@ public record PayNowOrder
   public required string PayeePhone { get; init; }
   public DateTime? ReceiptEmailSentAt { get; init; }
   public DateTime? LastCheckedAt { get; init; }
+  public string? OrphanIntentId { get; init; }
   public required DateTime CreatedAt { get; init; }
   public required DateTime UpdatedAt { get; init; }
   public IReadOnlyList<Guid> BookingIds { get; init; } = [];
@@ -65,34 +66,33 @@ public static class PayNowAmounts
 {
   public static decimal Gateway(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
 
-  // What each booking of an order PAID, in whole cents, so the parts add up to exactly what the QR charged ("charged")
-  // even when line prices carry more decimals. Largest remainder: every line gets its price cut down to cents, then the
-  // cents left over go one each to the lines with the largest cut-off fractions (ties: booking id order).
-  // Deterministic: the same order always splits the same way, whenever a refund is computed.
+  // What each booking of an order PAID, in whole cents, so the parts add up to EXACTLY what the QR charged, even when
+  // line prices carry more decimals. Each line's exact share is charge x price / total (in cents); every line gets its
+  // share cut down to whole cents, then the cents left over (fewer than the number of lines) go one each to the lines
+  // with the largest cut-off fractions (ties: booking id order). Deterministic: the same order always splits the same
+  // way. When the charge is the rounded total of the prices (always, for a paid order), a share is the line's price
+  // rounded to cents give or take one cent. No prices (all zero) = the charge split evenly the same way.
   public static IReadOnlyDictionary<Guid, decimal> Allocate(decimal charged, IReadOnlyList<(Guid Id, decimal Price)> lines)
   {
     var result = new Dictionary<Guid, decimal>();
     if (lines.Count == 0)
       return result;
+    if (charged < 0 || lines.Any(l => l.Price < 0))
+      throw new ArgumentOutOfRangeException(nameof(charged), "A PayNow charge and its line prices are never negative");
     var sorted = lines.OrderBy(l => l.Id).ToList();
     var target = (long)decimal.Round(charged * 100m, 0, MidpointRounding.AwayFromZero);
-    var floors = sorted.Select(l => (long)decimal.Floor(Math.Max(0m, l.Price) * 100m)).ToArray();
-    var left = target - floors.Sum();
-    var order = sorted
-      .Select((l, i) => (i, frac: Math.Max(0m, l.Price) * 100m - floors[i]))
-      .OrderByDescending(x => x.frac)
-      .ThenBy(x => x.i)
-      .Select(x => x.i)
-      .ToArray();
-    // left is 0..n-1 when charged = the rounded sum; a smaller charge takes cents back from the same lines
-    for (var k = 0; left != 0 && k < order.Length * 1000; k++)
-    {
-      var i = order[k % order.Length];
-      if (left > 0) { floors[i]++; left--; }
-      else if (floors[i] > 0) { floors[i]--; left++; }
-    }
+    var total = sorted.Sum(l => l.Price);
+    var weights = total > 0 ? sorted.Select(l => l.Price).ToArray() : sorted.Select(_ => 1m).ToArray();
+    var weightSum = total > 0 ? total : sorted.Count;
+    var exact = weights.Select(w => target * w / weightSum).ToArray();
+    var cents = exact.Select(e => (long)decimal.Floor(e)).ToArray();
+    var left = target - cents.Sum();
+    foreach (var i in Enumerable.Range(0, sorted.Count).OrderByDescending(i => exact[i] - cents[i]).ThenBy(i => i).Take((int)left))
+      cents[i]++;
+    if (cents.Sum() != target)
+      throw new InvalidOperationException("PayNow shares do not add up to the charge");
     for (var i = 0; i < sorted.Count; i++)
-      result[sorted[i].Id] = floors[i] / 100m;
+      result[sorted[i].Id] = cents[i] / 100m;
     return result;
   }
 }
@@ -140,6 +140,9 @@ public record PayNowIntentView
   public required decimal? Amount { get; init; }
   public required decimal CapturedAmount { get; init; }
   public required string Currency { get; init; }
+
+  // the order the gateway itself ties the intent to (merchant_order_id = "ssn_<orderId>"); null = not reported (tests)
+  public string? OrderRef { get; init; }
 }
 
 public record PayNowQr
@@ -276,6 +279,12 @@ public interface IPayNowOrderRepository
 
   // paid orders whose receipt was not sent (paid before `paidBefore`, so a live send is not raced)
   Task<Result<IReadOnlyList<PayNowOrder>>> ListReceiptsDue(DateTime paidBefore, int limit);
+
+  // An intent made for an order that was closed meanwhile (its QR was never shown) must not stay payable: it is
+  // recorded here until the gateway authoritatively cancelled it (or it was paid and settled as LatePaid)
+  Task<Result<Unit>> MarkOrphan(Guid id, string intentId);
+  Task<Result<Unit>> ClearOrphan(Guid id, string intentId);
+  Task<Result<IReadOnlyList<PayNowOrder>>> ListOrphans(int limit);
 
   // admin list
   Task<Result<IReadOnlyList<PayNowOrder>>> Search(PayNowOrderStatus? status, string? userId, int limit, int skip);

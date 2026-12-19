@@ -70,6 +70,11 @@ public class BookingData
   // NULL for single bookings. Audit only: nothing acts on a group.
   public Guid? SubmissionId { get; set; }
 
+  // PayNow bookings only: this booking's whole-cent share of what its order's QR charges (PayNowAmounts.Allocate),
+  // fixed when the order is made. Refunds, receipts and revenue all use it. NULL for every other booking.
+  [Precision(16, 8)]
+  public decimal? PayNowShare { get; set; }
+
   // priority bookings jump to the front of their timeslot's purchase queue
   public bool Priority { get; set; }
 

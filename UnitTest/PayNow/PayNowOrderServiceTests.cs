@@ -95,6 +95,57 @@ public class PayNowOrderServiceTests
   }
 
   [Fact]
+  public async Task A_close_that_raced_a_saved_QR_starts_again_and_cancels_that_intent()
+  {
+    var o = this.orders.Add(intentId: null, qr: null);
+    // the QR step saves its intent after this close looked for one (and found none)
+    this.gateway.OnFind = _ =>
+    {
+      this.orders.Orders[o.Id] = this.orders.Orders[o.Id] with { IntentId = "int_late", QrCode = "000201" };
+      return (PayNowIntentView?)null;
+    };
+
+    var r = await this.Service().Cancel("user-1", o.Id);
+
+    r.Get().Status.Should().Be(PayNowOrderStatus.Cancelled);
+    this.gateway.Calls.Should().Equal("find", "cancel");
+  }
+
+  [Fact]
+  public async Task An_orphan_whose_cancel_failed_is_remembered_and_cancelled_by_the_sweep()
+  {
+    var service = this.Service();
+    this.orders.BeforeSetQr = id =>
+      this.orders.Orders[id] = this.orders.Orders[id] with { Status = PayNowOrderStatus.Cancelled };
+    this.gateway.OnCancel = _ => new HttpRequestException("down");
+
+    (await service.Create("user-1", "k1", "h", Request(), null, 10)).IsFailure().Should().BeTrue();
+    var o = this.orders.Orders.Values.Single();
+    o.OrphanIntentId.Should().NotBeNull();
+
+    this.gateway.OnCancel = id => FakePayNowGateway.Intent(id, PayNowIntentState.Cancelled, 36m);
+    await this.Service().Sweep(10);
+
+    this.orders.Orders[o.Id].OrphanIntentId.Should().BeNull();
+    this.orders.Orders[o.Id].Status.Should().Be(PayNowOrderStatus.Cancelled);
+  }
+
+  [Fact]
+  public async Task An_intent_the_gateway_ties_to_another_order_never_pays_this_one()
+  {
+    var o = this.orders.Add();
+    this.gateway.OnGet = id => FakePayNowGateway.Intent(id, PayNowIntentState.Succeeded, 36m) with
+    {
+      OrderRef = PayNowIds.Request(Guid.NewGuid()),
+    };
+
+    await this.Service().OnIntentEvent(PayNowIds.Request(o.Id), "int_1");
+
+    this.orders.Orders[o.Id].Status.Should().Be(PayNowOrderStatus.AwaitingPayment);
+    o.BookingIds.Should().AllSatisfy(b => this.orders.Bookings[b].Should().Be(BookStatus.AwaitingPayment));
+  }
+
+  [Fact]
   public async Task A_receipt_already_claimed_by_another_sender_is_not_sent_twice()
   {
     var o = this.orders.Add(PayNowOrderStatus.Paid);

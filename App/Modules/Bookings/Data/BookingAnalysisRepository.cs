@@ -357,6 +357,19 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         .PayNowRefunds.Where(r => r.Reason == payNowTerminated && r.CreatedAt >= afterUtc && r.CreatedAt < beforeUtc)
         .SumAsync(r => (decimal?)r.Amount);
 
+      // a PayNow boost is paid inside the QR, not through the PriorityFee ledger: it is earned when the booking ends
+      // with its ticket bought (Completed, or Terminated: the termination refund never returns the boost)
+      var payNowMethod = (byte)PaymentMethod.PayNow;
+      var payNowBoosts = await db
+        .Bookings.Where(b =>
+          b.PaymentMethod == payNowMethod
+          && b.Priority
+          && (b.Status == (byte)BookStatus.Completed || b.Status == (byte)BookStatus.Terminated)
+          && b.CompletedAt >= afterUtc
+          && b.CompletedAt < beforeUtc
+        )
+        .SumAsync(b => (decimal?)b.PriorityFee);
+
       decimal LedgerSum(TransactionType type, string? to = null) =>
         ledgerMonths
           .Where(x => x.TransactionType == (short)type && (to == null || x.To == to))
@@ -369,7 +382,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         PriorityFeesCharged = LedgerSum(
           TransactionType.PriorityFee,
           Accounts.PriorityFee.DisplayName
-        ),
+        ) + (payNowBoosts ?? 0m),
         PriorityFeesRefunded = LedgerSum(
           TransactionType.PriorityFee,
           Accounts.Usable.DisplayName

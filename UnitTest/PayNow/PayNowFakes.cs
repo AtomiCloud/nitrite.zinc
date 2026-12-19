@@ -89,6 +89,24 @@ public sealed class FakePayNowOrders : IPayNowOrderRepository, IPayNowRefundLedg
     return Task.FromResult(true.ToResult());
   }
 
+  public Task<Result<Unit>> MarkOrphan(Guid id, string intentId)
+  {
+    if (this.Orders[id].Status != PayNowOrderStatus.AwaitingPayment)
+      this.Orders[id] = this.Orders[id] with { OrphanIntentId = intentId };
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<Unit>> ClearOrphan(Guid id, string intentId)
+  {
+    if (this.Orders[id].OrphanIntentId == intentId)
+      this.Orders[id] = this.Orders[id] with { OrphanIntentId = null };
+    return Task.FromResult(new Unit().ToResult());
+  }
+
+  public Task<Result<IReadOnlyList<PayNowOrder>>> ListOrphans(int limit) =>
+    Task.FromResult(this.Orders.Values.Where(o => o.OrphanIntentId != null).Take(limit).ToList().AsReadOnly()
+      .ToResult<IReadOnlyList<PayNowOrder>>());
+
   public readonly HashSet<Guid> ReceiptClaims = [];
 
   public Task<Result<bool>> ClaimReceipt(Guid id, DateTime now, DateTime until) =>

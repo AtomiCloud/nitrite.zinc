@@ -58,6 +58,10 @@ public class PayNowOrderData
 
   public DateTime? LastCheckedAt { get; set; }
 
+  // an intent made after the order closed (its QR never shown), not yet cancelled at the gateway: the sweep retries it
+  [MaxLength(128)]
+  public string? OrphanIntentId { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

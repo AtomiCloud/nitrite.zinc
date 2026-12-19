@@ -71,12 +71,9 @@ public class PayNowOrderService(
   public async Task<Result<PayNowOrder>> Create(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines)
   {
-    // read now, checked by the submit AFTER the key replay (a replay never needs the live profile)
-    var payee = await payees.Get(userId);
-    if (payee.IsFailure())
-      return payee.FailureOrDefault()!;
-
-    var submitted = await submit.SubmitPayNow(userId, key, requestHash, request, callerTokenRoles, maxLines, payee.Get(),
+    // the profile is read by the submit only for a NEW order, after its key replay (a replay never needs it)
+    var submitted = await submit.SubmitPayNow(userId, key, requestHash, request, callerTokenRoles, maxLines,
+      () => payees.Get(userId),
       settings.Ttl, settings.Currency);
     if (submitted.IsFailure())
       return submitted.FailureOrDefault()!;
@@ -194,6 +191,15 @@ public class PayNowOrderService(
       if (r.IsSuccess())
         n++;
     }
+    // an intent made after its order closed whose cancel did not go through: try again until the gateway answers
+    var orphans = await orders.ListOrphans(limit);
+    if (orphans.IsSuccess())
+      foreach (var order in orphans.Get())
+      {
+        var read = await gateway.Get(order.OrphanIntentId!);
+        if (read.IsSuccess() && read.Get() is { } view && (await this.Orphan(order, view)).IsSuccess())
+          n++;
+      }
     // a receipt the paid path could not send (mail outage, crash after the commit)
     var receipts = await orders.ListReceiptsDue(this.Now - TimeSpan.FromMinutes(1), limit);
     if (receipts.IsSuccess())
@@ -223,6 +229,12 @@ public class PayNowOrderService(
     if (view is not { State: PayNowIntentState.Succeeded })
     {
       await orders.MarkChecked(order.Id, this.Now);
+      return order;
+    }
+    // only an intent the gateway itself ties to THIS order may pay it
+    if (view.OrderRef != null && view.OrderRef != PayNowIds.Request(order.Id))
+    {
+      logger.LogError("PayNow order {OrderId}: an intent of another order was offered; ignored", order.Id);
       return order;
     }
 
@@ -302,6 +314,10 @@ public class PayNowOrderService(
   private async Task<Result<PayNowOrder>> Orphan(PayNowOrder order, PayNowIntentView intent)
   {
     logger.LogWarning("PayNow order {OrderId} closed while its QR was made: cancelling the new intent", order.Id);
+    // durable first: until the gateway answers, the sweep keeps trying (the QR was never shown to anyone)
+    var marked = await orders.MarkOrphan(order.Id, intent.IntentId);
+    if (marked.IsFailure())
+      return marked.FailureOrDefault()!;
     var view = intent;
     if (intent.State == PayNowIntentState.Open)
     {
@@ -316,10 +332,19 @@ public class PayNowOrderService(
       if (settled.IsFailure())
         return settled.FailureOrDefault()!;
     }
+    else if (view.State != PayNowIntentState.Cancelled)
+      return new InvalidOperationException("The orphan PayNow intent is still open at the gateway");
+    var cleared = await orders.ClearOrphan(order.Id, intent.IntentId);
+    if (cleared.IsFailure())
+      return cleared.FailureOrDefault()!;
     return await this.Read(order.Id);
   }
 
-  internal async Task<Result<PayNowOrder>> Close(PayNowOrder order, PayNowOrderStatus to)
+  // Closes an unpaid order: cancel at the gateway FIRST, then (under the order's row lock) cancel the bookings. The
+  // close only commits for the intent it actually cancelled: when a QR was saved meanwhile (a create that landed
+  // after this close looked), it starts again for that intent. A create that lands after the commit cannot save its
+  // QR (SetQr needs an open order) and cancels its own intent (Orphan).
+  internal async Task<Result<PayNowOrder>> Close(PayNowOrder order, PayNowOrderStatus to, int round = 0)
   {
     if (!order.IsOpen)
       return order;
@@ -347,8 +372,10 @@ public class PayNowOrderService(
     }
 
     var now = this.Now;
+    PayNowOrder? moved = null;
     var result = await transaction.StartReadCommitted<PayNowOrder>(async () =>
     {
+      moved = null;
       var locked = await orders.Lock(order.Id);
       if (locked.IsFailure())
         return locked.FailureOrDefault()!;
@@ -356,6 +383,11 @@ public class PayNowOrderService(
         return new NotFoundException(typeof(PayNowOrder), order.Id.ToString());
       if (!current.IsOpen)
         return current;
+      if (current.IntentId != null && current.IntentId != intentId)
+      {
+        moved = current;
+        return current;
+      }
       var set = await orders.SetStatus(current.Id, to, now);
       if (set.IsFailure())
         return set.FailureOrDefault()!;
@@ -364,6 +396,10 @@ public class PayNowOrderService(
     });
     if (result.IsFailure())
       return result;
+    if (moved != null)
+      return round < 2
+        ? await this.Close(moved, to, round + 1)
+        : new InvalidOperationException("The PayNow order kept changing while it was closed: retried by the sweep");
     // the unpaid bookings held their passenger's place and priority slot: tell tin the slot counts changed
     await cdc.Add("update");
     return await this.Read(order.Id);

@@ -99,6 +99,10 @@ namespace App.Migrations
                     b.Property<DateTime?>("LastBuyingAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("PayNowShare")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
+
                     b.Property<byte>("PaymentMethod")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("smallint")
@@ -1178,6 +1182,10 @@ namespace App.Migrations
 
                     b.Property<DateTime?>("LastCheckedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OrphanIntentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<decimal?>("PaidAmount")
                         .HasPrecision(16, 8)

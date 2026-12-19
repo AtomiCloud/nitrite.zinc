@@ -73,6 +73,8 @@ public class PayNowPostgresTests
 
   private static readonly PayNowPayee Payee = new("Tan Wei Ming", "+6591234567");
 
+  private static Task<Result<PayNowPayee?>> Ok(PayNowPayee? p) => Task.FromResult((Result<PayNowPayee?>)p);
+
   private sealed class Cdc : IBookingCdcRepository
   {
     public int Count;
@@ -127,8 +129,8 @@ public class PayNowPostgresTests
     var date = Slot();
     var request = new BookingSubmitRequest([Line(date), Line(date, "PN456", true)], "22");
 
-    var made = (await submit.SubmitPayNow(user, "k1", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
-    var again = (await submit.SubmitPayNow(user, "k1", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k1", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    var again = (await submit.SubmitPayNow(user, "k1", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
 
     made.Created.Should().BeTrue();
     again.Should().Be(made with { Created = false }, "the same key and body replays the same order");
@@ -158,11 +160,11 @@ public class PayNowPostgresTests
     var (submit, _, _) = Wire(db, new Cdc());
     var date = Slot();
     var first = new BookingSubmitRequest([Line(date)], "10");
-    (await submit.SubmitPayNow(user, "a", Hash(first), first, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD"))
+    (await submit.SubmitPayNow(user, "a", Hash(first), first, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD"))
       .IsSuccess().Should().BeTrue();
 
     var second = new BookingSubmitRequest([Line(date)], "10");
-    var r = await submit.SubmitPayNow(user, "b", Hash(second) + "x", second, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD");
+    var r = await submit.SubmitPayNow(user, "b", Hash(second) + "x", second, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD");
 
     r.FailureOrDefault().Should().BeOfType<BookingSubmitException>()
       .Which.Lines.Single().Problems.Should().Contain("already_booked");
@@ -177,7 +179,7 @@ public class PayNowPostgresTests
     var (submit, orders, bookings) = Wire(db, new Cdc());
     var date = Slot();
     var request = new BookingSubmitRequest([Line(date), Line(date, "PN456", true)], "22");
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
 
     var moved = (await orders.ActivateBookings(made.OrderId)).Get();
     moved.Should().HaveCount(2);
@@ -206,7 +208,7 @@ public class PayNowPostgresTests
     var (submit, orders, _) = Wire(db, new Cdc());
     var date = Slot();
     var request = new BookingSubmitRequest([Line(date)], "10");
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
 
     (await orders.CancelBookings(made.OrderId, DateTime.UtcNow)).Get().Should().Be(1);
     (await orders.SetStatus(made.OrderId, PayNowOrderStatus.Expired, DateTime.UtcNow)).IsSuccess().Should().BeTrue();
@@ -227,7 +229,7 @@ public class PayNowPostgresTests
     var (submit, orders, _) = Wire(db, new Cdc());
     var date = Slot();
     var request = new BookingSubmitRequest([Line(date)], "10");
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     (await orders.ActivateBookings(made.OrderId)).Get().Should().HaveCount(1);
 
     await using var check = NewDb();
@@ -246,13 +248,16 @@ public class PayNowPostgresTests
     var (submit, _, _) = Wire(db, new Cdc());
     var request = new BookingSubmitRequest([Line(Slot())], "10");
 
-    (await submit.SubmitPayNow(user, "new", Hash(request), request, null, 10, null, TimeSpan.FromMinutes(10), "SGD"))
+    (await submit.SubmitPayNow(user, "new", Hash(request), request, null, 10, () => Ok(null), TimeSpan.FromMinutes(10), "SGD"))
       .FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("paynow_profile_required");
 
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
-    // the profile was deleted since: the same key + body still answers the same order
-    var again = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, null, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    // the profile was deleted since, or cannot even be read: the same key + body still answers the same order
+    var again = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(null), TimeSpan.FromMinutes(10), "SGD")).Get();
     again.OrderId.Should().Be(made.OrderId);
+    var unreadable = await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10,
+      () => Task.FromResult((Result<PayNowPayee?>)new InvalidOperationException("profile store down")), TimeSpan.FromMinutes(10), "SGD");
+    unreadable.Get().OrderId.Should().Be(made.OrderId);
   }
 
   [Fact]
@@ -263,13 +268,13 @@ public class PayNowPostgresTests
     var user = await NewUser(db);
     var (submit, orders, _) = Wire(db, new Cdc());
     var request = new BookingSubmitRequest([Line(Slot())], "10");
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     var id = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == made.OrderId)).Id;
 
     (await orders.Owe(id, 7.4567m, PayNowRefundReason.Terminated)).Get()!.Amount.Should().Be(7.45m);
 
     var other = new BookingSubmitRequest([Line(Slot())], "10");
-    var second = (await submit.SubmitPayNow(user, "k2", Hash(other), other, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var second = (await submit.SubmitPayNow(user, "k2", Hash(other), other, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     var id2 = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == second.OrderId)).Id;
     (await orders.Owe(id2, 99m, PayNowRefundReason.Terminated)).Get()!.Amount.Should().Be(10m, "capped at what it paid");
   }
@@ -283,13 +288,13 @@ public class PayNowPostgresTests
     var (submit, orders, _) = Wire(db, new Cdc());
     var date = Slot();
     var open = new BookingSubmitRequest([Line(date)], "10");
-    (await submit.SubmitPayNow(user, "open", Hash(open), open, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).IsSuccess().Should().BeTrue();
+    (await submit.SubmitPayNow(user, "open", Hash(open), open, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).IsSuccess().Should().BeTrue();
     var expired = new BookingSubmitRequest([Line(date, "PN456")], "10");
-    var x = (await submit.SubmitPayNow(user, "exp", Hash(expired), expired, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var x = (await submit.SubmitPayNow(user, "exp", Hash(expired), expired, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     await orders.CancelBookings(x.OrderId, DateTime.UtcNow);
     await orders.SetStatus(x.OrderId, PayNowOrderStatus.Expired, DateTime.UtcNow);
     var paid = new BookingSubmitRequest([Line(date, "PN789")], "10");
-    var p = (await submit.SubmitPayNow(user, "paid", Hash(paid), paid, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var p = (await submit.SubmitPayNow(user, "paid", Hash(paid), paid, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     await orders.SetStatus(p.OrderId, PayNowOrderStatus.Paid, DateTime.UtcNow, 10m);
     await orders.ActivateBookings(p.OrderId);
 
@@ -309,7 +314,7 @@ public class PayNowPostgresTests
     var user = await NewUser(db);
     var (submit, orders, _) = Wire(db, new Cdc());
     var request = new BookingSubmitRequest([Line(Slot())], "10");
-    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
     await orders.SetStatus(made.OrderId, PayNowOrderStatus.Paid, DateTime.UtcNow, 10m);
     await db.Bookings.Where(b => b.SubmissionId == made.OrderId)
       .ExecuteUpdateAsync(u => u.SetProperty(b => b.Status, (byte)BookStatus.Completed));
@@ -320,5 +325,28 @@ public class PayNowPostgresTests
     await db.Bookings.Where(b => b.SubmissionId == made.OrderId)
       .ExecuteUpdateAsync(u => u.SetProperty(b => b.Date, new DateOnly(2000, 1, 1)));
     (await guard.EnsureSettled(user)).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task Each_booking_keeps_its_whole_cent_share_and_a_full_refund_is_exactly_that_share()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, bookings) = Wire(db, new Cdc());
+    var date = Slot();
+    var request = new BookingSubmitRequest([Line(date), Line(date, "PN456", true)], "22");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    db.ChangeTracker.Clear();
+    var rows = await db.Bookings.AsNoTracking().Where(b => b.SubmissionId == made.OrderId).ToListAsync();
+    rows.Select(b => b.PayNowShare).Should().BeEquivalentTo(new decimal?[] { 10m, 12m });
+
+    // a fractional share (as a fractional price would give): the full refund is that share, to the cent
+    var boosted = rows.Single(b => b.Priority);
+    await db.Bookings.Where(b => b.Id == boosted.Id).ExecuteUpdateAsync(u => u.SetProperty(b => b.PayNowShare, 12.35m));
+    await orders.ActivateBookings(made.OrderId);
+    db.ChangeTracker.Clear();
+    (await bookings.Cancel(user, boosted.Id)).IsSuccess().Should().BeTrue();
+    (await orders.ForBooking(boosted.Id)).Get()!.Amount.Should().Be(12.35m);
   }
 }

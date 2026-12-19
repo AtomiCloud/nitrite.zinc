@@ -1233,7 +1233,7 @@ public class BookingService(
             // so the paid-for queue jump was never consumed
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
             // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
-            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Cancelled))
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, null, Domain.PayNow.PayNowRefundReason.Cancelled))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1348,7 +1348,7 @@ public class BookingService(
             // silent, unledgered retention)
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
             // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
-            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Duplicate))
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, null, Domain.PayNow.PayNowRefundReason.Duplicate))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1630,7 +1630,7 @@ public class BookingService(
             // the paid-for queue jump delivered nothing
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
             // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
-            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Refunded))
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, null, Domain.PayNow.PayNowRefundReason.Refunded))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1690,11 +1690,11 @@ public class BookingService(
   private static bool IsWallet(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Wallet;
 
   // what a PayNow booking's order paid for it: the ticket plus the priority fee chosen at checkout
-  private static decimal PayNowPaid(Booking b) => b.Transaction.Record.Amount + (b.Principal.PriorityFee ?? 0m);
-
   // Records the PayNow refund a booking is owed, in the caller's transaction (no-op for any other booking; one per
-  // booking). Fails closed: a PayNow booking can never end without its refund being recorded.
-  private async Task<Result<int>> OwePayNow(Booking b, decimal amount, Domain.PayNow.PayNowRefundReason reason)
+  // booking). amount null = EVERYTHING this booking paid (its whole-cent share of the charge); a number = a part
+  // (termination), rounded down to cents and capped at the share. Fails closed: a PayNow booking can never end
+  // without its refund being recorded.
+  private async Task<Result<int>> OwePayNow(Booking b, decimal? amount, Domain.PayNow.PayNowRefundReason reason)
   {
     if (!IsPayNow(b) || amount <= 0)
       return 0;

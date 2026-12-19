@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261219072642_AddPayNowOrders")]
+    [Migration("20261219075221_AddPayNowOrders")]
     partial class AddPayNowOrders
     {
         /// <inheritdoc />
@@ -101,6 +101,10 @@ namespace App.Migrations
 
                     b.Property<DateTime?>("LastBuyingAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("PayNowShare")
+                        .HasPrecision(16, 8)
+                        .HasColumnType("numeric(16,8)");
 
                     b.Property<byte>("PaymentMethod")
                         .ValueGeneratedOnAdd()
@@ -1181,6 +1185,10 @@ namespace App.Migrations
 
                     b.Property<DateTime?>("LastCheckedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OrphanIntentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<decimal?>("PaidAmount")
                         .HasPrecision(16, 8)

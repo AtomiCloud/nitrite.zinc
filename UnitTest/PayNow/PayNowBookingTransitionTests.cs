@@ -129,7 +129,7 @@ public class PayNowBookingTransitionTests
 
     r.IsSuccess().Should().BeTrue();
     this.written.Should().Be(BookStatus.Cancelled);
-    this.ledger.Owed.Should().ContainSingle().Which.Should().Be((b.Principal.Id, (decimal?)(Ticket + Boost), PayNowRefundReason.Cancelled));
+    this.ledger.Owed.Should().ContainSingle().Which.Should().Be((b.Principal.Id, (decimal?)null, PayNowRefundReason.Cancelled), "null = everything this booking paid (its share)");
     this.walletStub!.Calls.Should().BeEmpty();
   }
 
@@ -141,7 +141,7 @@ public class PayNowBookingTransitionTests
     var r = await this.Make(b).Refund(b.Principal.Id);
 
     r.IsSuccess().Should().BeTrue();
-    this.ledger.Owed.Should().ContainSingle().Which.Should().Be((b.Principal.Id, (decimal?)Ticket, PayNowRefundReason.Refunded));
+    this.ledger.Owed.Should().ContainSingle().Which.Should().Be((b.Principal.Id, (decimal?)null, PayNowRefundReason.Refunded), "null = everything this booking paid (its share)");
     this.walletStub!.Calls.Should().BeEmpty();
   }
 

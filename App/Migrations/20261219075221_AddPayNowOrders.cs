@@ -11,6 +11,14 @@ namespace App.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<decimal>(
+                name: "PayNowShare",
+                table: "Bookings",
+                type: "numeric(16,8)",
+                precision: 16,
+                scale: 8,
+                nullable: true);
+
             migrationBuilder.CreateTable(
                 name: "PayNowOrders",
                 columns: table => new
@@ -32,6 +40,7 @@ namespace App.Migrations
                     ReceiptEmailSentAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     ReceiptClaimUntil = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     LastCheckedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    OrphanIntentId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                     CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     UpdatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
                 },
@@ -121,15 +130,17 @@ namespace App.Migrations
                 table: "PayNowRefunds",
                 column: "UserId");
 
-            // a PayNow booking was paid up front like a wallet one: it earned its ticket, and collected ticket + boost.
-            // (an unpaid one never completes, so it never reaches a revenue query)
+            // a PayNow booking was paid up front like a wallet one: it earned its ticket, and collected its whole-cent
+            // share of the QR charge (ticket + boost, PayNowShare). An unpaid one never completes, so it never reaches
+            // a revenue query.
             migrationBuilder.Sql(@"DROP VIEW IF EXISTS ""BookingRevenue"";");
             migrationBuilder.Sql(
                 @"CREATE VIEW ""BookingRevenue"" AS
                 SELECT b.""Id"" AS ""BookingId"",
                   CASE WHEN b.""PaymentMethod"" IN (0, 2) THEN t.""Amount""
                        ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Revenue"",
-                  CASE WHEN b.""PaymentMethod"" IN (0, 2)
+                  CASE WHEN b.""PaymentMethod"" = 2 AND b.""PayNowShare"" IS NOT NULL THEN b.""PayNowShare""
+                       WHEN b.""PaymentMethod"" IN (0, 2)
                          THEN t.""Amount"" + CASE WHEN b.""Priority"" AND COALESCE(b.""PriorityFee"", 0) > 0 THEN b.""PriorityFee"" ELSE 0 END
                        ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Collected""
                 FROM ""Bookings"" b
@@ -161,11 +172,16 @@ namespace App.Migrations
                 LEFT JOIN ""CardCharges"" cc ON cc.""BookingId"" = b.""Id"" AND cc.""State"" IN (6, 8);"
             );
 
+
             migrationBuilder.DropTable(
                 name: "PayNowRefunds");
 
             migrationBuilder.DropTable(
                 name: "PayNowOrders");
+
+            migrationBuilder.DropColumn(
+                name: "PayNowShare",
+                table: "Bookings");
         }
     }
 }
