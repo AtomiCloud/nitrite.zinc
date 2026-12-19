@@ -114,7 +114,7 @@ public class PayNowOptionTests
   }
 
   [Fact]
-  public void Features_wire_shape_is_additive_with_the_new_booleans_last()
+  public void Features_wire_shape_is_additive_with_the_new_fields_last()
   {
     var res = new PaymentOption
     {
@@ -124,7 +124,8 @@ public class PayNowOptionTests
 
     JsonSerializer.Serialize(res, new JsonSerializerOptions(JsonSerializerDefaults.Web)).Should().Be(
       "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,"
-        + "\"cardBookings\":true,\"payNowEnabled\":true,\"payNowBookings\":true}"
+        + "\"cardBookings\":true,\"payNowEnabled\":true,\"payNowBookings\":true,"
+        + "\"multiTripSubmit\":false,\"maxLinesPerSubmit\":0}"
     );
   }
 
