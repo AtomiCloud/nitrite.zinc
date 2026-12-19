@@ -12,6 +12,8 @@ A Chart to deploy .NET Microservice
 | appSettings.App.Mode | string | `"Server"` |  |
 | aspNetEnv | string | `"Development"` |  |
 | autoscaling | object | `{}` |  |
+| configChecksum | object | `{"enabled":false}` | Roll the pods when the settings ConfigMap changes. The ConfigMap is mounted via subPath (kubelet never refreshes it in a running pod) and the cluster Reloader ignores ConfigMaps, so a config-only change otherwise needs a manual restart. |
+| configChecksum.enabled | bool | `false` | Adds a `checksum/config` pod-template annotation (sha256 of the rendered settings data). Off by default: the pod template stays byte-identical, so existing installs do not restart. |
 | configMountPath | string | `"/app/App/Config"` |  |
 | fullnameOverride | string | `""` |  |
 | image.pullPolicy | string | `"IfNotPresent"` |  |

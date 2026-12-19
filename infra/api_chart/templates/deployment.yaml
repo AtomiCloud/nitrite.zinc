@@ -20,6 +20,11 @@ spec:
   template:
     metadata:
       annotations: {{- include "dotnet-chart.annotations" . | nindent 8 }}
+      {{- if .Values.configChecksum.enabled }}
+        {{- /* settings.yaml is mounted with subPath, so kubelet never refreshes it in a running pod:
+               hash the rendered ConfigMap data so a config-only change rolls the pods. */}}
+        checksum/config: {{ (include (print $.Template.BasePath "/configmap.yaml") . | fromYaml).data | toYaml | sha256sum }}
+      {{- end }}
       {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
       {{- end }}
