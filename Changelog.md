@@ -1,3 +1,10 @@
+## [1.89.3](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.2...v1.89.3) (2026-12-19)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **pricing:** round the final price to whole cents ([#54](https://github.com/AtomiCloud/nitrite.zinc/issues/54)) ([58f26ba](https://github.com/AtomiCloud/nitrite.zinc/commit/58f26ba305f0b5bb8766dbb71c2bebeca936d6c3))
+
 ## [1.89.2](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.1...v1.89.2) (2026-12-19)
 
 
