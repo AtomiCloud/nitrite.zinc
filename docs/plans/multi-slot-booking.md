@@ -154,7 +154,8 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   `party_pinned` when the party is pinned to another time. Nothing moves.
 - **Same passport, any account (feature rows):** submit only checks the caller's own account (privacy rule: a quote
   never reveals another account's bookings). So **every** final Pending → Buying transition — feature and ordinary, wallet and card (`AuthorizeAndStartBuying`) —
-  takes a **passport lock** whenever `SlotAwareBuyerConfirmed` is on — a transaction advisory lock on
+  takes a **passport lock** whenever the database **passport guard** is on (a singleton `MultiSlotSafety` row read
+  inside the same transaction, so every zinc replica and writer agrees regardless of its own config) — a transaction advisory lock on
   hash(`PassportKey`, date, direction) — in the one lock order **user → party → passport → booking**, then re-reads
   with a fresh snapshot (read committed, like submit-lines' slot locks) and refuses (409 `passenger_busy`, a hand-off
   code, never shown to customers) when **any** other booking of that passport, date and direction — any account — on
@@ -172,11 +173,16 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   submit. Erasure blanks the passport but keeps `PassportKey` until the booking's protection ends (latest requested
   departure passed and no unresolved fence), then a sweep clears it. The guard and the passport lock use only
   `PassportKey`, so erasure cannot open a hole. From this release every new booking (ordinary too) gets a key.
+  **Passport guard lifecycle:** an admin endpoint turns it on only after the backfill below; zinc refuses to admit
+  any feature line while it is off; it can be turned off only when the drain list (§4.6) is empty. Config flags never
+  turn it off.
   **Backfill before activation:** a job keys every existing booking whose departure has not passed; zinc honours
   `SlotAwareBuyerConfirmed` only once the job reports zero un-keyed protected rows. Rows already erased before the
   backfill (blank passport, departure not passed) cannot be keyed: while any exists on a date+direction, feature
   claims on that date+direction are refused (`passenger_busy`) until it departs.
-- **Ticket ownership is one table:** `KtmbTickets(BookingNumber, TicketNumber, BookingId, AttemptId, Ambiguous,
+- **Ticket ownership is one table:** Every write of KTMB identifiers (completion, `verified` evidence, admin reconcile, and
+  the existing `AttachTicket` backfill on a Completed row) goes through the same ticket-key lock and ownership check,
+  in any arrival order. `KtmbTickets(BookingNumber, TicketNumber, BookingId, AttemptId, Ambiguous,
 CreatedAt)`, written under an advisory lock on the ticket key in the same transaction as completion or `verified`
   evidence, before any capture. **Ordinary-vs-ordinary keeps today's behaviour:** a second ordinary owner is recorded
   with `Ambiguous = true`, never refused. A **feature** claim fails atomically whenever any other owner (incl. an
@@ -269,6 +275,12 @@ treated as proof that no money moved (Pay and Complete are separate KTMB calls, 
   retry the write. The buyer keeps its pay intent until zinc committed either the completion
   or this evidence. A `complete` answered 409 `stale` for a feature row is **not** success: the buyer writes the
   verified evidence and keeps the intent until it commits.
+- **Staff reconciliation (ticket found, only observed):** if tin crashed after KTMB issued a ticket but before
+  verified evidence was durable, the admin `reconcile` screen offers exactly two actions, both keeping the pay fence
+  (and so the pin and the guard) until the fence sweep: (a) **adopt** the observed ticket — allowed only when it is on
+  our KTMB account, matches the attempt's passport and train, was issued after `PayStartedAt`, and no other owner
+  exists in `KtmbTickets`; adoption claims ownership and completes the row; or (b) **cancel it with KTMB** through the
+  cancellation outbox and refund the customer only after the cancellation is positively confirmed.
 - **Observation vs proof.** `attempt-evidence` rows are observations (kind `observed`), never proof. Only
   attempt-bound evidence (above) counts as `verified`. Admin `complete` of a fenced row requires a `verified` record
   for that attempt whose booking and ticket numbers match what the admin enters; with only observations the admin can
@@ -303,6 +315,7 @@ One gate function, used by submit, quote, `Payment/features` and startup:
 - `multiSlot` = `MultiSlotEnabled` AND `SlotAwareBuyerConfirmed` AND the existing `multiTripSubmit` gate (card on,
   card bookings on, multi-trip submit on).
 - `partyTogether` = `PartyTogetherEnabled` AND `multiSlot`.
+- Feature lines are admitted only while the database passport guard (§4.3) is on as well.
 - Startup fails if `MultiSlotEnabled` or `PartyTogetherEnabled` is true while `SlotAwareBuyerConfirmed` is false (a
   config mistake should stop the deploy, not run half on).
 
@@ -316,7 +329,8 @@ Runbook (in the zinc PR's docs):
 1. Deploy zinc with all flags off; wait until every zinc replica runs it (old and new pods may overlap only while no
    feature row can exist).
 2. Deploy tin; `buyer.slotAware: true`; confirm tin logs "slot-aware mode on" (capabilities seen).
-3. Set `SlotAwareBuyerConfirmed`, then the two flags.
+3. Run the PassportKey backfill, turn the database passport guard on, set `SlotAwareBuyerConfirmed`, then the two
+   flags.
 4. Rolling back tin or zinc: flags off, wait until `GET Booking/admin/multi-slot-drain` is empty — it lists feature rows (multi-slot **or** party-only) that are active, hold an unresolved fence, carry unreconciled stale proof, or are `Terminated` without a confirmed cancellation — then roll back.
 
 ## 5. Tin changes
@@ -492,6 +506,13 @@ What it needs, and why it is not in this build:
   feature claims on its date+direction until departure.
 - second ordinary owner of a KTMB ticket → recorded ambiguous, completion still succeeds as today; feature claim with
   any other owner → refused.
+- passport guard: two zinc instances with different config share the DB guard (ordinary claim on a replica with the
+  flags off still takes the passport lock); guard off refuses feature admission; guard cannot be turned off while the
+  drain list is non-empty.
+- reconcile: adopt refused when another owner exists or the ticket predates `PayStartedAt`; cancel path refunds only
+  after positive KTMB confirmation; fence kept in both.
+- `AttachTicket` on a Completed row uses the ownership lock; a feature/ordinary ownership clash is refused in either
+  arrival order.
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
