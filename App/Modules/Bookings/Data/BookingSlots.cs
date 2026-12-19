@@ -32,10 +32,13 @@ public static class BookingSlots
       await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", slot);
   }
 
+  // an unpaid PayNow booking (AwaitingPayment) holds its passenger's place on the train until its order expires
   public static IReadOnlyList<byte> ActiveStatuses { get; } =
-    [(byte)BookStatus.Pending, (byte)BookStatus.Buying, (byte)BookStatus.Completed, (byte)BookStatus.Recovering, (byte)BookStatus.RequireManualIntervention];
+    [(byte)BookStatus.Pending, (byte)BookStatus.Buying, (byte)BookStatus.Completed, (byte)BookStatus.Recovering, (byte)BookStatus.RequireManualIntervention, (byte)BookStatus.AwaitingPayment];
 
-  public static IReadOnlyList<byte> QueuedStatuses { get; } = [(byte)BookStatus.Pending, (byte)BookStatus.Buying, (byte)BookStatus.Recovering];
+  // the statuses that hold a PRIORITY place in the slot: the queue itself, plus an unpaid PayNow booking (its
+  // priority was quoted and is being paid for; the place frees when the order expires)
+  public static IReadOnlyList<byte> QueuedStatuses { get; } = [(byte)BookStatus.Pending, (byte)BookStatus.Buying, (byte)BookStatus.Recovering, (byte)BookStatus.AwaitingPayment];
 
   // a plain connection (NOT a DbContext: the migrations tooling would find it) opened outside the ambient transaction
   private static async Task<int> Count(MainDbContext db, string sql, params object[] args)

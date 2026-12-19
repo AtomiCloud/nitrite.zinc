@@ -34,6 +34,20 @@ public interface IBookingRepository
     PaymentMethod paymentMethod = PaymentMethod.Wallet
   );
 
+  // the same, created in a given status: a PayNow booking starts AwaitingPayment (outside the queue). Only the real
+  // repository can do that; a fake refuses anything but Pending.
+  Task<Result<BookingPrincipal>> Create(
+    string userId,
+    Guid transactionId,
+    BookingRecord record,
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod,
+    BookStatus initialStatus
+  ) =>
+    initialStatus == BookStatus.Pending
+      ? this.Create(userId, transactionId, record, breakdown, paymentMethod)
+      : Task.FromResult((Result<BookingPrincipal>)new NotSupportedException("Create in a status other than Pending"));
+
   Task<Result<BookingPrincipal?>> Update(
     string? userId,
     Guid id,

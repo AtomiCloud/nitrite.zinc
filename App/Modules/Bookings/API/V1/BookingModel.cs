@@ -166,7 +166,7 @@ public record BookingPrincipalRes(
   // when the booking was first parked in Recovering (its first
   // duplicate-passport rejection) — the recovery window's start; null if never
   DateTime? FirstRecoveringAt,
-  // "wallet" or "card"
+  // "wallet", "card" or "paynow"
   string PaymentMethod = "wallet",
   // card booking, buying response only: pass it back on machine/complete (form field attemptId)
   Guid? PaymentAttemptId = null,
@@ -174,15 +174,16 @@ public record BookingPrincipalRes(
   bool? PaymentAttemptUncertain = null,
   // machine read only, while uncertain: when that attempt began (UTC)
   DateTime? PaymentAttemptUncertainAt = null,
-  // Customer-facing card payment summary, card bookings only (else all null). Set on the booking list and the
-  // single read; null elsewhere. Authorized | Captured | CaptureFailed | Voided, or null when nothing is held / taken.
+  // Customer-facing payment summary (else all null). Set on the booking list and the single read; null elsewhere.
+  // Card: Authorized | Captured | CaptureFailed | Voided, or null when nothing is held / taken.
+  // PayNow: AwaitingPayment (the order's QR is not paid yet) | Paid.
   string? PaymentState = null,
   // SGD held (Authorized, Voided, CaptureFailed) or taken (Captured) on the card
   decimal? PaymentAmount = null,
   // the card actually charged / held (not the user's current card)
   string? CardBrand = null,
   string? CardLast4 = null,
-  // None | Pending | Settled | Failed; null for a wallet booking
+  // None | Pending | Settled | Failed; null for a wallet booking (PayNow: the refund by PayNow transfer)
   string? RefundState = null,
   decimal? RefundAmount = null
 );

@@ -400,12 +400,21 @@ public class BookingRepository(
     }
   }
 
-  public async Task<Result<BookingPrincipal>> Create(
+  public Task<Result<BookingPrincipal>> Create(
     string userId,
     Guid transactionId,
     BookingRecord record,
     BookingPriceBreakdown? breakdown,
     PaymentMethod paymentMethod = PaymentMethod.Wallet
+  ) => this.Create(userId, transactionId, record, breakdown, paymentMethod, BookStatus.Pending);
+
+  public async Task<Result<BookingPrincipal>> Create(
+    string userId,
+    Guid transactionId,
+    BookingRecord record,
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod,
+    BookStatus initialStatus
   )
   {
     try
@@ -418,6 +427,7 @@ public class BookingRepository(
         UserId = userId,
         TransactionId = transactionId,
         PaymentMethod = (byte)paymentMethod,
+        Status = (byte)initialStatus,
       };
       data = data.UpdateData(record);
       data.PriceBreakdown = breakdown?.ToData();
@@ -550,14 +560,17 @@ public class BookingRepository(
 
   // CARD-V1 section 1, the ONE pickable rule used by Reserve and the demand Count:
   //  - wallet booking: Pending (unchanged);
+  //  - PayNow booking: Pending (it is only ever Pending once its order was paid; an unpaid one is AwaitingPayment);
   //  - card booking: Pending AND the user's current card is Active AND the
   //    booking has no charge in Authorizing / Unknown / Authorized.
   // A paused booking keeps its place: ordering is untouched, it is only skipped.
   private Expression<Func<BookingData, bool>> Pickable =>
     x =>
-      x.PaymentMethod == 0
+      x.PaymentMethod == (byte)PaymentMethod.Wallet
+      || x.PaymentMethod == (byte)PaymentMethod.PayNow
       || (
-        db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
+        x.PaymentMethod == (byte)PaymentMethod.Card
+        && db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
         && !db.CardCharges.Any(c =>
           c.BookingId == x.Id && (c.State == 0 || c.State == 3 || c.State == 1 || c.State == 9)
         )
@@ -625,7 +638,7 @@ public class BookingRepository(
     try
     {
       // same queued statuses as the queue itself — completed/cancelled
-      // boosts free their slot up again
+      // boosts free their slot up again; an unpaid PayNow booking holds its place until its order expires
       return await db.Bookings.CountAsync(x =>
         x.Direction == direction.ToData()
         && x.Date == date
@@ -635,6 +648,7 @@ public class BookingRepository(
           x.Status == (byte)BookStatus.Pending
           || x.Status == (byte)BookStatus.Buying
           || x.Status == (byte)BookStatus.Recovering
+          || x.Status == (byte)BookStatus.AwaitingPayment
         )
       );
     }

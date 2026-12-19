@@ -27,6 +27,7 @@ public static class BookingMapper
       BookStatus.Recovering => "Recovering",
       BookStatus.Duplicate => "Duplicate",
       BookStatus.RequireManualIntervention => "RequireManualIntervention",
+      BookStatus.AwaitingPayment => "AwaitingPayment",
       _ => throw new ArgumentOutOfRangeException(nameof(status), status, null),
     };
 
@@ -51,7 +52,7 @@ public static class BookingMapper
       p.Priority,
       p.RecoveryRetries,
       p.Status.FirstRecoveringAt.ToUtc(),
-      p.PaymentMethod == PaymentMethod.Card ? "card" : "wallet",
+      p.PaymentMethod switch { PaymentMethod.Card => "card", PaymentMethod.PayNow => "paynow", _ => "wallet" },
       p.PaymentAttemptId,
       p.PaymentAttemptUncertain,
       p.PaymentAttemptUncertainAt
@@ -376,6 +377,7 @@ public static class BookingMapper
       "Recovering" => BookStatus.Recovering,
       "Duplicate" => BookStatus.Duplicate,
       "RequireManualIntervention" => BookStatus.RequireManualIntervention,
+      "AwaitingPayment" => BookStatus.AwaitingPayment,
       _ => throw new ArgumentOutOfRangeException(nameof(status), status, null),
     };
 

@@ -280,6 +280,17 @@ public static class PiiMasking
         CompletionNote = string.Empty,
       };
 
+  // A PayNow order: the refund target (legal name + PayNow mobile) and the intent's client secret are the owner's;
+  // staff placing or reviewing an order see the payee masked and never the secret
+  public static App.Modules.PayNow.API.V1.PayNowOrderRes For(this App.Modules.PayNow.API.V1.PayNowOrderRes o, string? viewer) =>
+    SeesRaw(viewer, o.UserId)
+      ? o
+      : o with
+      {
+        Payee = new App.Modules.PayNow.API.V1.PayNowPayeeRes(PiiMask.Name(o.Payee.LegalName), PiiMask.Phone(o.Payee.Phone)),
+        ClientSecret = null,
+      };
+
   // THE list of response shapes that carry (or contain) personal data, each with
   // its per-viewer masking. Apply dispatches on it and PiiInventoryTests walks
   // every controller action's return type against it, so a new endpoint that
@@ -305,6 +316,8 @@ public static class PiiMasking
     [typeof(BookingBoostPageRes)] = (v, viewer) => ((BookingBoostPageRes)v).For(viewer),
     [typeof(PartnerUserRes)] = (v, viewer) => ((PartnerUserRes)v).For(viewer),
     [typeof(AnnouncementSentRes)] = (v, viewer) => ((AnnouncementSentRes)v).For(viewer),
+    [typeof(App.Modules.PayNow.API.V1.PayNowOrderRes)] = (v, viewer) =>
+      ((App.Modules.PayNow.API.V1.PayNowOrderRes)v).For(viewer),
   };
 
   // the shapes above; a list of any of them is handled too

@@ -20,7 +20,8 @@ public class SubmitService(
   IPrioritySettingsRepository prioritySettings,
   ITransactionManager transaction,
   IBookingCdcRepository cdc,
-  TimeProvider? timeProvider = null
+  TimeProvider? timeProvider = null,
+  Domain.PayNow.IPayNowOrderRepository? payNowOrders = null
 ) : IBookingSubmitService
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -31,9 +32,105 @@ public class SubmitService(
       : new BookingSubmitException(400, "too_many_lines", "Submit between 1 and 10 separate bookings");
 
   public Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
-    string[]? callerTokenRoles, int maxLines) =>
+    string[]? callerTokenRoles, int maxLines, bool payNow = false) =>
     Task.FromResult(ValidateCount(lines.Count, maxLines))
-      .ThenAwait(_ => this.Evaluate(userId, lines, callerTokenRoles));
+      .ThenAwait(_ => this.Evaluate(userId, lines, callerTokenRoles, null, payNow));
+
+  public async Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Func<Task<Result<Domain.PayNow.PayNowPayee?>>> payee,
+    TimeSpan ttl, string currency)
+  {
+    var validKey = ValidateKey(key);
+    if (validKey.IsFailure()) return validKey.FailureOrDefault()!;
+    if (payNowOrders == null)
+      return new BookingSubmitException(404, "paynow_unavailable", "PayNow is not available");
+
+    // the same transaction shape as Submit: READ COMMITTED under the user row lock, then the sorted slot locks.
+    // Nothing is told to tin: the bookings join the queue (and wake it) only when the order is paid.
+    return await transaction.StartReadCommitted<PayNowSubmitted>(async () =>
+    {
+      var live = await submissions.LockUser(userId);
+      if (live.IsFailure()) return live.FailureOrDefault()!;
+      if (!live.Get()) return new BookingSubmitException(422, "user_unavailable", "Account is unavailable");
+
+      var previous = await submissions.Get(userId, key);
+      if (previous.IsFailure()) return previous.FailureOrDefault()!;
+      if (previous.Get() is { } stored)
+        return Replayed(stored, requestHash)
+          .Then(r => new PayNowSubmitted(r.Deserialize<BookingSubmitResponse>()!.SubmissionId, false), Errors.MapNone);
+
+      // a NEW order needs somewhere to send refunds; read only now (a replay keeps the payee snapshotted on its
+      // order, and never depends on the profile, nor on reading it)
+      var profile = await payee();
+      if (profile.IsFailure()) return profile.FailureOrDefault()!;
+      if (profile.Get() is not { } target)
+        return new BookingSubmitException(422, "paynow_profile_required",
+          "Add your PayNow details (legal name and mobile number) first: refunds are sent there");
+
+      var count = ValidateCount(request.Lines.Count, maxLines);
+      if (count.IsFailure()) return count.FailureOrDefault()!;
+      if (!BookingPriceQuote.IsCanonical(request.ExpectedTotal)
+        || request.Lines.Any(l => l.ExpectedCost == null || !BookingPriceQuote.IsCanonical(l.ExpectedCost)))
+        return new BookingSubmitException(400, "invalid_quote", "Confirm the cost of each separate booking and the total");
+
+      var locked = await submissions.LockSlots(request.Lines);
+      if (locked.IsFailure()) return locked.FailureOrDefault()!;
+      var quoted = await this.Evaluate(userId, request.Lines, callerTokenRoles, null, payNow: true);
+      if (quoted.IsFailure()) return quoted.FailureOrDefault()!;
+      var quote = quoted.Get();
+      if (quote.Lines.Any(l => l.Problems.Count > 0))
+        return new BookingSubmitException(422, "line_problems", "Cannot create these separate bookings", quote.Lines);
+      var total = decimal.Parse(quote.Total, System.Globalization.CultureInfo.InvariantCulture);
+      if (BookingPriceQuote.Validate(total, request.ExpectedTotal).IsFailure())
+        return new BookingSubmitException(422, "price_changed", "The total for these separate bookings has changed", quote.Lines);
+      if (total <= 0)
+        return new BookingSubmitException(422, "invalid_quote", "A PayNow order needs an amount to pay");
+
+      var id = Guid.NewGuid();
+      var ids = new List<Guid>();
+      var response = new BookingSubmitResponse(id, ids, request.Lines.Count, quote.Total,
+        $"{request.Lines.Count} separate bookings");
+      var envelope = new StoredBookingSubmission(requestHash, response);
+      var saved = await submissions.Create(id, userId, key, null, envelope);
+      if (saved.IsFailure()) return saved.FailureOrDefault()!;
+      for (var i = 0; i < request.Lines.Count; i++)
+      {
+        var line = request.Lines[i];
+        var price = quote.Lines[i];
+        // the ledger holds the ticket price; the order's amount adds each line's PriorityFee once
+        var booking = await creator.CreateCore(userId, price.Price.Final, line.Booking,
+          price.Price, PaymentMethod.PayNow);
+        if (booking.IsFailure())
+        {
+          if (booking.FailureOrDefault() is Domain.Exceptions.InvalidBookingOperationException)
+          {
+            var changed = quote.Lines.Select(q => q.Index == i
+              ? q with { Problems = [.. q.Problems, "past_cutoff"] } : q).ToArray();
+            return new BookingSubmitException(422, "line_problems", "Cannot create these separate bookings", changed);
+          }
+          return booking.FailureOrDefault()!;
+        }
+        var attached = await submissions.Attach(booking.Get().Id, id, line.Priority, price.PriorityFee);
+        if (attached.IsFailure()) return attached.FailureOrDefault()!;
+        ids.Add(booking.Get().Id);
+      }
+      saved = await submissions.StoreResponse(id, envelope);
+      if (saved.IsFailure()) return saved.FailureOrDefault()!;
+
+      var now = this.Clock.GetUtcNow().UtcDateTime;
+      var order = await payNowOrders.Create(new Domain.PayNow.PayNowOrderCreate
+      {
+        Id = id,
+        UserId = userId,
+        Amount = total,
+        Currency = currency,
+        ExpiresAt = Domain.PayNow.PayNowExpiry.For(now, ttl, request.Lines.Select(l => l.Booking)),
+        Payee = target,
+      });
+      if (order.IsFailure()) return order.FailureOrDefault()!;
+      return new PayNowSubmitted(id, true);
+    });
+  }
 
   public async Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines)
@@ -211,14 +308,15 @@ public class SubmitService(
   }
 
   private async Task<Result<BookingLinesQuote>> Evaluate(string userId,
-    IReadOnlyList<BookingSubmitLine> lines, string[]? callerTokenRoles, SavedCard? card = null)
+    IReadOnlyList<BookingSubmitLine> lines, string[]? callerTokenRoles, SavedCard? card = null, bool payNow = false)
   {
     var user = await users.GetById(userId);
     if (user.IsFailure()) return user.FailureOrDefault()!;
     if (user.Get() is not { Principal.WipedAt: null })
       return new BookingSubmitException(422, "user_unavailable", "Account is unavailable");
     var roles = PurchasePricingRoles.For(callerTokenRoles != null, callerTokenRoles ?? [], user.Get()?.Principal.Record);
-    if (card == null)
+    // a PayNow order never touches the saved card
+    if (card == null && !payNow)
     {
       var current = await cards.GetCurrent(userId);
       if (current.IsFailure()) return current.FailureOrDefault()!;

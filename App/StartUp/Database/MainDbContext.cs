@@ -48,6 +48,10 @@ public class MainDbContext(
   public DbSet<CardChargeData> CardCharges { get; set; }
   public DbSet<CardRefundData> CardRefunds { get; set; }
 
+  public DbSet<App.Modules.PayNow.Data.PayNowOrderData> PayNowOrders { get; set; }
+
+  public DbSet<App.Modules.PayNow.Data.PayNowRefundData> PayNowRefunds { get; set; }
+
   public DbSet<BookingCancellationData> BookingCancellations { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
@@ -384,6 +388,21 @@ public class MainDbContext(
     cardRefund.HasIndex(x => x.UserId);
     cardRefund.HasOne(x => x.CardCharge).WithMany().HasForeignKey(x => x.CardChargeId).OnDelete(DeleteBehavior.Restrict);
     cardRefund.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+
+    // PayNow orders (one QR for 1..N bookings) and the refunds their bookings are owed
+    var payNowOrder = modelBuilder.Entity<App.Modules.PayNow.Data.PayNowOrderData>();
+    payNowOrder.HasIndex(x => x.IntentId).IsUnique();
+    payNowOrder.HasIndex(x => new { x.Status, x.ExpiresAt });
+    payNowOrder.HasIndex(x => new { x.UserId, x.CreatedAt });
+    payNowOrder.HasOne<BookingSubmissionData>().WithOne().HasForeignKey<App.Modules.PayNow.Data.PayNowOrderData>(x => x.Id)
+      .OnDelete(DeleteBehavior.Restrict);
+    var payNowRefund = modelBuilder.Entity<App.Modules.PayNow.Data.PayNowRefundData>();
+    payNowRefund.HasIndex(x => x.BookingId).IsUnique();
+    payNowRefund.HasIndex(x => new { x.Status, x.UpdatedAt });
+    payNowRefund.HasIndex(x => x.OrderId);
+    payNowRefund.HasIndex(x => x.UserId);
+    payNowRefund.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+    payNowRefund.HasOne(x => x.Order).WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
 
     var withdrawalRefund = modelBuilder.Entity<WithdrawalRefundData>();
     withdrawalRefund.HasIndex(x => x.WithdrawalId);

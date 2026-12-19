@@ -28,6 +28,11 @@ public enum BookStatus
   // status disagree, or recovery exhausted its attempts) — status-only, no
   // money moves; must be resolved by a human, never by automation
   RequireManualIntervention = 8,
+
+  // PayNow: the booking was ordered but its PayNow order is not paid yet. NOT in the purchase queue (every queue,
+  // reserve and count reads Pending/Buying/Recovering only); it moves to Pending when the order is paid, or to
+  // Cancelled when the order expires or is abandoned (no money moved)
+  AwaitingPayment = 9,
 }
 
 public record BookingCountSearch
@@ -105,6 +110,10 @@ public enum PaymentMethod : byte
 {
   Wallet = 0,
   Card = 1,
+
+  // paid UP FRONT by one PayNow QR per order (Domain.PayNow); never moves wallet money; whatever the booking does
+  // not deliver is refunded by PayNow transfer
+  PayNow = 2,
 }
 
 public record BookingPrincipal

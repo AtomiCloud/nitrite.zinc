@@ -27,6 +27,49 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
       "card_activity_unsettled"
     );
 
+  private static InvalidUserWipeOperationException PayNowRefusal(string userId) =>
+    new(
+      $"User '{userId}' has PayNow money in flight (an unpaid or queued PayNow booking, or a refund not yet paid); it must settle before wiping",
+      userId,
+      "paynow_activity_unsettled"
+    );
+
+  // PayNow is paid UP FRONT: a queued PayNow booking holds the customer's money (cancel it first: that owes the
+  // refund), an open order may still be paid, and an owed refund needs the payee details this erasure removes
+  private static readonly byte[] PayNowLive =
+  [
+    (byte)BookStatus.AwaitingPayment,
+    (byte)BookStatus.Pending,
+    (byte)BookStatus.Buying,
+    (byte)BookStatus.Recovering,
+    (byte)BookStatus.RequireManualIntervention,
+  ];
+
+  private static readonly byte[] PayNowRefundOpen =
+  [
+    (byte)Domain.PayNow.PayNowRefundStatus.Due,
+    (byte)Domain.PayNow.PayNowRefundStatus.InFlight,
+    (byte)Domain.PayNow.PayNowRefundStatus.Failed,
+    (byte)Domain.PayNow.PayNowRefundStatus.RequireManualIntervention,
+  ];
+
+  // A PayNow ticket that was bought can still be cancelled (Terminated) until its train leaves, and that refund needs
+  // the payee: erasure waits until the last such train has left (SGT date)
+  private async Task<bool> HasPayNowUnsettled(string userId)
+  {
+    var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime.AddHours(8));
+    return await db.Bookings.AnyAsync(x =>
+      x.UserId == userId && x.PaymentMethod == (byte)PaymentMethod.PayNow && PayNowLive.Contains(x.Status))
+    || await db.Bookings.AnyAsync(x =>
+      x.UserId == userId && x.PaymentMethod == (byte)PaymentMethod.PayNow
+      && x.Status == (byte)BookStatus.Completed && x.Date >= today)
+    || await db.PayNowOrders.AnyAsync(x =>
+      x.UserId == userId
+      && (x.Status == (byte)Domain.PayNow.PayNowOrderStatus.AwaitingPayment
+        || x.Status == (byte)Domain.PayNow.PayNowOrderStatus.RequireManualIntervention))
+    || await db.PayNowRefunds.AnyAsync(x => x.UserId == userId && PayNowRefundOpen.Contains(x.Status));
+  }
+
   private Task<bool> HasUnsettled(string userId) =>
     db.CardCharges.AnyAsync(x => x.UserId == userId && Unsettled.Contains(x.State))
       .ContinueWith(async t =>
@@ -45,7 +88,9 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
   {
     try
     {
-      return await this.HasUnsettled(userId) ? Refusal(userId) : new Unit();
+      if (await this.HasUnsettled(userId))
+        return Refusal(userId);
+      return await this.HasPayNowUnsettled(userId) ? PayNowRefusal(userId) : new Unit();
     }
     catch (Exception e)
     {
@@ -77,6 +122,25 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
 
       if (await this.HasUnsettled(userId))
         return Refusal(userId); // the surrounding transaction rolls the card removal back
+      if (await this.HasPayNowUnsettled(userId))
+        return PayNowRefusal(userId);
+
+      // PayNow history keeps its amounts and states; the payee's name and mobile number go with the account
+      await db
+        .PayNowOrders.Where(x => x.UserId == userId)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.PayeeLegalName, "")
+            .SetProperty(x => x.PayeePhone, "")
+            .SetProperty(x => x.QrCode, (string?)null)
+            .SetProperty(x => x.ClientSecret, (string?)null)
+            .SetProperty(x => x.QrPageUrl, (string?)null)
+            .SetProperty(x => x.UpdatedAt, now)
+        );
+      await db
+        .PayNowRefunds.Where(x => x.UserId == userId)
+        .ExecuteUpdateAsync(s =>
+          s.SetProperty(x => x.PayeeLegalName, "").SetProperty(x => x.PayeePhone, "").SetProperty(x => x.UpdatedAt, now)
+        );
 
       // queued card bookings are retired: nothing was charged, so nothing is refunded
       await db

@@ -13,6 +13,7 @@ public static class TransactionTypes
   public const string BookingDuplicate = "BookingDuplicate";
   public const string PriorityFee = "PriorityFee";
   public const string CardBookingRequest = "CardBookingRequest";
+  public const string PayNowBookingRequest = "PayNowBookingRequest";
 
   // Wallet Related
   public const string Deposit = "Deposit";
@@ -46,6 +47,7 @@ public static class TransactionTypes
     DepositFee,
     PriorityFee,
     CardBookingRequest,
+    PayNowBookingRequest,
   ];
 }
 
@@ -83,6 +85,9 @@ public enum TransactionType
   // the (zero wallet movement) record of a card booking: the amount is charged to
   // the saved card only when a seat is secured (CARD-V1 section 2.4)
   CardBookingRequest = 16,
+
+  // the (zero wallet movement) record of a PayNow booking: paid up front by the order's PayNow QR (Domain.PayNow)
+  PayNowBookingRequest = 17,
 }
 
 public record TransactionSearch

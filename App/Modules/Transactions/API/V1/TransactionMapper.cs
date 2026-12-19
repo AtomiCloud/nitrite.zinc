@@ -28,6 +28,7 @@ public static class TransactionMapper
       TransactionType.DepositFee => TransactionTypes.DepositFee,
       TransactionType.PriorityFee => TransactionTypes.PriorityFee,
       TransactionType.CardBookingRequest => TransactionTypes.CardBookingRequest,
+      TransactionType.PayNowBookingRequest => TransactionTypes.PayNowBookingRequest,
       _ => throw new ArgumentOutOfRangeException(nameof(type), type, null),
     };
 
@@ -73,6 +74,7 @@ public static class TransactionMapper
       TransactionTypes.DepositFee => TransactionType.DepositFee,
       TransactionTypes.PriorityFee => TransactionType.PriorityFee,
       TransactionTypes.CardBookingRequest => TransactionType.CardBookingRequest,
+      TransactionTypes.PayNowBookingRequest => TransactionType.PayNowBookingRequest,
       _ => throw new ArgumentOutOfRangeException(nameof(type), type, null),
     };
 

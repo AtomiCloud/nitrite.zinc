@@ -1,0 +1,162 @@
+---
+title: 'PayNow orders'
+description: 'One PayNow QR pays for one or many bookings up front; unpaid orders expire; what is not delivered is owed back'
+date: 2026-12-19
+status: stable
+tags: [payment, paynow, booking, airwallex]
+concepts:
+  - ../concepts/payment-gateway.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/payment-endpoints.mdx
+  - ../surfaces/webhook.mdx
+---
+
+At Buy the customer picks card or PayNow (never the wallet). A card is charged when a seat is secured. **PayNow is paid up front**: one QR pays for every booking in the order. A booking that does not end with a ticket is owed its money back by PayNow transfer.
+
+Code: `Domain/PayNow/` (`Order.cs`, `Service.cs`), `App/Modules/PayNow/`, `SubmitService.SubmitPayNow`.
+
+## Switches
+
+| Setting                          | Default | Effect                                                                            |
+| -------------------------------- | ------- | --------------------------------------------------------------------------------- |
+| `Payment:PayNow:Enabled`         | false   | PayNow at all (profile, order reads, webhook). Needs `Payment:Airwallex:Enabled`. |
+| `Payment:PayNow:BookingsEnabled` | false   | Creating PayNow orders.                                                           |
+| `Payment:PayNow:OrderTtlMinutes` | 10      | How long a QR may stay unpaid. Airwallex's own PayNow QR also lives 10 minutes.   |
+| `Booking:MultiTripSubmitEnabled` | false   | Needed for an order of more than one line (one line works without it).            |
+
+`GET Payment/features` returns `payNowEnabled` and `payNowBookings` (= Enabled and BookingsEnabled). Show the PayNow option only when `payNowBookings` is true. A switched-off feature answers 404 "Feature disabled".
+
+## States
+
+Order (`status`):
+
+| Status                      | Meaning                                                                         | Money           |
+| --------------------------- | ------------------------------------------------------------------------------- | --------------- |
+| `AwaitingPayment`           | QR shown, not paid yet                                                          | none            |
+| `Paid`                      | Paid in time; every booking joined the buying queue together                    | taken           |
+| `Expired`                   | Not paid before `expiresAt`; the intent was cancelled; bookings `Cancelled`     | none            |
+| `Cancelled`                 | The customer abandoned the QR, or Airwallex could not make one                  | none            |
+| `LatePaid`                  | Money arrived after `Expired` / `Cancelled`; every booking is owed in full      | owed back       |
+| `RequireManualIntervention` | Airwallex says paid, but not the amount / currency we asked for; nothing queued | a human decides |
+
+Booking: a PayNow booking starts in `AwaitingPayment` (booking status 9). It is invisible to the buyer (reserve, queue position, counts) but holds its passenger on that train and its priority place. Paid moves it to `Pending`. Expired / cancelled moves it to `Cancelled`. From `Pending` on it behaves like any booking, except that no end state moves wallet money.
+
+## Endpoints
+
+All take the `userId` of the customer. The customer, or Field + Admin staff, may call them.
+
+### `POST Booking/{userId}/quote-lines` (existing)
+
+Add `"paymentMethod": "paynow"` to the body to quote for PayNow. The saved card is then neither needed nor checked (no `card_expires_before_trip` problem). Lines and the response are unchanged.
+
+### `POST Booking/{userId}/paynow-orders`
+
+Header `Idempotency-Key` (1 to 128 characters, required). Body is the same as `submit-lines`:
+
+```json
+{
+  "lines": [
+    {
+      "date": "2026-12-24",
+      "time": "08:30",
+      "direction": "JToW",
+      "passenger": { "fullName": "...", "gender": "M", "passportExpiry": "2030-01-01", "passportNumber": "..." },
+      "priority": false,
+      "expectedCost": "18"
+    }
+  ],
+  "expectedTotal": "18"
+}
+```
+
+`201` / `200` returns a **PayNowOrderRes**:
+
+```json
+{
+  "orderId": "guid",
+  "userId": "user id",
+  "status": "AwaitingPayment",
+  "bookingIds": ["guid"],
+  "lineCount": 1,
+  "total": "18.00",
+  "currency": "SGD",
+  "expiresAt": "2026-12-19T06:37:55Z",
+  "qrCode": "00020101021226580009SG.PAYNOW...6304ABCD",
+  "qrPageUrl": "https://.../pa/redirect/sg/...",
+  "intentId": "int_...",
+  "clientSecret": "...",
+  "payee": { "legalName": "Tan Wei Ming", "phone": "+6591234567" },
+  "paidAt": null,
+  "message": "1 separate bookings"
+}
+```
+
+- `qrCode` is the EMV PayNow payload. Render it as a QR code (any QR library). It is set only while `AwaitingPayment`.
+- `qrPageUrl` is Airwallex's hosted QR page, a fallback link.
+- `expiresAt` is when the QR stops working. Show a countdown to it.
+- `total` is what the QR asks for, in whole cents.
+- `payee` is where refunds go. The owner sees it in full. Staff see it masked (`Tan W** M***`, `+659*****67`), and get no `clientSecret`.
+- The same key with the same body replays the same order. If its QR was never made, the QR is made again. The same key with a different body is `409 idempotency_conflict`.
+
+Errors (`BookingSubmissionProblem`: `code`, `detail`, `lines[]`):
+
+| HTTP | code                      | When                                                                                                                                                |
+| ---- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 404  | (Feature disabled)        | PayNow or PayNow bookings switched off; >1 line without multi-trip                                                                                  |
+| 400  | `invalid_idempotency_key` | Missing or too long key                                                                                                                             |
+| 400  | `invalid_quote`           | `expectedCost` / `expectedTotal` missing or not canonical                                                                                           |
+| 400  | `too_many_lines`          | Not 1 to 10 lines                                                                                                                                   |
+| 409  | `idempotency_conflict`    | Key reused with a different body                                                                                                                    |
+| 422  | `paynow_profile_required` | No PayNow details saved yet. Send the customer to the PayNow details form, then retry.                                                              |
+| 422  | `line_problems`           | See `lines[].problems` (`past_cutoff`, `not_running`, `already_booked`, `duplicate_line`, `priority_unavailable`, `priority_full`, `price_changed`) |
+| 422  | `price_changed`           | The total changed: re-quote                                                                                                                         |
+| 422  | `user_unavailable`        | Account erased / unavailable                                                                                                                        |
+| 502  | `paynow_unavailable`      | Airwallex could not make the QR. Nothing was charged. Retry with a NEW key.                                                                         |
+
+### `GET Booking/{userId}/paynow-orders/{orderId}`
+
+Returns the order (PayNowOrderRes). Poll it every 3 s while `status` is `AwaitingPayment`, and stop on any other status. A poll also checks Airwallex (at most every 10 s) and expires the order when `expiresAt` has passed. On staging the Airwallex demo sandbox **pays a PayNow QR by itself about 2 seconds after it is made**, so the first poll may already say `Paid`.
+
+### `POST Booking/{userId}/paynow-orders/{orderId}/cancel`
+
+The customer abandons the QR. It returns the order. The result is usually `Cancelled`. It is `Paid` if the payment won the race. Do not treat that as an error: show the paid screen.
+
+### `GET Booking/paynow-orders` (admin)
+
+Query `status`, `userId`, `limit` (1 to 200, default 50), `skip`. Payees are masked.
+
+### Booking reads
+
+`paymentMethod` is `"paynow"`. `status` may be `"AwaitingPayment"`. `paymentState` comes from the booking's order: `AwaitingPayment` (QR open), `Paid` (paid in time, or paid late and owed back), `Unpaid` (the QR expired or was abandoned: no money moved) or `UnderReview` (paid, but not what was asked). `refundState` is `None`, `Pending` (owed or being sent), `Settled` or `Failed`, with `refundAmount`.
+
+## Webhook and safety nets
+
+- `payment_intent.*` with a request id starting `ssn_` routes to the order. Every call we make on an order's intent uses `ssn_<orderId>` plus a suffix (`_c` confirm, `_x` cancel).
+- The body is only a poke: zinc asks Airwallex for the intent. Only `SUCCEEDED` with the exact amount and currency marks the order paid. That happens under the order's row lock, in one transaction with moving every booking to `Pending`. Redeliveries are no-ops.
+- An order closed while its QR was being made (a cancel that ran before the intent existed) never shows that QR: the QR is saved only while the order is still open, otherwise the new intent is cancelled at once (paid meanwhile = `LatePaid`, owed back). An intent is only ever taken as the order's when Airwallex itself ties it to `ssn_<orderId>` (`merchant_order_id`).
+- Expiry always cancels the intent at Airwallex first and acts on its answer. A payment that won the race is honoured. If the cancel fails, the order stays open and is retried.
+- A worker (every 30 s, only while `Payment:PayNow:Enabled`) expires due orders. It re-reads open orders whose webhook may be lost (not checked for 60 s). It also sends any receipt the paid path could not (one sender at a time: a receipt is claimed for 5 minutes before it is sent).
+
+## Money owed back
+
+Each end state that delivers no ticket records **one** refund per booking (`PayNowRefunds`, unique booking). The refund goes to the order's payee snapshot and is written in the same transaction as the status change:
+
+| Booking ends                                          | Owed                                             |
+| ----------------------------------------------------- | ------------------------------------------------ |
+| `Cancelled` (from `Pending`), `Refunded`, `Duplicate` | ticket + priority fee                            |
+| `Terminated` (ticket cancelled with KTMB)             | ticket - termination fee (the same rule as card) |
+| Order `LatePaid`                                      | ticket + priority fee, every booking             |
+| `Completed`                                           | nothing                                          |
+
+Amounts are whole cents. The QR charges the order total rounded to cents. Each booking's share of that charge is split in whole cents (largest remainder, the same split every time) and fixed on the booking when the order is made (`PayNowShare`), so the shares add up to exactly what was charged. Revenue reports use the same share. A refund is that share (full refunds) or the part owed rounded down to cents, never more than the share. Receipts show the same shares.
+
+A paid boost (`prioritize`) is refused for a PayNow booking: choose priority when paying. Sending the refunds by PayNow transfer is described in the PayNow refunds feature.
+
+## Emails
+
+- One **PayNow receipt** per paid order. It lists every booking, the total and where refunds go (masked number). It is transactional: sent even with booking emails off, but only to a verified address.
+
+## Erasure
+
+An account cannot be erased while it has an unpaid order, a queued PayNow booking, a bought PayNow ticket whose train has not left (it can still be cancelled, which owes a refund), or a refund not yet paid (`paynow_activity_unsettled`). Otherwise the payee name and number are blanked on its orders and refunds.

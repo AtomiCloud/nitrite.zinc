@@ -323,6 +323,24 @@ public static class DomainServices
     if (enablePaymentWorkers)
       s.AddHostedService<CardChargeSweepWorker>();
 
+    // PayNow at buy: one QR per order of 1..N bookings (Domain.PayNow)
+    s.AddScoped<App.Modules.PayNow.Data.PayNowOrderRepository>();
+    s.AddScoped<Domain.PayNow.IPayNowOrderRepository>(sp => sp.GetRequiredService<App.Modules.PayNow.Data.PayNowOrderRepository>());
+    s.AddScoped<Domain.PayNow.IPayNowRefundLedger>(sp => sp.GetRequiredService<App.Modules.PayNow.Data.PayNowOrderRepository>());
+    s.AddScoped<Domain.PayNow.IPayNowGateway, App.Modules.PayNow.Data.AirwallexPayNowGateway>()
+      .AutoTrace<Domain.PayNow.IPayNowGateway>();
+    s.AddScoped<Domain.PayNow.IPayNowPayeeSource, App.Modules.PayNow.PayNowPayeeSource>();
+    s.AddScoped<Domain.PayNow.IPayNowNotifier, App.Modules.PayNow.PayNowNotifier>();
+    s.AddScoped(sp =>
+    {
+      var o = sp.GetRequiredService<IOptionsMonitor<PaymentOption>>().CurrentValue.PayNow;
+      return new Domain.PayNow.PayNowSettings { Ttl = TimeSpan.FromMinutes(o.OrderTtlMinutes) };
+    });
+    s.AddScoped<Domain.PayNow.IPayNowOrderService, Domain.PayNow.PayNowOrderService>()
+      .AutoTrace<Domain.PayNow.IPayNowOrderService>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<App.Modules.PayNow.PayNowOrderSweepWorker>();
+
     s.AddScoped<AirWallexClient>();
     s.AddScoped<AirwallexEventAdapter>();
     s.AddScoped<AirwallexHmacCalculator>();

@@ -177,6 +177,34 @@ public class BookingEmailNotifierAdapter(
         reactivateUrl = request.ReactivationToken == null ? "" : $"{o.SiteUrl.TrimEnd('/')}/card/updated?t={request.ReactivationToken}",
         manageCardUrl = $"{o.SiteUrl.TrimEnd('/')}/payment-methods",
       }),
+      BookingEmailNotificationType.PayNowReceipt when request.Receipt is { } receipt => emailRenderer.RenderEmail("paynow-receipt", new
+      {
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
+        whatsappUrl = o.WhatsAppUrl,
+        telegramUrl = o.TelegramUrl,
+        supportEmail = o.SupportEmail,
+        userName = request.User.Record.Username.CapitalizeUsername(),
+        userEmail = request.User.Record.Email,
+        orderId = receipt.OrderId,
+        paidDate = receipt.PaidAt.AddHours(8).ToString("ddd, MMM dd yyyy HH:mm"),
+        total = receipt.Total.ToString("0.00"),
+        lineCount = receipt.Lines.Count.ToString(),
+        payeePhone = receipt.PayeePhoneMasked,
+        lines = receipt.Lines.Select(l => new
+        {
+          direction = l.Booking.Direction == TrainDirection.JToW ? "Johor Bahru → Singapore" : "Singapore → Johor Bahru",
+          date = l.Booking.Date.ToString("ddd, MMM dd yyyy"),
+          time = l.Booking.Time.ToString("HH:mm"),
+          // first name only: the full name and passport stay out of email
+          passenger = l.Booking.Passenger.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "",
+          amount = (l.Paid ?? l.Amount + l.PriorityFee).ToString("0.00"),
+          priority = l.PriorityFee > 0,
+          priorityFee = l.PriorityFee.ToString("0.00"),
+        }).ToArray(),
+      }),
       _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
     };
 
@@ -194,6 +222,7 @@ public class BookingEmailNotifierAdapter(
         BookingEmailNotificationType.RequireManualIntervention => $"{o.Name} - Booking Under Review",
         BookingEmailNotificationType.CardRefundSent => $"{o.Name} - Your refund is on its way",
         BookingEmailNotificationType.CardDeclined => $"Your card was declined: your {o.Name} booking is paused",
+        BookingEmailNotificationType.PayNowReceipt => $"{o.Name} - PayNow receipt",
         _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
       };
       return (subject, x);

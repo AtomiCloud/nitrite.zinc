@@ -12,6 +12,10 @@ public record BookingSubmitResponse(Guid SubmissionId, IReadOnlyList<Guid> Booki
   int LineCount, string Total, string Message);
 public record StoredBookingSubmission(string RequestHash, BookingSubmitResponse Result);
 
+// A PayNow order's database half: the submission (= order id), its bookings (AwaitingPayment) and the order row,
+// committed together. Created = false on an idempotent replay of the same key and body.
+public record PayNowSubmitted(Guid OrderId, bool Created);
+
 // A purchase keeps only the booking id: a replay re-reads that booking, so no passenger data is stored twice.
 public record PurchaseResponse(Guid BookingId);
 public record StoredPurchase(string RequestHash, PurchaseResponse Result);
@@ -44,7 +48,8 @@ public interface IBookingSubmissionRepository
   // THIS account already holds an active booking of the passport on the train. Never another account's: whether somebody
   // else booked a passenger is KTMB's rule to enforce at buy time, not something a customer may probe.
   Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line);
-  Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId,
+  // cardId null = a PayNow order (no card behind it)
+  Task<Result<Unit>> Create(Guid id, string userId, string key, Guid? cardId,
     StoredBookingSubmission response);
   Task<Result<Unit>> Attach(Guid bookingId, Guid submissionId, bool priority, decimal fee);
   Task<Result<Unit>> StoreResponse(Guid id, StoredBookingSubmission response);
@@ -57,8 +62,15 @@ public interface IBookingSubmissionRepository
 
 public interface IBookingSubmitService
 {
+  // payNow = quote for a PayNow order: the saved card is neither needed nor checked
   Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
-    string[]? callerTokenRoles, int maxLines);
+    string[]? callerTokenRoles, int maxLines, bool payNow = false);
+
+  // The database half of a PayNow order under the SAME rules as Submit (user lock, slot locks, quote check, one
+  // commit, replay or 409 per Idempotency-Key). The bookings are created AwaitingPayment, outside the queue.
+  Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Func<Task<Result<Domain.PayNow.PayNowPayee?>>> payee,
+    TimeSpan ttl, string currency);
   Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines);
   // true when this key already carries a stored submission of a DIFFERENT request (the documented 409, which must win

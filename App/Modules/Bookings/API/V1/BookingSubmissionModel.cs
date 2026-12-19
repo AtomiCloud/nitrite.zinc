@@ -12,7 +12,11 @@ public record BookingLineReq(string Date, string Time, string Direction,
   public BookingSubmitLine ToDomain() => new(this.AsPurchase().Normalize().ToRecord(), Priority, ExpectedCost);
 }
 
-public record BookingLinesReq(IReadOnlyList<BookingLineReq> Lines);
+// PaymentMethod: "card" (default) or "paynow" (a PayNow order quote: no saved card needed or checked)
+public record BookingLinesReq(IReadOnlyList<BookingLineReq> Lines, string? PaymentMethod = null)
+{
+  public bool IsPayNow => string.Equals(this.PaymentMethod, "paynow", StringComparison.OrdinalIgnoreCase);
+}
 public record SubmitBookingLinesReq(IReadOnlyList<BookingLineReq> Lines, string ExpectedTotal)
 {
   // Hash the parsed wire contract before normalization. Persist no request/passenger data.
@@ -35,6 +39,9 @@ public class BookingLinesReqValidator : AbstractValidator<BookingLinesReq>
   {
     this.RuleFor(x => x.Lines).NotNull();
     this.RuleForEach(x => x.Lines).NotNull().SetValidator(new BookingLineReqValidator(false));
+    this.RuleFor(x => x.PaymentMethod)
+      .Must(m => m == null || m.Equals("card", StringComparison.OrdinalIgnoreCase) || m.Equals("paynow", StringComparison.OrdinalIgnoreCase))
+      .WithMessage("PaymentMethod must be 'card' or 'paynow'");
   }
 }
 

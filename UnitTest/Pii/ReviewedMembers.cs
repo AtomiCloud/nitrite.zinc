@@ -25,6 +25,8 @@ internal static class ReviewedMembers
     "KtmbCostMissingRes.TicketNo",
     "PartnerUserRes.Email",
     "PassengerPrincipalRes.FullName",
+    "PayNowPayeeRes.LegalName",
+    "PayNowPayeeRes.Phone",
     "PassengerPrincipalRes.PassportNumber",
     "PaymentPrincipalRes.Status",
     "PriceComponentRes.Name",
@@ -45,6 +47,7 @@ internal static class ReviewedMembers
     "WithdrawalRefundRes.GatewayStatus",
     "WithdrawalRefundRes.LastError",
     // an enum / state word of ours
+    "PayNowOrderRes.Status",
     "BookingKtmbCheckRes.Status",
     "BookingPiiAccessRes.Status",
     "BookingPrincipalRes.Status",
@@ -99,6 +102,11 @@ internal static class ReviewedMembers
     "PriorityPolicyRes.Name",
     "TransactionPrincipalRes.Name",
     // an opaque id or gateway reference of ours
+    // the PayNow QR payload / hosted QR page of OUR merchant account (amount + our reference, no payer data)
+    "PayNowOrderRes.QrCode",
+    "PayNowOrderRes.QrPageUrl",
+    // a fixed sentence of ours ("2 separate bookings")
+    "PayNowOrderRes.Message",
     "CreatePaymentRes.ExternalReference",
     "PaymentPrincipalRes.ExternalReference",
     "WithdrawalPayoutRes.ConfirmationNumber",

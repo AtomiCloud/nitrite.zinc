@@ -19,7 +19,8 @@ public class AirwallexWebhookService(
   AirwallexHmacCalculator airwallexHmacCalculator,
   ILogger<AirwallexWebhookService> logger,
   Domain.Card.ICardSettlement? cardSettlement = null,
-  Domain.Card.ICardRefunds? cardRefunds = null
+  Domain.Card.ICardRefunds? cardRefunds = null,
+  Domain.PayNow.IPayNowOrderService? payNowOrders = null
 )
 {
   // Entry point for the HTTP endpoint: the signature is checked against the
@@ -114,6 +115,9 @@ public class AirwallexWebhookService(
       // refund.* for an "ssr_" request id: move the CardRefunds row (forward only; stale = acknowledged)
       case WebhookRoute.CardRefund:
         return this.ProcessCardRefund(evt);
+      // payment_intent.* for an "ssn_" request id: a POKE; the order is settled from the gateway's own answer
+      case WebhookRoute.PayNowOrder when payNowOrders != null:
+        return payNowOrders.OnIntentEvent(evt.Data?.Object?.RequestId, evt.Data?.Object?.Id);
       default:
         // route only: the ids of payout / funding / ssn_ events are provider-controlled and never logged
         logger.LogInformation("Airwallex event '{Name}' routed to {Route}: acknowledged, no handler", evt.Name, route);

@@ -7,6 +7,7 @@ export { default as BookingDuplicateEmail } from './booking-duplicate';
 export { default as BookingManualInterventionEmail } from './booking-manual-intervention';
 export { default as CardDeclinedEmail } from './card-declined';
 export { default as CardRefundSentEmail } from './card-refund-sent';
+export { default as PayNowReceiptEmail } from './paynow-receipt';
 export { default as FeeAnnouncementEmail } from './fee-announcement';
 
 // Component library

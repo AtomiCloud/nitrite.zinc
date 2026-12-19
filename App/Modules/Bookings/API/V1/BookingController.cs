@@ -844,7 +844,7 @@ public class BookingController(
   }
 
   // names of the discounts that may be shown to anyone: existing and not aimed at users
-  private static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
+  internal static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
   {
     var names = new HashSet<string>();
     if (discounts == null)
@@ -863,13 +863,16 @@ public class BookingController(
     [FromServices] IOptions<BookingOption> bookingOptions,
     [FromServices] IDiscountService? discounts = null)
   {
+    var payNow = req.IsPayNow;
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
-      .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
+      .ThenAwait(_ => Task.FromResult(payNow
+        ? App.Modules.PayNow.API.V1.PayNowOrderController.PayNowGate(paymentOptions.Value, bookingOptions.Value, req.Lines?.Count ?? 0)
+        : this.MultiTripGate(bookingOptions.Value)))
       .ThenAwait(_ => Task.FromResult(SubmitService.ValidateCount(req.Lines?.Count ?? 0, bookingOptions.Value.MaxLinesPerSubmit)))
       .ThenAwait(_ => new BookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings"))
       .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
-        bookingOptions.Value.MaxLinesPerSubmit));
+        bookingOptions.Value.MaxLinesPerSubmit, payNow));
     // a quote made on behalf of someone else never shows that user's targeted discount names
     if (this.Sub() != userId)
     {
