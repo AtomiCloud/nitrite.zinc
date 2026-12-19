@@ -1,3 +1,16 @@
+## [1.88.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.87.0...v1.88.0) (2026-12-19)
+
+
+### ✨ Features ✨
+
+* **smtp:** optional FromEmailAddressIdentityArn for delegated SES sending ([#42](https://github.com/AtomiCloud/nitrite.zinc/issues/42)) ([caa17db](https://github.com/AtomiCloud/nitrite.zinc/commit/caa17db16303bcd6b6474c1cb4873c388d732e9a))
+* **paynow:** pay for 1..N bookings with one PayNow QR (order, intent, webhook, expiry, receipt) ([#47](https://github.com/AtomiCloud/nitrite.zinc/issues/47)) ([be54c5b](https://github.com/AtomiCloud/nitrite.zinc/commit/be54c5b7fb60cc3b17399f55cbc82a3014b4a061))
+
+
+### 🐛 Bug Fixes 🐛
+
+* **cards:** abandoned card setups do not use the daily allowance ([#48](https://github.com/AtomiCloud/nitrite.zinc/issues/48)) ([0ee2a0f](https://github.com/AtomiCloud/nitrite.zinc/commit/0ee2a0f71f76827e8e805411a6267d559ee61d11))
+
 ## [1.87.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.86.0...v1.87.0) (2026-12-19)
 
 
