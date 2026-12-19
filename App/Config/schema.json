@@ -128,6 +128,15 @@
         },
         "EnablePaymentWorkers": {
           "type": "boolean"
+        },
+        "SmtpRelayLandscapes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

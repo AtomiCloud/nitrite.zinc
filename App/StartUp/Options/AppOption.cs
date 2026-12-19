@@ -29,6 +29,12 @@ public class AppOption
 
   public bool EnablePaymentWorkers { get; set; } = true;
 
+  // Landscapes allowed to attach a real mail relay (a non-loopback SMTP host, or Ses). Unset/empty = the
+  // built-in default ("raichu" only: SmtpTransportPolicy.DefaultRelayLandscapes). Email transport ONLY:
+  // it never widens the money / notification-recipient fences (those stay on LandscapePolicy.Serving).
+  // Nullable on purpose: the configuration binder appends to a non-null array default instead of replacing it.
+  public string[]? SmtpRelayLandscapes { get; set; }
+
   [Required, MinLength(1)]
   public string DefaultCors { get; set; } = string.Empty;
 
