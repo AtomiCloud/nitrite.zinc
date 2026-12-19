@@ -24,6 +24,12 @@ public class SmtpOption
   // Ses only: optional SES configuration set applied to every send
   public string? ConfigurationSetName { get; set; }
 
+  // Ses only, optional (unset/empty = today's request, nothing added): ARN of the SES identity to send
+  // through when it is owned by ANOTHER AWS account (delegated sending); sent as FromEmailAddressIdentityArn.
+  // arn:<partition>:ses:<region>:<12-digit account>:identity/<identity>, in the SAME region as Region
+  // (SmtpTransportPolicy.Shape fails closed otherwise)
+  public string? FromEmailAddressIdentityArn { get; set; }
+
   // Smtp only (the Ses transport ignores Host/Username/Password; SmtpTransportPolicy enforces the
   // requirement per transport, so these are not [Required] here)
   public string Host { get; set; } = string.Empty;

@@ -30,6 +30,12 @@ public static class SmtpOptionSchema
     option.Properties["Transport"].Enumeration.Add(SmtpTransports.Ses);
 
     var smtp = Branch(SmtpTransports.Smtp);
+    // Ses-only key: the SMTP relay branch allows it only when unset/empty (SmtpTransportPolicy.Shape rejects it)
+    smtp.Properties["FromEmailAddressIdentityArn"] = new JsonSchemaProperty
+    {
+      Type = JsonObjectType.String | JsonObjectType.Null,
+      MaxLength = 0,
+    };
     // Port is not required: an omitted Port binds the 587 default, as at runtime
     foreach (var required in new[] { "Host", "Username", "Password" })
       smtp.RequiredProperties.Add(required);
@@ -51,6 +57,12 @@ public static class SmtpOptionSchema
     {
       Type = JsonObjectType.String,
       Pattern = SmtpTransportPolicy.RegionPattern,
+    };
+    // optional delegated-sending identity ARN (empty = unset); the region-equals-Region rule is runtime-only
+    ses.Properties["FromEmailAddressIdentityArn"] = new JsonSchemaProperty
+    {
+      Type = JsonObjectType.String | JsonObjectType.Null,
+      Pattern = "^$|" + SmtpTransportPolicy.IdentityArnPattern,
     };
 
     option.OneOf.Clear();

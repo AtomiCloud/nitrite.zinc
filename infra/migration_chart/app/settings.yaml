@@ -301,6 +301,9 @@ Notification:
 #       Transport: Ses
 #       Region: ap-southeast-1
 #       # ConfigurationSetName: optional
+#       # FromEmailAddressIdentityArn: optional; only for sending through an SES identity owned by ANOTHER
+#       # AWS account (delegated sending): arn:aws:ses:<region, same as Region>:<12-digit account>:identity/<id>.
+#       # Unset (default) = the plain request, nothing added.
 #       FromEmail: noreply@snatcherseal.com
 #       FromName: SnatcherSeal
 # The effective From of every message is Brand:SenderEmail / Brand:SenderName (the senders override
