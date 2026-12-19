@@ -30,7 +30,7 @@ Off means 404 "Feature disabled", even for the owner. See [payment features](./p
 Values are normalised on write, and refunds go to exactly what is stored.
 
 - **Phone**: spaces and dashes are dropped, then `91234567`, `+6591234567`, `6591234567`, `+65 9123 4567` or `9123-4567` all become `+6591234567`. It must be 8 digits starting with 8 or 9 (optional `65` / `+65`). Anything else is rejected.
-- **Legal name**: trimmed, runs of whitespace become one space, 2 to 140 characters. Any Unicode letter or mark, space and `. , ' - / @ ( )` are allowed. Digits and other symbols are rejected.
+- **Legal name**: trimmed, runs of whitespace become one space, 2 to 140 characters. Any Unicode letter or mark, space and `. , ' - / @ ( )` are allowed. It needs at least one letter. Digits and other symbols are rejected.
 
 ## Who sees what
 
@@ -44,4 +44,4 @@ The masked view is `T** W** M**` for "Tan Wei Ming" (first letter of each word, 
 
 ## Erasure
 
-The PDPA wipe (`POST User/{id}/wipe`) deletes the profile row inside the erasure transaction. Deleting the user row cascades to it.
+The PDPA wipe (`POST User/{id}/wipe`) deletes the profile row inside the erasure transaction, after it updates the user row. A save share-locks that user row and refuses a wiped user (404), so a profile can never outlive an erasure. Deleting the user row cascades to it.

@@ -33,16 +33,24 @@ public class PayNowProfileRepository(MainDbContext db, TimeProvider clock, ILogg
       // Postgres keeps microseconds: return exactly what a later read will show
       var utc = clock.GetUtcNow().UtcDateTime;
       var now = new DateTime(utc.Ticks - utc.Ticks % 10, DateTimeKind.Utc);
-      // one atomic statement: two concurrent saves can never both insert (a PK clash) or interleave
-      // into a half-old, half-new row
-      await db.Database.ExecuteSqlInterpolatedAsync(
+      // One atomic statement: two concurrent saves can never both insert (a PK clash) or interleave
+      // into a half-old, half-new row. The profile hangs off a LIVE user only: the SELECT share-locks
+      // the user row and re-checks WipedAt IS NULL on it. A wipe (an UPDATE of that row) either commits
+      // first - then nothing matches here - or waits for this save, and the wipe deletes the profile
+      // AFTER it has updated the row, so a profile can never outlive an erasure.
+      var written = await db.Database.ExecuteSqlInterpolatedAsync(
         $"""
         INSERT INTO user_paynow_profiles (user_id, legal_name, phone, updated_at)
-        VALUES ({userId}, {legalName}, {phone}, {now})
+        SELECT u."Id", {legalName}, {phone}, {now}
+        FROM "Users" u
+        WHERE u."Id" = {userId} AND u."WipedAt" IS NULL
+        FOR SHARE OF u
         ON CONFLICT (user_id) DO UPDATE
           SET legal_name = EXCLUDED.legal_name, phone = EXCLUDED.phone, updated_at = EXCLUDED.updated_at
         """
       );
+      if (written == 0)
+        return new NotFoundException("User Not Found", typeof(PayNowProfile), userId);
       return new PayNowProfile
       {
         UserId = userId,
@@ -51,7 +59,7 @@ public class PayNowProfileRepository(MainDbContext db, TimeProvider clock, ILogg
         UpdatedAt = now,
       };
     }
-    // a signed-in user zinc has not created yet (POST User) has no row to hang a profile on
+    // (kept for a user deleted between the lock and the insert)
     catch (Exception e) when (IsMissingUser(e))
     {
       return new NotFoundException("User Not Found", typeof(PayNowProfile), userId);

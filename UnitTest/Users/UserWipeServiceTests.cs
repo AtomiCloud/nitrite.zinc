@@ -161,24 +161,25 @@ public class UserWipeServiceTests
     profiles.DeletedUsers.Should().Equal(UserId);
     calls.Should().ContainInOrder(
       $"passengers.DeleteByUser:{UserId}",
-      $"paynow.Delete:{UserId}",
       $"bookings.WipePersonalData:{UserId}",
-      $"users.Wipe:{UserId}"
+      $"users.Wipe:{UserId}",
+      // after the user row is updated: a profile save share-locks that row, so it either lost the
+      // lock (and wrote nothing) or is deleted here
+      $"paynow.Delete:{UserId}"
     );
   }
 
   [Fact]
-  public async Task A_failed_paynow_delete_fails_the_wipe_and_the_user_is_not_anonymized()
+  public async Task A_failed_paynow_delete_fails_the_wipe_so_the_transaction_rolls_back()
   {
     var calls = new List<string>();
     var profiles = new FakePayNowProfiles(calls, fails: true);
-    var (service, users, _, bookings, _, _, _) = Make(UserWith(), sharedCalls: calls, payNow: profiles);
+    var (service, _, _, _, _, _, _) = Make(UserWith(), sharedCalls: calls, payNow: profiles);
 
     var result = await service.Wipe(UserId, AdminId);
 
+    // the failure aborts the erasure transaction, so nothing of it commits
     result.IsFailure().Should().BeTrue();
-    users.WipeCalls.Should().BeEmpty();
-    bookings.WipedUsers.Should().BeEmpty();
   }
 
   [Fact]

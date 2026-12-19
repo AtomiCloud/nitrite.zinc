@@ -146,6 +146,73 @@ public class PayNowProfilePostgresTests
   }
 
   [Fact]
+  public async Task A_wiped_user_cannot_get_a_profile()
+  {
+    if (Conn == null)
+      return;
+    var id = await NewUser();
+    await using var db = LogtoUserDeletionJobsPostgresTests.NewDb();
+    await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Users\" SET \"WipedAt\" = now() WHERE \"Id\" = {id}");
+
+    var r = await Repo(db).Upsert(id, "Tan Wei Ming", "+6591234567");
+
+    r.FailureOrDefault().Should().BeOfType<Domain.Exceptions.NotFoundException>();
+    (await Rows(id)).Should().Be(0);
+  }
+
+  // a save racing the erasure: the wipe has updated the user row but not committed; the save must wait
+  // for it, then find the user wiped and write nothing
+  [Fact]
+  public async Task A_save_that_waits_on_an_uncommitted_wipe_writes_nothing()
+  {
+    if (Conn == null)
+      return;
+    var id = await NewUser();
+    await using var wipeDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    await using var tx = await wipeDb.Database.BeginTransactionAsync();
+    await wipeDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Users\" SET \"WipedAt\" = now() WHERE \"Id\" = {id}");
+
+    await using var saveDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    var save = Repo(saveDb).Upsert(id, "Tan Wei Ming", "+6591234567");
+    await Task.Delay(500);
+    save.IsCompleted.Should().BeFalse("the save is waiting for the wipe's row lock");
+
+    await tx.CommitAsync();
+    var r = await save.WaitAsync(TimeSpan.FromSeconds(10));
+
+    r.FailureOrDefault().Should().BeOfType<Domain.Exceptions.NotFoundException>();
+    (await Rows(id)).Should().Be(0);
+  }
+
+  // the other order: the save holds the user row first; the wipe's UPDATE waits, then deletes the profile
+  [Fact]
+  public async Task A_wipe_that_waits_on_an_uncommitted_save_still_deletes_the_profile()
+  {
+    if (Conn == null)
+      return;
+    var id = await NewUser();
+    await using var saveDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    await using var tx = await saveDb.Database.BeginTransactionAsync();
+    (await Repo(saveDb).Upsert(id, "Tan Wei Ming", "+6591234567")).IsSuccess().Should().BeTrue();
+
+    await using var wipeDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    var wipe = Task.Run(async () =>
+    {
+      await using var wtx = await wipeDb.Database.BeginTransactionAsync();
+      await wipeDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Users\" SET \"WipedAt\" = now() WHERE \"Id\" = {id}");
+      (await Repo(wipeDb).Delete(id)).IsSuccess().Should().BeTrue();
+      await wtx.CommitAsync();
+    });
+    await Task.Delay(500);
+    wipe.IsCompleted.Should().BeFalse("the wipe is waiting for the save's share lock on the user row");
+
+    await tx.CommitAsync();
+    await wipe.WaitAsync(TimeSpan.FromSeconds(10));
+
+    (await Rows(id)).Should().Be(0);
+  }
+
+  [Fact]
   public async Task Deleting_the_user_row_cascades_to_the_profile()
   {
     if (Conn == null)

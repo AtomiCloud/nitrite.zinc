@@ -68,6 +68,10 @@ public static partial class PayNowLegalName
   [GeneratedRegex("^[\\p{L}\\p{M} .,'\\-/@()]+$")]
   private static partial Regex Allowed();
 
+  // a name is not just punctuation or stray combining marks
+  [GeneratedRegex("\\p{L}")]
+  private static partial Regex HasLetter();
+
   // trim, collapse runs of whitespace to one space, 2..140 chars of letters / marks / space . , ' - / @ ( )
   public static string? Normalize(string? raw)
   {
@@ -79,6 +83,8 @@ public static partial class PayNowLegalName
     if (!Allowed().IsMatch(collapsed))
       return null;
     var name = collapsed.Normalize(NormalizationForm.FormC);
-    return name.Length is >= MinLength and <= MaxLength ? name : null;
+    if (name.Length is < MinLength or > MaxLength)
+      return null;
+    return HasLetter().IsMatch(name) ? name : null;
   }
 }

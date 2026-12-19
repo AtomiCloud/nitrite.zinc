@@ -88,6 +88,12 @@ public class PayNowNormalizeTests
   [InlineData("Tan!")]
   [InlineData("a@b.com 91234567")]
   [InlineData("\ud800")] // a lone surrogate
+  [InlineData("()")] // no letter at all
+  [InlineData("..")]
+  [InlineData("--")]
+  [InlineData("@@")]
+  [InlineData("' '")]
+  [InlineData("\u0301\u0301")] // two combining marks
   public void Legal_name_rejects_bad_characters_and_lengths(string? raw)
   {
     PayNowLegalName.Normalize(raw).Should().BeNull();

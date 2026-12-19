@@ -112,10 +112,19 @@ public class UserWipeService(
           // iff the erasure commits (always queued; nothing calls Logto while the feature flag is off)
           .ThenAwait(_ => logtoJobs?.Enqueue(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => passengerRepo.DeleteByUser(userId))
-          // the PayNow payout target (legal name + phone) is personal data: gone with the erasure
-          .ThenAwait(_ => payNowProfiles?.Delete(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => bookingRepo.WipePersonalData(userId))
           .ThenAwait(_ => userRepo.Wipe(userId, wipedById))
+          // The PayNow payout target (legal name + phone) is personal data: gone with the erasure. It is
+          // deleted AFTER the user row is updated (which holds that row's lock to the commit), because a
+          // profile save share-locks the same row and re-checks WipedAt: a save that won the lock is
+          // deleted here, a save that lost it finds the user wiped and writes nothing.
+          .ThenAwait(async p =>
+          {
+            if (payNowProfiles == null || p == null)
+              return new Result<UserPrincipal?>(p);
+            var gone = await payNowProfiles.Delete(userId);
+            return gone.IsFailure() ? gone.FailureOrDefault()! : new Result<UserPrincipal?>(p);
+          })
           // the row was read above; vanishing mid-transaction is a hard fault
           .NullToError(userId)
       );

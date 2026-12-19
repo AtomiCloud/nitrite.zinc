@@ -266,7 +266,7 @@ public class UserController(
   }
 
   // The PayNow PAYOUT profile (legal name + SG mobile): refunds are sent to this target, so only
-  // the owner may write it. The owner reads the real values; an admin or field staff only a masked
+  // the owner may write it. The owner reads the real values; an admin only a masked
   // view (masked=true). 404 "Feature disabled" while Payment:PayNow:Enabled is off.
   [Authorize, HttpGet("{id}/paynow")]
   public async Task<ActionResult<PayNowProfileRes>> GetPayNowProfile(string id)
