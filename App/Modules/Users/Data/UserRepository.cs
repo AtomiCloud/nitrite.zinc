@@ -405,6 +405,17 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       db.ChangeTracker.Clear();
       return RetainedEvidence();
     }
+    catch (Exception e) when (ForeignKeyViolation(e) is { } refused)
+    {
+      // A retained row still points at this account (a booking submission, a
+      // party, a withdrawal this user completed, ...). The FK rolls the whole
+      // deletion back atomically, so nothing is half-deleted; the wipe is the
+      // erasure path that keeps those records.
+      db.ChangeTracker.Clear();
+      logger.LogWarning("Refused to delete User '{Id}': foreign key '{Constraint}' still references it", id,
+        refused.ConstraintName);
+      return UserHasRecords();
+    }
     catch (Exception e)
     {
       logger.LogError(e, "Failed to delete User record with ID '{Id}", id);
@@ -415,12 +426,24 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   private static BookingSubmitException RetainedEvidence() => MultiSlotBooking.Refuse("feature_protected",
     "This account has retained booking attempt evidence; erase its personal data instead of deleting it");
 
-  private static bool IsEvidenceConstraint(Exception error)
+  // The refusal for an account that other retained rows still reference.
+  // Public and pure so the text staff read is pinned by unit tests: it names
+  // the erasure endpoint to use instead.
+  public static BookingSubmitException UserHasRecords() => MultiSlotBooking.Refuse("user_has_records",
+    "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe");
+
+  private static bool IsEvidenceConstraint(Exception error) =>
+    ForeignKeyViolation(error)?.ConstraintName == "FK_BookingAttemptEvidence_Bookings_BookingId";
+
+  // The foreign key Postgres refused inside a failed save: EF reports it as a
+  // ReferenceConstraintException around this PostgresException. Null for every
+  // other failure (a unique or check violation, a lost connection, ...): only
+  // a real FK violation means "records still reference this row".
+  public static PostgresException? ForeignKeyViolation(Exception error)
   {
     for (Exception? e = error; e != null; e = e.InnerException)
-      if (e is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation,
-        ConstraintName: "FK_BookingAttemptEvidence_Bookings_BookingId" })
-        return true;
-    return false;
+      if (e is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation } fk)
+        return fk;
+    return null;
   }
 }
