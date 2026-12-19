@@ -13,9 +13,10 @@ using UnitTest.Pii;
 namespace UnitTest.Users;
 
 // Admin DELETE /api/v1/User/{id} used to answer a raw 500 when another kept row
-// still referenced the account (EF's ReferenceConstraintException). It now
-// refuses with the same 409 problem shape as feature_protected: code
-// user_has_records, and a detail that names the PDPA erasure endpoint.
+// still referenced the account: Postgres refuses that DELETE with a foreign
+// key violation. It now refuses with the same 409 problem shape as
+// feature_protected: code user_has_records, and a detail that names the PDPA
+// erasure endpoint.
 public class UserHardDeleteRefusalTests
 {
   [Fact]
@@ -41,20 +42,23 @@ public class UserHardDeleteRefusalTests
   public void Only_a_foreign_key_violation_is_recognised_however_EF_wraps_it(string sqlState, bool refused)
   {
     var pg = Pg(sqlState);
-    // with the exception processor (production): its typed exception directly around Postgres' own
-    var typed = new ReferenceConstraintException("Reference constraint violation", pg);
-    // without one: the plain EF update exception
-    var plain = new DbUpdateException("save failed", pg);
+    Exception[] shapes =
+    [
+      pg, // the single-statement DELETE, as production runs it
+      new ReferenceConstraintException("Reference constraint violation", pg), // a save, with the exception processor
+      new DbUpdateException("save failed", pg), // a save, without one
+    ];
 
-    UserRepository.ForeignKeyViolation(typed).Should().Be(refused ? pg : null);
-    UserRepository.ForeignKeyViolation(plain).Should().Be(refused ? pg : null);
+    foreach (var shape in shapes)
+      UserRepository.ForeignKeyViolation(shape).Should().Be(refused ? pg : null, shape.GetType().Name);
   }
 
   [Fact]
-  public void No_other_update_failure_counts_as_a_reference_violation()
+  public void No_other_failure_counts_as_a_reference_violation()
   {
     Exception[] others =
     [
+      new IOException("connection lost"),
       new DbUpdateException("connection lost", new IOException("connection lost")),
       new DbUpdateConcurrencyException("the row vanished"),
       new InvalidOperationException("not a database error"),

@@ -187,8 +187,8 @@ public class MultiSlotSafetyPostgresTests
   {
     public Guid Booking;
 
-    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
-      CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+      CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
       if (this.Booking == default && command.CommandText.Contains("DELETE FROM \"Users\"", StringComparison.Ordinal))
       {

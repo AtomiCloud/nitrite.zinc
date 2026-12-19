@@ -388,8 +388,11 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     try
     {
       logger.LogInformation("Deleting User '{Id}'", id);
-      var a = await db.Users.Where(x => x.Id == id).FirstOrDefaultAsync();
-      if (a == null)
+      // The checks only read. Nothing that belongs to the account may become
+      // tracked here: a save through the change tracker would let EF settle
+      // kept rows its own way (it blanks a nullable reference instead of
+      // refusing) and would flush whatever else the context is holding.
+      if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == id))
         return (Unit?)null;
 
       if (await db.BookingAttemptEvidence.AnyAsync(e => db.Bookings.Any(b => b.Id == e.BookingId && b.UserId == id)))
@@ -399,34 +402,26 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       // refused here.
       if (await db.Bookings.AnyAsync(b => b.UserId == id))
         return UserHasRecords();
-      db.Users.Remove(a);
-      await db.SaveChangesAsync();
-      return new Unit();
-    }
-    catch (DbUpdateConcurrencyException e) when (IsVanishedAccount(e, id))
-    {
-      // Another request deleted this account between the read and the DELETE,
-      // so nothing was affected. It is gone either way: the same not-found as
-      // any other unknown id, not an error.
-      db.ChangeTracker.Clear();
-      logger.LogInformation("User '{Id}' was already deleted by another request", id);
-      return (Unit?)null;
+
+      // One DELETE statement, straight to the database: it saves nothing else
+      // the context holds and the database alone decides which rows are kept.
+      // No row affected means another request deleted the account meanwhile:
+      // the same not-found as any unknown id, not an error.
+      var gone = await db.Users.Where(x => x.Id == id).ExecuteDeleteAsync();
+      return gone == 1 ? new Unit() : (Unit?)null;
     }
     catch (Exception e) when (IsEvidenceConstraint(e))
     {
       // A booking and its evidence may both commit after the checks above.
-      // The FK rolls the deletion back atomically; preserve its append-only
-      // history and name the refusal.
-      db.ChangeTracker.Clear();
+      // The FK refuses the statement; preserve its append-only history and
+      // name the refusal.
       return RetainedEvidence();
     }
     catch (Exception e) when (ForeignKeyViolation(e) is { } refused)
     {
-      // A retained row still points at this account (a booking submission, a
-      // party, a withdrawal this user completed, ...). The FK rolls the whole
-      // deletion back atomically, so nothing is half-deleted; the wipe is the
-      // erasure path that keeps those records.
-      db.ChangeTracker.Clear();
+      // A kept row still points at this account (a booking submission, a
+      // party, a withdrawal this user completed, ...). The statement changed
+      // nothing; the wipe is the erasure path that keeps those records.
       logger.LogWarning("Refused to delete User '{Id}': foreign key '{Constraint}' still references it", id,
         refused.ConstraintName);
       return UserHasRecords();
@@ -441,28 +436,20 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   private static BookingSubmitException RetainedEvidence() => MultiSlotBooking.Refuse("feature_protected",
     "This account has retained booking attempt evidence; erase its personal data instead of deleting it");
 
-  // The refusal for an account that owns a booking, or that other retained
-  // rows still reference. Public and pure so the text staff read is pinned by
-  // unit tests: it names the erasure endpoint to use instead.
+  // The refusal for an account that owns a booking, or that other kept rows
+  // still reference. Public and pure so the text staff read is pinned by unit
+  // tests: it names the erasure endpoint to use instead.
   public static BookingSubmitException UserHasRecords() => MultiSlotBooking.Refuse("user_has_records",
     "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe");
-
-  // A failed save means "already gone" only when the one statement that
-  // affected no row was this account's own DELETE. A concurrency failure about
-  // anything else is a real error.
-  private static bool IsVanishedAccount(DbUpdateConcurrencyException error, string id) =>
-    error.Entries is [var only]
-    && only.State == EntityState.Deleted
-    && only.Entity is UserData { Id: var row }
-    && row == id;
 
   private static bool IsEvidenceConstraint(Exception error) =>
     ForeignKeyViolation(error)?.ConstraintName == "FK_BookingAttemptEvidence_Bookings_BookingId";
 
-  // The foreign key Postgres refused inside a failed save: EF reports it as a
-  // ReferenceConstraintException around this PostgresException. Null for every
-  // other failure (a unique or check violation, a lost connection, ...): only
-  // a real FK violation means "records still reference this row".
+  // The foreign key Postgres refused inside the failed DELETE: a bare
+  // PostgresException for that single statement (EF's exception processor
+  // wraps only saves). Null for every other failure (a unique or check
+  // violation, a lost connection, ...): only a real FK violation means
+  // "records still reference this row".
   public static PostgresException? ForeignKeyViolation(Exception error)
   {
     for (Exception? e = error; e != null; e = e.InnerException)

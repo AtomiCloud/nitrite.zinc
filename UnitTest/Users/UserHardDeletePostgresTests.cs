@@ -26,7 +26,9 @@ namespace UnitTest.Users;
 // (user_has_records): for the kept rows the database refuses the DELETE with
 // SQLSTATE 23503, which used to escape as a 500. Only a foreign key violation
 // is ever refused that way, and an account deleted meanwhile is a plain
-// not-found.
+// not-found. The delete is one statement, so a reused context neither loses
+// nor flushes its own pending work, and a row the context already tracks is
+// kept exactly like an untracked one.
 public class UserHardDeletePostgresTests
 {
   private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
@@ -61,12 +63,12 @@ public class UserHardDeletePostgresTests
     }
   }
 
-  // fails the account's own DELETE with a given error; every other command
-  // runs normally
+  // fails the account's own DELETE (one non-query statement) with a given
+  // error; every other command runs normally
   private sealed class FailDelete(Func<Exception> error) : DbCommandInterceptor
   {
-    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
-      CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+      CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
       if (command.CommandText.Contains("DELETE FROM \"Users\"", StringComparison.Ordinal))
         throw error();
@@ -154,7 +156,7 @@ public class UserHardDeletePostgresTests
     if (Conn == null) return;
     await using var setup = NewDb();
     var referenced = await NewAccount(setup);
-    await AddBooking(setup, referenced);
+    await AddParty(setup, referenced);
     var clean = await NewAccount(setup);
 
     // one repository over one context, like a long-lived worker scope
@@ -162,7 +164,7 @@ public class UserHardDeletePostgresTests
     var repo = new UserRepository(worker, NullLogger<UserRepository>.Instance);
     (await repo.Delete(referenced)).FailureOrDefault().Should().BeOfType<BookingSubmitException>();
 
-    (await repo.Delete(clean)).IsSuccess().Should().BeTrue("a later save must not retry the refused delete");
+    (await repo.Delete(clean)).IsSuccess().Should().BeTrue("a refusal leaves the context usable");
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == referenced)).Should().BeTrue();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == clean)).Should().BeFalse();
@@ -185,24 +187,57 @@ public class UserHardDeletePostgresTests
   [Theory]
   [InlineData(PostgresErrorCodes.UniqueViolation)]
   [InlineData(PostgresErrorCodes.CheckViolation)]
-  public async Task Any_other_failed_save_is_still_an_error_never_a_refusal(string sqlState)
+  public async Task Any_other_failed_delete_is_still_an_error_never_a_refusal(string sqlState)
   {
     if (Conn == null) return;
     await using var setup = NewDb();
     var account = await NewAccount(setup);
 
-    await using var failing = NewDb(new FailDelete(() => new DbUpdateException("injected failure",
-      new PostgresException($"injected {sqlState}", "ERROR", "ERROR", sqlState))));
+    await using var failing = NewDb(new FailDelete(() => new PostgresException($"injected {sqlState}", "ERROR", "ERROR", sqlState)));
     var repo = new UserRepository(failing, NullLogger<UserRepository>.Instance);
     Func<Task<Result<Unit?>>> delete = () => repo.Delete(account);
-    (await delete.Should().ThrowAsync<DbUpdateException>()).Which.InnerException.Should().BeOfType<PostgresException>()
+    (await delete.Should().ThrowAsync<Exception>()).Which.GetBaseException().Should().BeOfType<PostgresException>()
       .Which.SqlState.Should().Be(sqlState);
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
   }
 
   [Fact]
-  public async Task A_concurrency_failure_about_another_row_is_still_an_error()
+  public async Task A_lost_connection_during_the_delete_is_still_an_error()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+
+    await using var failing = NewDb(new FailDelete(() => new IOException("connection lost")));
+    var repo = new UserRepository(failing, NullLogger<UserRepository>.Instance);
+    Func<Task<Result<Unit?>>> delete = () => repo.Delete(account);
+    await delete.Should().ThrowAsync<IOException>();
+  }
+
+  [Fact]
+  public async Task A_withdrawal_the_deleting_context_already_tracks_still_keeps_its_completer()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+    await AddCompletedWithdrawal(setup, account);
+
+    // a reused context that already tracks the withdrawal: a save through the
+    // change tracker would blank its CompleterId instead of refusing
+    await using var deleting = NewDb();
+    await deleting.Withdrawals.Where(w => w.CompleterId == account).LoadAsync();
+
+    var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(account);
+
+    result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("user_has_records");
+    await using var check = NewDb();
+    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
+    (await check.Withdrawals.AsNoTracking().SingleAsync(w => w.CompleterId == account)).CompleterId.Should().Be(account);
+  }
+
+  [Fact]
+  public async Task Pending_changes_of_a_reused_context_are_neither_saved_nor_dropped_by_the_hard_delete()
   {
     if (Conn == null) return;
     await using var setup = NewDb();
@@ -210,20 +245,23 @@ public class UserHardDeletePostgresTests
     var other = await NewAccount(setup);
     var otherWallet = await setup.Wallets.AsNoTracking().SingleAsync(w => w.UserId == other);
 
-    // a reused context still carries another account's pending wallet delete,
-    // and that row has vanished since
+    // a reused context carries someone else's unfinished work: a wallet that is
+    // waiting to be deleted, and a party for an account that does not exist
     await using var reused = NewDb();
-    reused.Wallets.Remove(await reused.Wallets.SingleAsync(w => w.Id == otherWallet.Id));
-    await using (var gone = NewDb())
-      await gone.Wallets.Where(w => w.Id == otherWallet.Id).ExecuteDeleteAsync();
+    var waiting = await reused.Wallets.SingleAsync(w => w.Id == otherWallet.Id);
+    reused.Wallets.Remove(waiting);
+    reused.BookingParties.Add(new BookingPartyData { Id = Guid.NewGuid(), UserId = "no_such_account", CreatedAt = DateTime.UtcNow });
 
-    var repo = new UserRepository(reused, NullLogger<UserRepository>.Instance);
-    Func<Task<Result<Unit?>>> delete = () => repo.Delete(account);
-    var failure = (await delete.Should().ThrowAsync<DbUpdateConcurrencyException>(
-      "only this account's own vanished DELETE is a not-found")).Which;
-    failure.Entries.Should().ContainSingle(e => e.Entity is WalletData);
+    var result = await new UserRepository(reused, NullLogger<UserRepository>.Instance).Delete(account);
+
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
     await using var check = NewDb();
-    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
+    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeFalse();
+    (await check.Wallets.AsNoTracking().AnyAsync(x => x.Id == otherWallet.Id)).Should().BeTrue("not saved by the hard delete");
+    reused.Entry(waiting).State.Should().Be(EntityState.Deleted, "not dropped by the hard delete");
+    Func<Task> finish = () => reused.SaveChangesAsync();
+    (await finish.Should().ThrowAsync<Exception>()).Which.ToString().Should()
+      .Contain(PostgresErrorCodes.ForeignKeyViolation, "the pending work is still there and fails on its own");
   }
 
   // a fresh account exactly as the sign-in creates it: the row and its wallet
