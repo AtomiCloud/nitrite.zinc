@@ -48,9 +48,9 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
   }
 
-  private static MainDbContext NewDb()
+  private static MainDbContext NewDb(string? connection = null)
   {
-    var conn = new NpgsqlConnectionStringBuilder(Conn!);
+    var conn = new NpgsqlConnectionStringBuilder(connection ?? Conn!);
     return new MainDbContext(new Monitor(new()
     {
       [MainDbContext.Key] = new DatabaseOption
@@ -549,40 +549,61 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
   public async Task AGuardOffToggleWaitsForTheRealFeatureSubmitCommitAndThenSeesItsDrainRow()
   {
     if (Conn == null) return;
-    await using var setup = NewDb();
-    var user = await NewUser(setup);
-    var request = new BookingSubmitRequest([Submitted(Day(), "P1", T(8), false, T(9))], "10");
-    await using var writer = NewDb();
-    var paused = new PausedAdmission(new BookingSubmissionRepository(writer));
-    var submit = Service(writer, paused).Submit(user, "guard-race", Hash(request), request, null, 10, new SlotAdmission(true, true));
-    await paused.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
-    await using var toggleDb = NewDb();
-    await toggleDb.Database.OpenConnectionAsync();
-    var pid = await toggleDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
-    var safety = new MultiSlotSafetyService(toggleDb, MultiSlotLifecyclePostgresTests.Keyer, NullLogger<MultiSlotSafetyService>.Instance);
-    var toggle = safety.GuardOff("test", DateTimeOffset.UtcNow);
+    await using var shared = NewDb();
+    await PgMigrate.Once(shared);
+    var database = "zinc_ms_guard_" + Guid.NewGuid().ToString("N");
+    var connection = new NpgsqlConnectionStringBuilder(Conn) { Database = database }.ConnectionString;
+    await using var admin = new NpgsqlConnection(Conn);
+    await admin.OpenAsync();
+    await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin))
+      await create.ExecuteNonQueryAsync();
     try
     {
-      var deadline = DateTime.UtcNow.AddSeconds(30);
-      bool waiting;
-      do
+      await using var setup = NewDb(connection);
+      await setup.Database.MigrateAsync();
+      var user = await NewUser(setup);
+      var initialSafety = new MultiSlotSafetyService(setup, MultiSlotLifecyclePostgresTests.Keyer, NullLogger<MultiSlotSafetyService>.Instance);
+      (await initialSafety.Drain(DateTimeOffset.UtcNow, int.MaxValue)).Should().BeEmpty("the new booking must be the only possible drain blocker");
+      var request = new BookingSubmitRequest([Submitted(Day(), "P1", T(8), false, T(9))], "10");
+      await using var writer = NewDb(connection);
+      var paused = new PausedAdmission(new BookingSubmissionRepository(writer));
+      var submit = Service(writer, paused).Submit(user, "guard-race", Hash(request), request, null, 10, new SlotAdmission(true, true));
+      await paused.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      await using var toggleDb = NewDb(connection);
+      await toggleDb.Database.OpenConnectionAsync();
+      var pid = await toggleDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+      var safety = new MultiSlotSafetyService(toggleDb, MultiSlotLifecyclePostgresTests.Keyer, NullLogger<MultiSlotSafetyService>.Instance);
+      var toggle = safety.GuardOff("test", DateTimeOffset.UtcNow);
+      try
       {
-        waiting = await setup.Database.SqlQueryRaw<bool>(
-          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {0} AND locktype = 'advisory' AND NOT granted) AS \"Value\"", pid).SingleAsync();
-        if (!waiting) await Task.Delay(10);
-      } while (!waiting && !toggle.IsCompleted && DateTime.UtcNow < deadline);
-      waiting.Should().BeTrue("GuardOff needs the exclusive lock held shared by the uncommitted feature admission");
-      paused.Release.TrySetResult();
-      var accepted = (await submit).Get();
-      ((BookingSubmitException)(await toggle).FailureOrDefault()!).Code.Should().Be("drain_not_empty");
-      (await safety.State()).PassportGuard.Should().BeTrue();
-      (await safety.Drain(DateTimeOffset.UtcNow, int.MaxValue)).Should().Contain(x => x.Id == accepted.BookingIds.Single());
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        bool waiting;
+        do
+        {
+          waiting = await setup.Database.SqlQueryRaw<bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {0} AND locktype = 'advisory' AND NOT granted) AS \"Value\"", pid).SingleAsync();
+          if (!waiting) await Task.Delay(10);
+        } while (!waiting && !toggle.IsCompleted && DateTime.UtcNow < deadline);
+        waiting.Should().BeTrue("GuardOff needs the exclusive lock held shared by the uncommitted feature admission");
+        paused.Release.TrySetResult();
+        var accepted = (await submit).Get();
+        ((BookingSubmitException)(await toggle).FailureOrDefault()!).Code.Should().Be("drain_not_empty");
+        (await safety.State()).PassportGuard.Should().BeTrue();
+        (await safety.Drain(DateTimeOffset.UtcNow, int.MaxValue)).Should().Contain(x => x.Id == accepted.BookingIds.Single());
+      }
+      finally
+      {
+        paused.Release.TrySetResult();
+        await submit;
+        await toggle;
+      }
     }
     finally
     {
-      paused.Release.TrySetResult();
-      await submit;
-      await toggle;
+      await using var cleanup = NewDb(connection);
+      NpgsqlConnection.ClearPool((NpgsqlConnection)cleanup.Database.GetDbConnection());
+      await using var drop = new NpgsqlCommand($"DROP DATABASE \"{database}\" WITH (FORCE)", admin);
+      await drop.ExecuteNonQueryAsync();
     }
   }
 

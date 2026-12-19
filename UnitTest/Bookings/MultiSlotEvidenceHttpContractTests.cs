@@ -87,13 +87,14 @@ public class MultiSlotEvidenceHttpContractTests
   [InlineData("over-limit")]
   public async Task RecoveryExpiryRejectsMalformedOrOverLimitExclusionsBeforeCallingTheService(string query)
   {
-    var service = Stub<IBookingService>.Make(out _);
+    var service = Stub<IBookingService>.Make(out var stub);
     await using var host = await PiiHost.Start(service);
     if (query == "over-limit")
       query = "?exclude=" + string.Join(',', Enumerable.Range(0, 151).Select(_ => Guid.NewGuid()));
     var (status, _, raw, _) = await host.Send(HttpMethod.Post,
       "/api/v1/Booking/recovery-expire" + query, "tin-worker", "tin");
     status.Should().Be(400, raw);
+    stub.Calls.Should().NotContain(c => c.Name == nameof(IBookingService.ExpireRecovery));
   }
 
   [Theory]
@@ -116,6 +117,10 @@ public class MultiSlotEvidenceHttpContractTests
     var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin",
       json ? new { exclude = ids } : null);
     status.Should().Be(expected, raw);
+    if (expected == 400)
+      stub.Calls.Should().NotContain(c => c.Name == nameof(IBookingService.ExpireRecovery));
+    else
+      stub.Calls.Should().ContainSingle(c => c.Name == nameof(IBookingService.ExpireRecovery));
   }
 
   [Theory]
@@ -123,12 +128,13 @@ public class MultiSlotEvidenceHttpContractTests
   [InlineData(true)]
   public async Task RecoveryExpiryRejectsMalformedBodyIdsOrMixedExclusionForms(bool mixed)
   {
-    var service = Stub<IBookingService>.Make(out _);
+    var service = Stub<IBookingService>.Make(out var stub);
     await using var host = await PiiHost.Start(service);
     var route = "/api/v1/Booking/recovery-expire" + (mixed ? "?exclude=" + Guid.NewGuid() : "");
     var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin",
       new { exclude = new[] { mixed ? Guid.NewGuid().ToString() : "not-a-guid" } });
     status.Should().Be(400, raw);
+    stub.Calls.Should().NotContain(c => c.Name == nameof(IBookingService.ExpireRecovery));
   }
 
   [Theory]
@@ -153,12 +159,13 @@ public class MultiSlotEvidenceHttpContractTests
   [InlineData(true)]
   public async Task RecoveryExpiryRejectsLiteralJsonNullBeforeAnySweep(bool query)
   {
-    var service = Stub<IBookingService>.Make(out _);
+    var service = Stub<IBookingService>.Make(out var stub);
     await using var host = await PiiHost.Start(service);
     using var payload = JsonDocument.Parse("null");
     var route = "/api/v1/Booking/recovery-expire" + (query ? "?exclude=" + Guid.NewGuid() : "");
     var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin", payload.RootElement);
     status.Should().Be(400, raw);
+    stub.Calls.Should().NotContain(c => c.Name == nameof(IBookingService.ExpireRecovery));
   }
 
   [Fact]

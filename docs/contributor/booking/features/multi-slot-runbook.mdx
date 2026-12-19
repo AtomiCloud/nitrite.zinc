@@ -54,7 +54,7 @@ An un-keyed booking cannot take a passport lock, so it takes the train day exclu
 - the backfill and the sweep re-key rows only from a pod whose secret matches the guard (or while the guard is off); each batch holds the shared guard lock and re-checks after it;
 - `guard/on` refuses `passport_key_mismatch` while the guard runs with another identity.
 
-**Rotating the secret:** flags off, wait for an empty drain, `guard/off`, deploy the new secret to every replica, run the passport-key backfill (it re-keys every protected row), then `guard/on` and the flags again. Erased bookings keyed with the old secret cannot be re-keyed: they block feature claims on their date + direction until they depart.
+**Rotating the secret:** flags off. Keep the guard **on** while quiescing every feature writer (tin buyer/recoverer/terminator and staff mutations), and wait for in-flight requests to finish. Keep the zinc sweep, outbox publisher and Redis running. With writers stopped, require an empty `GET multi-slot-drain` and zero rows in `BookingCdcOutbox`. Only then `guard/off`, and repeat both checks with writers still stopped. If either check finds work, retain the release and resolve it before continuing; repeat quiescence if writers must resume. Deploy the new secret to every replica, run the passport-key backfill (it re-keys every protected row), then `guard/on`, resume writers and enable the flags. Erased bookings keyed with the old secret cannot be re-keyed: they block feature claims on their date + direction until they depart.
 
 ## The claim check (`CheckClaim`)
 

@@ -310,7 +310,7 @@ public class BookingMultiSlotReadsPostgresTests
     var closed = date.ToDateTime(new TimeOnly(9, 0));
     (await Reserve(date, T0900, true, open)).Should().Be(multi, "09:00 is strictly after the cutoff");
     (await Reserve(date, T0900, true, closed)).Should().Be(ordinary, "past its cutoff the feature row is hidden, the ordinary one never");
-    (await Reserve(date, T0830, true, closed)).Should().BeNull();
+    (await Reserve(date, T0830, true, open)).Should().BeNull("08:30 is already closed while the 09:00 option remains open");
   }
 
   [Fact]
