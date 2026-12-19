@@ -1,4 +1,5 @@
 using App.StartUp.Options;
+using App.StartUp.Smtp;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -94,6 +95,7 @@ public class SmtpRelayLandscapeTests
   [InlineData("*")]
   [InlineData("pikachu,raichu")]
   [InlineData("-pikachu")]
+  [InlineData("pikachu\n")]
   public void A_malformed_entry_is_rejected(string bad)
   {
     SmtpTransportPolicy.RelayLandscapesShape([bad]).Should().NotBeNull();
@@ -192,6 +194,80 @@ public class SmtpRelayLandscapeTests
     using var sp = Startup(c);
     var thrown = Assert.Throws<OptionsValidationException>(() => sp.GetRequiredService<IOptions<AppOption>>().Value);
     string.Join(" ", thrown.Failures).Should().Contain("SmtpRelayLandscapes");
+  }
+
+  // YAML `- null` / `- ""` / blank list items are dropped by the binder (silently falling back to the default),
+  // so startup must reject them from the RAW configuration instead
+  [Theory]
+  [InlineData("[null]")]
+  [InlineData("[\"\"]")]
+  [InlineData("[pikachu, null]")]
+  [InlineData("[\"Pikachu\"]")]
+  public void Startup_rejects_blank_yaml_list_items_that_the_binder_would_drop(string yamlList)
+  {
+    var yaml = $"App:\n  SmtpRelayLandscapes: {yamlList}\n";
+    var cfg = new ConfigurationBuilder()
+      .AddInMemoryCollection(AppSection("pikachu"))
+      .AddYamlStream(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(yaml)))
+      .Build();
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(cfg);
+    services.AddStartupOptions();
+    using var sp = services.BuildServiceProvider();
+    var thrown = Assert.Throws<OptionsValidationException>(() => sp.GetRequiredService<IOptions<AppOption>>().Value);
+    string.Join(" ", thrown.Failures).Should().Contain("SmtpRelayLandscapes");
+  }
+
+  [Fact]
+  public void Startup_accepts_a_clean_yaml_list_and_an_absent_one()
+  {
+    foreach (var yaml in new[] { "App:\n  SmtpRelayLandscapes: [pikachu, raichu]\n", "App:\n  Landscape: pikachu\n" })
+    {
+      var cfg = new ConfigurationBuilder()
+        .AddInMemoryCollection(AppSection("pikachu"))
+        .AddYamlStream(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(yaml)))
+        .Build();
+      var services = new ServiceCollection();
+      services.AddSingleton<IConfiguration>(cfg);
+      services.AddStartupOptions();
+      using var sp = services.BuildServiceProvider();
+      sp.GetRequiredService<IOptions<AppOption>>().Value.Landscape.Should().Be("pikachu");
+    }
+  }
+
+  // the factory is where a client is really built: it must honour the configured list too
+  [Fact]
+  public void The_client_factory_honours_the_configured_relay_landscapes()
+  {
+    static SmtpClientFactory Factory(string[]? relay, SmtpOption o)
+    {
+      var services = new ServiceCollection();
+      services.AddLogging();
+      services.AddSingleton<IOptions<AppOption>>(
+        Options.Create(new AppOption { Landscape = "pikachu", SmtpRelayLandscapes = relay })
+      );
+      services.AddSingleton<IOptionsMonitor<NotificationOption>>(new FixedMonitor());
+      return new SmtpClientFactory(
+        services.BuildServiceProvider(),
+        new Dictionary<string, SmtpOption> { ["TRANSACTIONAL"] = o }
+      );
+    }
+    foreach (var o in new[] { Ses(), Relay() })
+    {
+      Factory(["pikachu"], o).Get("TRANSACTIONAL").Should().BeOfType<GatedSmtpClient>();
+      // unset / empty = the old rule: pikachu is not a relay landscape
+      Factory(null, o).Invoking(f => f.Get("TRANSACTIONAL")).Should().Throw<ApplicationException>();
+      Factory([], o).Invoking(f => f.Get("TRANSACTIONAL")).Should().Throw<ApplicationException>();
+    }
+  }
+
+  private sealed class FixedMonitor : IOptionsMonitor<NotificationOption>
+  {
+    public NotificationOption CurrentValue { get; } = new();
+
+    public NotificationOption Get(string? name) => this.CurrentValue;
+
+    public IDisposable? OnChange(Action<NotificationOption, string?> listener) => null;
   }
 
   // the key is email-only: widening it must not touch the money / recipient fences

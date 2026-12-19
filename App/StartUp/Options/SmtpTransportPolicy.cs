@@ -13,7 +13,7 @@ public static class SmtpTransportPolicy
 {
   public static readonly string[] DefaultRelayLandscapes = ["raichu"];
 
-  public const string RelayLandscapePattern = "^[a-z][a-z0-9-]+$";
+  public const string RelayLandscapePattern = "^[a-z][a-z0-9-]+\\z";
 
   // the effective set: the configured list, or the built-in default when unset/empty
   public static IReadOnlyList<string> RelayLandscapes(string[]? configured) =>

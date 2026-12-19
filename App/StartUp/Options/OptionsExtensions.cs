@@ -70,6 +70,18 @@ public static class OptionsExtensions
       .Validate(
         app => SmtpTransportPolicy.RelayLandscapesShape(app.SmtpRelayLandscapes) is null,
         "Option App:SmtpRelayLandscapes entries must be lowercase landscape names (see SmtpTransportPolicy)"
+      )
+      // the binder silently drops null/empty entries (they would fall back to the default), so also check
+      // the RAW configuration entries: a blank list item is a config error, never a quiet default
+      .Validate<IConfiguration>(
+        (_, cfg) =>
+          SmtpTransportPolicy.RelayLandscapesShape(
+            cfg.GetSection($"{AppOption.Key}:{nameof(AppOption.SmtpRelayLandscapes)}")
+              .GetChildren()
+              .Select(x => x.Value)
+              .ToArray()
+          ) is null,
+        "Option App:SmtpRelayLandscapes entries must be lowercase landscape names (blank entries are not allowed)"
       );
 
     // Register Brand Options (name, domain, contact details, sender, logo, legal entity)

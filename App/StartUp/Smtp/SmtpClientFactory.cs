@@ -18,8 +18,8 @@ public class SmtpClientFactory(
     if (!configurations.TryGetValue(key, out var config)) throw new ApplicationException($"Mailbox not found: {key}");
 
     // the transport is checked where the client is built too, not only at startup
-    var landscape = serviceProvider.GetRequiredService<IOptions<AppOption>>().Value.Landscape;
-    if (SmtpTransportPolicy.Violation(key, config, landscape) is { } violation)
+    var app = serviceProvider.GetRequiredService<IOptions<AppOption>>().Value;
+    if (SmtpTransportPolicy.Violation(key, config, app.Landscape, app.SmtpRelayLandscapes) is { } violation)
       throw new ApplicationException(violation);
 
     var lazy = this._clientCache.GetOrAdd(
