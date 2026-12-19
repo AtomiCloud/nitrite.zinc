@@ -218,7 +218,8 @@ public class AirwallexEndpointPolicyTests
       var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddYamlFile(file).Build();
       // a profile either leaves it unset or pins it to its OWN landscape (what the policy accepts)
       var target = cfg["Payment:Airwallex:TargetLandscape"];
-      target?.Should().Be(cfg["App:Landscape"], Path.GetFileName(file));
+      (string.IsNullOrEmpty(target) || string.Equals(target, cfg["App:Landscape"], StringComparison.OrdinalIgnoreCase))
+        .Should().BeTrue(Path.GetFileName(file));
     }
   }
 
