@@ -1,3 +1,10 @@
+## [1.89.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.0...v1.89.1) (2026-12-19)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **airwallex:** send every amount with exactly two decimals ([#52](https://github.com/AtomiCloud/nitrite.zinc/issues/52)) ([8db15c7](https://github.com/AtomiCloud/nitrite.zinc/commit/8db15c798dc3bfe64f5570da9a339221cf7639c3))
+
 ## [1.89.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.88.0...v1.89.0) (2026-12-19)
 
 
