@@ -148,8 +148,10 @@ public class PaymentController(
 
   // which payment features the site may show; anonymous, nothing secret
   [HttpGet("features")]
-  public ActionResult<PaymentFeaturesRes> Features([FromServices] IOptions<BookingOption>? booking = null) =>
-    this.Ok(paymentOptions.Value.ToRes(booking?.Value));
+  public async Task<ActionResult<PaymentFeaturesRes>> Features(
+    [FromServices] IOptions<BookingOption>? booking = null,
+    [FromServices] App.Modules.Bookings.IMultiSlotGate? gate = null) =>
+    this.Ok(paymentOptions.Value.ToRes(booking?.Value).WithSlots(gate == null ? Domain.Booking.SlotAdmission.Off : await gate.Current()));
 
   // Airwallex acknowledges on HTTP 200: every success (including events we
   // ignore on purpose) is 200 and every failure is non-2xx so it is retried.

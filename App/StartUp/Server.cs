@@ -203,6 +203,10 @@ public class Server(
     /*----------------------------------------*/
     // Pipeline
     var webapp = builder.Build();
+    // one closing buffer for every multi-slot reader and the buying guard (multi-slot plan §4.2)
+    Domain.Booking.BookingSlotRules.ClosingBuffer = TimeSpan.FromMinutes(
+      webapp.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<BookingOption>>().Value.SlotClosingBufferMinutes
+    );
 
     if (app.CurrentValue.GenerateConfig)
       lock (Utils.OptionSchemaGate)

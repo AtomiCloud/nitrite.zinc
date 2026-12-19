@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using App.Error.V1;
 using App.StartUp.Options;
 using App.Utility;
@@ -18,7 +19,11 @@ public record PaymentFeaturesRes(
   // several trips in ONE card payment (POST Booking/{user}/quote-lines + submit-lines): zinc's own gate,
   // Booking:MultiTripSubmitEnabled AND card bookings. MaxLinesPerSubmit is the cart size limit (0 while off).
   bool MultiTripSubmit = false,
-  int MaxLinesPerSubmit = 0
+  int MaxLinesPerSubmit = 0,
+  // multi-slot plan §4.6: present ONLY when on (absent = off), so the flags-off answer is byte-identical to today
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? MultiSlot = null,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PartyTogether = null,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxSlotsPerLine = null
 );
 
 public static class PaymentFeatures
@@ -49,6 +54,16 @@ public static class PaymentFeatures
     var multi = booking is { MultiTripSubmitEnabled: true } && res.CardBookings;
     return res with { MultiTripSubmit = multi, MaxLinesPerSubmit = multi ? Math.Min(10, booking!.MaxLinesPerSubmit) : 0 };
   }
+  // the shared multi-slot gate's answer folded in: fields only when on
+  public static PaymentFeaturesRes WithSlots(this PaymentFeaturesRes res, Domain.Booking.SlotAdmission slots) =>
+    slots.MultiSlot
+      ? res with
+      {
+        MultiSlot = true,
+        PartyTogether = slots.PartyTogether ? true : null,
+        MaxSlotsPerLine = slots.MaxSlotsPerLine,
+      }
+      : res;
 
   // A switched-off feature is a 404 "Feature disabled" (EntityNotFound maps to
   // 404), the same as a route that does not exist

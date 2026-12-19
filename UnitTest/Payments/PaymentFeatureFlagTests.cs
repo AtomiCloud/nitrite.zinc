@@ -292,9 +292,9 @@ public class PaymentFeatureFlagTests
     );
 
   [Fact]
-  public void Features_endpoint_returns_the_flags()
+  public async Task Features_endpoint_returns_the_flags()
   {
-    var res = PaymentCtl(Opt(card: true, topUp: true)).Features();
+    var res = await PaymentCtl(Opt(card: true, topUp: true)).Features();
     res.Result.Should()
       .BeOfType<OkObjectResult>()
       .Which.Value.Should()
@@ -466,9 +466,9 @@ public class PaymentFeatureFlagTests
   }
 
   [Fact]
-  public void Features_endpoint_reports_multi_trip_from_the_booking_options()
+  public async Task Features_endpoint_reports_multi_trip_from_the_booking_options()
   {
-    var res = PaymentCtl(Opt(card: true))
+    var res = await PaymentCtl(Opt(card: true))
       .Features(Options.Create(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 6 }));
     res.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<PaymentFeaturesRes>()
       .Which.Should().Match<PaymentFeaturesRes>(r => r.MultiTripSubmit && r.MaxLinesPerSubmit == 6);
