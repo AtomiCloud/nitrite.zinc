@@ -75,6 +75,9 @@ public record AirwallexTransferListRes
 {
   [JsonPropertyName("items")]
   public AirwallexTransferRes[]? Items { get; set; }
+
+  [JsonPropertyName("has_more")]
+  public bool? HasMore { get; set; }
 }
 
 // Shared status classification for transfer objects, used by both the webhook

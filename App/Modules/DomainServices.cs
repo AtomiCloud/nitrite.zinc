@@ -341,6 +341,20 @@ public static class DomainServices
     if (enablePaymentWorkers)
       s.AddHostedService<App.Modules.PayNow.PayNowOrderSweepWorker>();
 
+    // PayNow booking refunds: sent by PayNow transfer (Domain.PayNow.PayNowRefundService)
+    s.AddScoped<Domain.PayNow.IPayNowRefundRepository, App.Modules.PayNow.Data.PayNowRefundRepository>()
+      .AutoTrace<Domain.PayNow.IPayNowRefundRepository>();
+    s.AddScoped<Domain.PayNow.IPayNowRefundNotifier, App.Modules.PayNow.PayNowRefundNotifier>();
+    s.AddScoped(sp =>
+    {
+      var o = sp.GetRequiredService<IOptionsMonitor<PaymentOption>>().CurrentValue.PayNow;
+      return new Domain.PayNow.PayNowRefundSettings { AutoSend = o.Enabled && o.AutoRefundEnabled };
+    });
+    s.AddScoped<Domain.PayNow.IPayNowRefundService, Domain.PayNow.PayNowRefundService>()
+      .AutoTrace<Domain.PayNow.IPayNowRefundService>();
+    if (enablePaymentWorkers)
+      s.AddHostedService<App.Modules.PayNow.PayNowRefundWorker>();
+
     s.AddScoped<AirWallexClient>();
     s.AddScoped<AirwallexEventAdapter>();
     s.AddScoped<AirwallexHmacCalculator>();

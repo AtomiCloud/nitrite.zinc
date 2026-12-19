@@ -19,6 +19,17 @@ public enum BookingEmailNotificationType
 
   // a PayNow order was paid: ONE receipt for all its bookings (Booking = the first of them)
   PayNowReceipt,
+
+  // a PayNow booking's refund was paid out (by transfer or by hand)
+  PayNowRefundSent,
+}
+
+public record PayNowRefundDetails
+{
+  public required Domain.PayNow.PayNowRefundReason Reason { get; init; }
+  public required decimal Amount { get; init; }
+  public required DateTime SentAt { get; init; }
+  public required string PayeePhoneMasked { get; init; }
 }
 
 // Paid = this booking's whole-cent share of the charge (PayNowAmounts.Allocate); null = Amount + PriorityFee
@@ -51,6 +62,9 @@ public record BookingEmailNotificationRequest
 
   // PayNowReceipt only
   public PayNowReceiptDetails? Receipt { get; init; }
+
+  // PayNowRefundSent only
+  public PayNowRefundDetails? PayNowRefund { get; init; }
 
   // The reactivation token is a BEARER credential and the card carries gateway ids: neither
   // may ever reach a log line, a trace or an exception message through ToString()/{@Request}.

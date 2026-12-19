@@ -302,6 +302,8 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
         Status = (byte)PayNowRefundStatus.Due,
         PayeeLegalName = order.PayeeLegalName,
         PayeePhone = order.PayeePhone,
+        // a ticket that was bought and cancelled is payable only once KTMB confirmed the cancellation
+        PayableAt = reason == PayNowRefundReason.Terminated ? null : now,
         CreatedAt = now,
         UpdatedAt = now,
       };
@@ -335,7 +337,7 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       return rows.ToDictionary(r => r.BookingId, ToDomain).ToResult<IReadOnlyDictionary<Guid, PayNowRefund>>();
     });
 
-  internal static PayNowRefund ToDomain(PayNowRefundData r) =>
+  public static PayNowRefund ToDomain(PayNowRefundData r) =>
     new()
     {
       Id = r.Id,
@@ -352,6 +354,13 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       FailureReason = r.FailureReason,
       Attempts = r.Attempts,
       EmailSentAt = r.EmailSentAt,
+      PayableAt = r.PayableAt,
+      NextAttemptAt = r.NextAttemptAt,
+      SettledAt = r.SettledAt,
+      ManualReference = r.ManualReference,
+      SendingSince = r.SendingSince,
+      SendingUntil = r.SendingUntil,
+      Version = r.Version,
       CreatedAt = r.CreatedAt,
       UpdatedAt = r.UpdatedAt,
     };

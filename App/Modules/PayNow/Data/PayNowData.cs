@@ -110,6 +110,31 @@ public class PayNowRefundData
 
   public DateTime? EmailSentAt { get; set; }
 
+  // when the refund may be sent: at once for a booking that never got a ticket; for a Terminated one, when KTMB
+  // confirmed the cancellation. null = not yet payable.
+  public DateTime? PayableAt { get; set; }
+
+  // back-off: the sender leaves it alone until then
+  public DateTime? NextAttemptAt { get; set; }
+
+  public DateTime? SettledAt { get; set; }
+
+  // admin "paid by hand": the bank reference of that payment
+  [MaxLength(128)]
+  public string? ManualReference { get; set; }
+
+  // when this generation's first payout create was attempted (reset with each new generation)
+  public DateTime? SendingSince { get; set; }
+
+  // the claiming worker owns its payout create until then (nobody else decides "not found" before)
+  public DateTime? SendingUntil { get; set; }
+
+  // bumped by every change; every transition is guarded on it (fencing)
+  public int Version { get; set; }
+
+  // a sender holds the refund email until then (two sweepers never both send it)
+  public DateTime? EmailClaimUntil { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

@@ -194,6 +194,12 @@ public enum PayNowRefundStatus : byte
   Failed = 3,
   RequireManualIntervention = 4,
   ManuallyPaid = 5,
+
+  // a payout create is being made / its outcome is not known yet: only a gateway READ moves it on
+  Sending = 6,
+
+  // an admin reserved it to pay by hand (the sender never touches it): ManuallyPaid once they confirm
+  ManualPending = 7,
 }
 
 public record PayNowRefund
@@ -212,6 +218,16 @@ public record PayNowRefund
   public string? FailureReason { get; init; }
   public int Attempts { get; init; }
   public DateTime? EmailSentAt { get; init; }
+  public DateTime? PayableAt { get; init; }
+  public DateTime? NextAttemptAt { get; init; }
+  public DateTime? SettledAt { get; init; }
+  public string? ManualReference { get; init; }
+  // when this generation's FIRST create was attempted (the gateway de-duplicates a request id for 7 days)
+  public DateTime? SendingSince { get; init; }
+  // the claiming worker owns the create until then
+  public DateTime? SendingUntil { get; init; }
+  // bumped by every change: every transition is fenced on it
+  public int Version { get; init; }
   public DateTime CreatedAt { get; init; }
   public DateTime UpdatedAt { get; init; }
 

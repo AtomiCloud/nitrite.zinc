@@ -18,7 +18,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       TransferAmount = request.Amount,
       TransferMethod = "LOCAL",
       Reason = "personal_funds_transfer",
-      Reference = $"{(global::Domain.Brand.Name)} Withdrawal",
+      Reference = request.Reference ?? $"{(global::Domain.Brand.Name)} Withdrawal",
       Beneficiary = new AirwallexTransferBeneficiary
       {
         EntityType = "PERSONAL",
@@ -36,16 +36,29 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       },
     };
     return client
-      .CreateTransfer(req)
+      .CreateTransfer(req, request.NotAfter, request.StillOwned)
       .Then(res => new PayoutConfirmation { Id = res.Id }, Errors.MapNone);
   }
 
-  public Task<Result<PayoutStatus>> GetPayoutStatus(string requestId, string? confirmationNumber)
+  public async Task<Result<PayoutStatus>> GetPayoutStatus(string requestId, string? confirmationNumber)
   {
-    var lookup =
+    var lookup = await (
       confirmationNumber != null
         ? client.GetTransfer(confirmationNumber)
-        : client.GetTransferByRequestId(requestId);
+        : client.GetTransferByRequestId(requestId)
+    );
+    // addressed by transfer id: the answer must BE that transfer; a transfer id the gateway does not know is not proof
+    // that nothing was sent, so the request id decides
+    if (confirmationNumber != null && lookup.IsSuccess())
+    {
+      if (lookup.Get() == null)
+        lookup = await client.GetTransferByRequestId(requestId);
+      else if (lookup.Get()!.Id != confirmationNumber)
+        return new InvalidOperationException("The gateway answered a transfer lookup with another transfer");
+    }
+    // a transfer naming another request id is never an answer about ours (one with none is left to the caller)
+    if (lookup.IsSuccess() && lookup.Get() is { RequestId: { } named } && named != requestId)
+      return new InvalidOperationException("The gateway answered a payout lookup with another transfer");
     return lookup.Then(
       transfer =>
       {
@@ -55,7 +68,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
         var outcome = AirwallexTransferStatuses.Settled.Contains(status) ? PayoutOutcome.Settled
           : AirwallexTransferStatuses.Failed.Contains(status) ? PayoutOutcome.Failed
           : PayoutOutcome.InFlight;
-        return new PayoutStatus { Outcome = outcome, ConfirmationNumber = transfer.Id };
+        return new PayoutStatus { Outcome = outcome, ConfirmationNumber = transfer.Id, RequestId = transfer.RequestId };
       },
       Errors.MapNone
     );
