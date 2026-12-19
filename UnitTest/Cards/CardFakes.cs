@@ -85,10 +85,22 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
         .ToResult()
     );
 
-  public Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since) =>
-    Task.FromResult(
-      ((IReadOnlyList<SavedCard>)this.Cards.Where(x => x.UserId == userId && x.CreatedAt >= since).OrderBy(x => x.CreatedAt).ToList()).ToResult()
+  public int ListCalls;
+  // the Nth and later ListSetupsSince calls fail (a database outage half way through a refusal)
+  public int FailListFromCall = int.MaxValue;
+  // TryCreatePending refuses as if a parallel request took the last slot after the service's own check
+  public bool ForceCapRefusal;
+
+  public Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since)
+  {
+    if (++this.ListCalls >= this.FailListFromCall)
+      return Task.FromResult(
+        (Result<IReadOnlyList<SavedCard>>)new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "db down")
+      );
+    return Task.FromResult(
+      ((IReadOnlyList<SavedCard>)this.Cards.Where(x => x.UserId == userId && x.CreatedAt > since).OrderBy(x => x.CreatedAt).ToList()).ToResult()
     );
+  }
 
   public readonly HashSet<string> UnregisteredUsers = [];
 
@@ -118,7 +130,7 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
 
   public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
-    if (this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since) >= max)
+    if (this.ForceCapRefusal || this.Cards.Count(x => x.UserId == userId && x.CreatedAt > since) >= max)
       return Task.FromResult(((SavedCard?)null).ToResult());
     foreach (var p in this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList())
       this.Put(p with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });

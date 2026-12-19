@@ -248,6 +248,9 @@ public class AirwallexCardGatewayTests
   [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_PAYMENT_METHOD","customer_id":"cus_1","latest_payment_attempt":{"id":"att_1","status":"FAILED"}}""", true)]
   [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_CUSTOMER_ACTION","customer_id":"cus_1"}""", true)]
   [InlineData("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1","payment_consent_id":"cst_a"}""", true)]
+  // cancelled before any card was typed is the one terminal state with no attempt; cancelled after one is an attempt
+  [InlineData("""{"id":"int_1","amount":0,"status":"CANCELLED","customer_id":"cus_1"}""", false)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"CANCELLED","customer_id":"cus_1","latest_payment_attempt":{"id":"att_1","status":"CANCELLED"}}""", true)]
   public async Task ASetupIntentReportsWhetherACardWasEverTriedOnIt(string body, bool attempted)
   {
     var (g, _) = Make(_ => Json(body));

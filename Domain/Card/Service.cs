@@ -78,8 +78,8 @@ public class CardService(
     var view = await gateway.GetSetupIntent(setup.IntentId, customerId);
     if (view.IsFailure())
       return true;
-    // the gateway has no such intent: nothing was ever attempted on it
-    return view.SuccessOrDefault()?.HasAttempt ?? false;
+    // the gateway has no such intent (or a wrong URL looks like that): no affirmative proof of "never attempted", so it counts
+    return view.SuccessOrDefault()?.HasAttempt ?? true;
   }
 
   public async Task<Result<CardSetup>> Setup(string userId)
@@ -128,6 +128,8 @@ public class CardService(
     {
       // lost a race at the cap: say when it frees up (the same rule as above), else the plain refusal
       var late = await this.SetupRefusal(userId, now);
+      if (late.IsFailure())
+        return late.FailureOrDefault()!;
       return late.SuccessOrDefault()
         ?? new CardOperationException(CardFailureKind.TooManyRequests, CardCodes.SetupLimit, $"At most {settings.MaxSetupsPerDay} card setups per day");
     }

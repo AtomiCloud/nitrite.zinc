@@ -107,11 +107,12 @@ public class CardServiceSetupTests
     refused.Code.Should().Be(CardCodes.SetupLimit);
     refused.RetryAfter.Should().Be(new DateTimeOffset(attempted[0].At.AddDays(1), TimeSpan.Zero));
 
-    // Act: just before that moment, and just after it
-    h.Clock.Advance(refused.RetryAfter!.Value - h.Clock.GetUtcNow() - TimeSpan.FromMinutes(1));
+    // Act: a second before that moment it is still refused, AT that moment it is allowed (the boundary is exclusive)
+    h.Clock.Advance(refused.RetryAfter!.Value - h.Clock.GetUtcNow() - TimeSpan.FromSeconds(1));
     CardHarness.Err(await h.Service.Setup("u1")).Code.Should().Be(CardCodes.SetupLimit);
-    h.Clock.Advance(TimeSpan.FromMinutes(2));
+    h.Clock.Advance(TimeSpan.FromSeconds(1));
     // Assert
+    h.Clock.GetUtcNow().Should().Be(refused.RetryAfter!.Value);
     (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
   }
 
@@ -148,6 +149,36 @@ public class CardServiceSetupTests
     // Assert: refused, never loosened on a guess (and the outage is not reported as a throttle with no retry time)
     e.Code.Should().Be(CardCodes.SetupLimit);
     e.RetryAfter.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task AnIntentTheGatewayDoesNotKnowCountsBecauseNothingProvesItWasNeverTried()
+  {
+    // Arrange: 5 setups; the gateway answers "no such intent" (or a 404 from a bad URL) for each
+    var h = new CardHarness();
+    for (var i = 0; i < 5; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    h.Gateway.SetupIntents.Clear();
+
+    // Act & Assert
+    CardHarness.Err(await h.Service.Setup("u1")).Code.Should().Be(CardCodes.SetupLimit);
+  }
+
+  [Fact]
+  public async Task ALostRaceAtTheCapThenADatabaseOutageIsADependencyFailureNotARetrylessThrottle()
+  {
+    // Arrange: the first look at the window passes; the atomic insert refuses (a parallel request took the slot);
+    // the second look at the window fails
+    var h = new CardHarness();
+    h.Repo.ForceCapRefusal = true;
+    h.Repo.FailListFromCall = 2;
+
+    // Act
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Kind.Should().Be(CardFailureKind.Unavailable);
+    e.RetryAfter.Should().BeNull();
   }
 
   [Fact]

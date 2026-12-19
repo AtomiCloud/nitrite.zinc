@@ -108,7 +108,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     {
       var rows = await db
         .SavedCards.AsNoTracking()
-        .Where(x => x.UserId == userId && x.CreatedAt >= since)
+        .Where(x => x.UserId == userId && x.CreatedAt > since)
         .OrderBy(x => x.CreatedAt)
         .ToListAsync();
       return ((IReadOnlyList<SavedCard>)rows.Select(x => x.ToDomain()).ToList()).ToResult();
@@ -230,7 +230,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
       );
       if (!await this.TouchLiveUser(userId))
         return UserGone();
-      var started = await db.SavedCards.CountAsync(x => x.UserId == userId && x.CreatedAt >= since);
+      var started = await db.SavedCards.CountAsync(x => x.UserId == userId && x.CreatedAt > since);
       if (started >= max)
         return (SavedCard?)null;
       var now = this.Now;
