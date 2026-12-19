@@ -1,3 +1,10 @@
+## [1.89.2](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.1...v1.89.2) (2026-12-19)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **validation:** reject sub-cent money inputs with a 400 ([#53](https://github.com/AtomiCloud/nitrite.zinc/issues/53)) ([70d6c65](https://github.com/AtomiCloud/nitrite.zinc/commit/70d6c650522b5625181e555324032e906e1fa430))
+
 ## [1.89.1](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.0...v1.89.1) (2026-12-19)
 
 
