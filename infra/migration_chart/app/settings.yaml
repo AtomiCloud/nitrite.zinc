@@ -286,7 +286,8 @@ Notification:
 # Transport (per mailbox): "Smtp" (default) or "Ses" (AWS SES v2, region below). Ses uses the
 # DEFAULT AWS credential chain (EKS Pod Identity on the ServiceAccount; never static keys), needs
 # only Region (+ optional ConfigurationSetName) plus FromEmail/FromName, ignores Host/Port/
-# Username/Password/EnableSsl, and, being a real relay, is only allowed in a serving landscape.
+# Username/Password/EnableSsl, and, being a real relay, is only allowed in a relay landscape
+# (App:SmtpRelayLandscapes, default raichu only; it gates email transport only, never money/recipients).
 # Example (target binding):
 #   Smtp:
 #     TRANSACTIONAL:
