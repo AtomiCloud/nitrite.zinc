@@ -53,6 +53,14 @@ public class PayNowRefundController(IPayNowRefundService refunds, IAuthHelper he
     return this.ReturnResult(Gateway(result));
   }
 
+  // the reserved refund was NOT paid by hand after all: back to a human-held state (Retry may follow)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("paynow-refunds/{id:guid}/manual-release")]
+  public async Task<ActionResult<PayNowRefundRes>> ManualRelease(Guid id)
+  {
+    var result = await refunds.ReleaseManual(id).Then(r => r.ToRes(), Errors.MapNone);
+    return this.ReturnResult(Gateway(result));
+  }
+
   // step 2: the reserved refund was paid outside the gateway (bank app): records the reference, sends the email
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("paynow-refunds/{id:guid}/manual-paid")]
   public async Task<ActionResult<PayNowRefundRes>> ManualPaid(Guid id, [FromBody] PayNowManualPaidReq req)

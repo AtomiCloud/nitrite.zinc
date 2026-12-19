@@ -5,8 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace App.Modules.PayNow.Data;
 
-// Every state change is ONE guarded UPDATE (status + generation [+ attempts]): two senders, a webhook and an admin can
-// never both move the same refund from the same state.
+// Every state change is ONE UPDATE guarded on (status, Version) and bumps Version: two senders, a webhook and an
+// admin can never both move the same refund, and a decision taken on an old snapshot never applies.
 public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogger<PayNowRefundRepository> logger)
   : IPayNowRefundRepository
 {
@@ -36,13 +36,31 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       return row == null ? (PayNowRefund?)null : PayNowOrderRepository.ToDomain(row);
     });
 
-  public Task<Result<IReadOnlyList<PayNowRefund>>> ListSendable(DateTime now, int limit) =>
+  public Task<Result<int>> HealPayable(DateTime now) =>
+    this.Run<int>("heal payable", async () =>
+    {
+      var terminated = (byte)PayNowRefundReason.Terminated;
+      var n = await db.PayNowRefunds
+        .Where(r => r.PayableAt == null && r.Reason != terminated)
+        .ExecuteUpdateAsync(u => u.SetProperty(r => r.PayableAt, r => r.CreatedAt).SetProperty(r => r.Version, r => r.Version + 1));
+      n += await db.PayNowRefunds
+        .Where(r => r.PayableAt == null && r.Reason == terminated
+          && db.BookingCancellations.Any(c => c.Id == r.BookingId && c.ConfirmedAt != null))
+        .ExecuteUpdateAsync(u => u
+          .SetProperty(r => r.PayableAt, r => db.BookingCancellations
+            .Where(c => c.Id == r.BookingId).Select(c => c.ConfirmedAt).First())
+          .SetProperty(r => r.Version, r => r.Version + 1));
+      return n;
+    });
+
+  public Task<Result<IReadOnlyList<PayNowRefund>>> ListSendable(DateTime now, DateTime dedupeCutoff, int limit) =>
     this.Run<IReadOnlyList<PayNowRefund>>("list sendable", async () =>
     {
       var due = (byte)PayNowRefundStatus.Due;
       var rows = await db.PayNowRefunds.AsNoTracking()
         .Where(r => r.Status == due && r.PayableAt != null && r.PayableAt <= now
-          && (r.NextAttemptAt == null || r.NextAttemptAt <= now))
+          && (r.NextAttemptAt == null || r.NextAttemptAt <= now)
+          && (r.SendingSince == null || r.SendingSince > dedupeCutoff))
         .OrderBy(r => r.NextAttemptAt ?? r.PayableAt)
         .Take(limit)
         .ToListAsync();
@@ -52,9 +70,26 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
   public Task<Result<IReadOnlyList<PayNowRefund>>> ListStale(PayNowRefundStatus status, DateTime before, int limit) =>
     this.Run<IReadOnlyList<PayNowRefund>>("list stale", async () =>
     {
-      var s = (byte)status;
+      var st = (byte)status;
       var rows = await db.PayNowRefunds.AsNoTracking()
-        .Where(r => r.Status == s && r.UpdatedAt < before)
+        .Where(r => r.Status == st && r.UpdatedAt < before)
+        .OrderBy(r => r.UpdatedAt)
+        .Take(limit)
+        .ToListAsync();
+      return Map(rows).ToResult();
+    });
+
+  public Task<Result<IReadOnlyList<PayNowRefund>>> ListAttempted(DateTime before, DateTime since, int limit) =>
+    this.Run<IReadOnlyList<PayNowRefund>>("list attempted", async () =>
+    {
+      var due = (byte)PayNowRefundStatus.Due;
+      var failed = (byte)PayNowRefundStatus.Failed;
+      var parked = (byte)PayNowRefundStatus.RequireManualIntervention;
+      var reserved = (byte)PayNowRefundStatus.ManualPending;
+      var byHand = (byte)PayNowRefundStatus.ManuallyPaid;
+      var rows = await db.PayNowRefunds.AsNoTracking()
+        .Where(r => (r.Status == due || r.Status == failed || r.Status == parked || r.Status == reserved || r.Status == byHand)
+          && r.SendingSince != null && r.SendingSince > since && r.UpdatedAt < before)
         .OrderBy(r => r.UpdatedAt)
         .Take(limit)
         .ToListAsync();
@@ -75,27 +110,31 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       return Map(rows).ToResult();
     });
 
-  public Task<Result<bool>> Claim(Guid id, int generation, DateTime now, DateTime next) =>
+  public Task<Result<bool>> Claim(Guid id, int version, DateTime now, DateTime leaseUntil, DateTime next,
+    DateTime dedupeCutoff) =>
     this.Run<bool>("claim", async () =>
     {
       var due = (byte)PayNowRefundStatus.Due;
       var sending = (byte)PayNowRefundStatus.Sending;
       var n = await db.PayNowRefunds
-        .Where(r => r.Id == id && r.Status == due && r.Generation == generation
+        .Where(r => r.Id == id && r.Status == due && r.Version == version
           && r.PayableAt != null && r.PayableAt <= now
-          && (r.NextAttemptAt == null || r.NextAttemptAt <= now))
+          && (r.NextAttemptAt == null || r.NextAttemptAt <= now)
+          && (r.SendingSince == null || r.SendingSince > dedupeCutoff))
         .ExecuteUpdateAsync(u => u
           .SetProperty(r => r.Status, sending)
           .SetProperty(r => r.Attempts, r => r.Attempts + 1)
           .SetProperty(r => r.SendingSince, r => r.SendingSince ?? now)
+          .SetProperty(r => r.SendingUntil, leaseUntil)
           .SetProperty(r => r.NextAttemptAt, next)
+          .SetProperty(r => r.Version, r => r.Version + 1)
           .SetProperty(r => r.UpdatedAt, now));
       return n == 1;
     });
 
-  public Task<Result<bool>> Move(Guid id, PayNowRefundStatus from, int generation, PayNowRefundStatus to,
+  public Task<Result<bool>> Move(Guid id, PayNowRefundStatus from, int version, PayNowRefundStatus to,
     string? transferId = null, string? failure = null, bool nextGeneration = false, DateTime? nextAttemptAt = null,
-    string? manualReference = null, PayNowPayee? payee = null, int? attempts = null) =>
+    string? manualReference = null, PayNowPayee? payee = null) =>
     this.Run<bool>("move", async () =>
     {
       var now = this.Now;
@@ -103,21 +142,22 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       var name = payee?.LegalName;
       var phone = payee?.Phone;
       var n = await db.PayNowRefunds
-        .Where(r => r.Id == id && r.Status == (byte)from && r.Generation == generation
-          && (attempts == null || r.Attempts == attempts))
+        .Where(r => r.Id == id && r.Status == (byte)from && r.Version == version)
         .ExecuteUpdateAsync(u => u
           .SetProperty(r => r.Status, (byte)to)
           .SetProperty(r => r.TransferId, r => nextGeneration ? null : transferId ?? r.TransferId)
           .SetProperty(r => r.FailureReason, r => failure ?? r.FailureReason)
           .SetProperty(r => r.Generation, r => nextGeneration ? r.Generation + 1 : r.Generation)
-          // a fresh request id starts its own attempt count and de-duplication window
+          // a fresh request id starts its own attempt count, de-dup window and lease
           .SetProperty(r => r.Attempts, r => nextGeneration ? 0 : r.Attempts)
           .SetProperty(r => r.SendingSince, r => nextGeneration ? null : r.SendingSince)
+          .SetProperty(r => r.SendingUntil, r => nextGeneration ? null : r.SendingUntil)
           .SetProperty(r => r.NextAttemptAt, r => nextAttemptAt ?? r.NextAttemptAt)
           .SetProperty(r => r.SettledAt, r => settled ? now : r.SettledAt)
           .SetProperty(r => r.ManualReference, r => manualReference ?? r.ManualReference)
           .SetProperty(r => r.PayeeLegalName, r => name ?? r.PayeeLegalName)
           .SetProperty(r => r.PayeePhone, r => phone ?? r.PayeePhone)
+          .SetProperty(r => r.Version, r => r.Version + 1)
           .SetProperty(r => r.UpdatedAt, now));
       return n == 1;
     });
@@ -125,8 +165,11 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
   public Task<Result<bool>> ClaimEmail(Guid id, DateTime now, DateTime until) =>
     this.Run<bool>("claim email", async () =>
     {
+      var settled = (byte)PayNowRefundStatus.Settled;
+      var manual = (byte)PayNowRefundStatus.ManuallyPaid;
       var n = await db.PayNowRefunds
-        .Where(r => r.Id == id && r.EmailSentAt == null && (r.EmailClaimUntil == null || r.EmailClaimUntil < now))
+        .Where(r => r.Id == id && (r.Status == settled || r.Status == manual) && r.EmailSentAt == null
+          && (r.EmailClaimUntil == null || r.EmailClaimUntil < now))
         .ExecuteUpdateAsync(u => u.SetProperty(r => r.EmailClaimUntil, until));
       return n == 1;
     });
@@ -143,7 +186,8 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
     this.Run<PayNowRefund?>("make payable", async () =>
     {
       await db.PayNowRefunds.Where(r => r.BookingId == bookingId && r.PayableAt == null)
-        .ExecuteUpdateAsync(u => u.SetProperty(r => r.PayableAt, at).SetProperty(r => r.UpdatedAt, at));
+        .ExecuteUpdateAsync(u => u.SetProperty(r => r.PayableAt, at).SetProperty(r => r.Version, r => r.Version + 1)
+          .SetProperty(r => r.UpdatedAt, at));
       var row = await db.PayNowRefunds.AsNoTracking().SingleOrDefaultAsync(r => r.BookingId == bookingId);
       return row == null ? (PayNowRefund?)null : PayNowOrderRepository.ToDomain(row);
     });

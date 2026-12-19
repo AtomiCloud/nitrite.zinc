@@ -1328,6 +1328,9 @@ namespace App.Migrations
                     b.Property<DateTime?>("SendingSince")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("SendingUntil")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("SettledAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1345,6 +1348,9 @@ namespace App.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261219080454_AddPayNowRefundSending")]
+    [Migration("20261219083544_AddPayNowRefundSending")]
     partial class AddPayNowRefundSending
     {
         /// <inheritdoc />
@@ -1331,6 +1331,9 @@ namespace App.Migrations
                     b.Property<DateTime?>("SendingSince")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("SendingUntil")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("SettledAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1348,6 +1351,9 @@ namespace App.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

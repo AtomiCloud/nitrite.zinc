@@ -40,12 +40,22 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       .Then(res => new PayoutConfirmation { Id = res.Id }, Errors.MapNone);
   }
 
-  public Task<Result<PayoutStatus>> GetPayoutStatus(string requestId, string? confirmationNumber)
+  public async Task<Result<PayoutStatus>> GetPayoutStatus(string requestId, string? confirmationNumber)
   {
-    var lookup =
+    var lookup = await (
       confirmationNumber != null
         ? client.GetTransfer(confirmationNumber)
-        : client.GetTransferByRequestId(requestId);
+        : client.GetTransferByRequestId(requestId)
+    );
+    // addressed by transfer id: the answer must BE that transfer; a transfer id the gateway does not know is not proof
+    // that nothing was sent, so the request id decides
+    if (confirmationNumber != null && lookup.IsSuccess())
+    {
+      if (lookup.Get() == null)
+        lookup = await client.GetTransferByRequestId(requestId);
+      else if (lookup.Get()!.Id != confirmationNumber)
+        return new InvalidOperationException("The gateway answered a transfer lookup with another transfer");
+    }
     return lookup.Then(
       transfer =>
       {

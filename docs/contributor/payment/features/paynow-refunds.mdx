@@ -33,48 +33,53 @@ A payout already made (or whose create outcome is unknown) is ALWAYS resolved an
 | Order `LatePaid`                      | at once                                                                          |
 | Terminated (ticket cancelled at KTMB) | when tin reports KTMB **confirmed** the cancellation (`ConfirmKtmbCancellation`) |
 
+Payability heals itself: every sweep (and every admin action) sets `PayableAt` on a refund written without it (by an older pod during a rolling upgrade) — at once, or for Terminated from the confirmed KTMB cancellation.
+
 ## States
 
 ```
-Due --claim--> Sending --create ok / read: found--> InFlight --read: paid--> Settled (+ email)
-                       --read: not found (inside 6 days)--> Due (SAME request id, backing off)
-                       --read: not found (after 6 days)--> RequireManualIntervention ("outcome_unknown")
+Due --claim (5-min lease)--> Sending --create ok / read: found--> InFlight --read: paid--> Settled (+ email)
+                                     --read: not found, lease over, inside 6 days--> Due (SAME request id)
+                                     --read: not found after 6 days--> RequireManualIntervention ("outcome_unknown")
 Sending / InFlight --read: failed--> Failed (a human decides)
 Settled --a later read: failed / returned--> RequireManualIntervention ("paid_then_failed")
 Due / Failed / RequireManualIntervention --admin reserve--> ManualPending --admin paid--> ManuallyPaid (+ email)
+                                                                         --admin release--> RequireManualIntervention
 ```
 
 How a refund is never paid twice:
 
-- **One request id per generation**: `ssp_<refundId>`, then `ssp_<refundId>_1`, `_2`. A new id is only minted by an admin **Retry**, after Airwallex itself failed the current one. The sender never re-mints on its own.
-- **One sender per create**: a sender must first move the row `Due -> Sending` in one guarded update. A second sweeper, the webhook or an admin cannot take a row that is `Sending`.
-- **Unknown outcome = read, never guess**: a create that timed out stays `Sending` until a read by request id answers. "Not found" sends the SAME id again, but only within 6 days of the first attempt (Airwallex de-duplicates a request id for 7 days). After that, a human decides.
-- **A lookup must name our request id**: an answer about another transfer is treated as no answer.
+- **Fencing**: every change is one UPDATE guarded on the row's `Version`, which every change bumps. A decision taken on an old snapshot (a stale read, a stale payee, a stalled worker) never applies.
+- **One request id per generation**: `ssp_<refundId>`, then `ssp_<refundId>_1`, `_2`. A new id is only minted by an admin **Retry**, and only once EVERY earlier generation reads failed at Airwallex. The sender never re-mints on its own.
+- **One sender per create, with a lease**: a sender claims the row (`Due -> Sending`, at the version it read) and owns the create for 5 minutes (well above the HTTP timeout). It POSTs exactly the row it claimed. Nobody else decides "not found" until the lease is over; a sender that stalled past its lease gives up.
+- **Unknown outcome = read, never guess**: "not found" sends the SAME id again, but only within 6 days of the generation's first attempt (Airwallex de-duplicates a request id for 7 days). The claim itself refuses a row past that window, so a refund that waited (outage, auto-refund off) is never re-POSTed: it goes to a human.
+- **A lookup must name our request id**: an answer about another transfer, or one with no request id, is treated as no answer. A lookup by transfer id must return that transfer; an unknown transfer id falls back to the request id.
 - **Frozen payee**: the payee on a request id never changes. Retry may switch to the customer's current PayNow details only together with a new request id, or before anything was ever sent.
-- **Paid by hand = reserve first**: an admin reserves the refund (`ManualPending`) BEFORE paying from the bank. The reservation is refused while a payout of ours is alive, or when the lookup cannot prove it is dead. The sender never touches a reserved refund.
-- **Late surprises go to a human**: a paid payout later reported failed or returned, or an earlier (failed) generation later found paid, moves to `RequireManualIntervention`. Nothing is re-sent automatically.
+- **Paid by hand = exclusive reservation**: an admin reserves the refund (`ManualPending`) BEFORE paying from the bank. It is refused while a payout of ours is alive, while a create lease runs, or when a lookup cannot prove the payout dead. Only "paid" or an explicit "release" moves a reserved refund; Retry refuses it.
+- **Late surprises go to a human and block the refund**: a paid payout later reported failed (`paid_then_failed`), an earlier generation alive (`earlier_payout_alive`), a payout alive while reserved (`payout_alive_while_reserved`) or after paying by hand (`double_paid`). Retry and reserve refuse an escalated refund (`409 refund_escalated`): it is resolved in Airwallex.
 - A refund with no payee left (an erased account) is parked.
 - The bank shows the reference "SnatcherSeal Refund".
 
 ## Webhook and worker
 
-- `payout.transfer.*` with a request id starting `ssp_` is a poke for that refund. The payout is read from Airwallex; the body is never trusted. It works for `Sending` (no transfer id stored yet), `InFlight` and `Settled` rows, and for an older generation's id.
-- The worker (every 30 s) sends due refunds (only with both switches on), resolves `Sending`, follows `InFlight`, and sends refund emails. A row whose read failed goes to the back of the queue, so one broken refund never blocks the others.
+- `payout.transfer.*` with a request id starting `ssp_` is a poke for that refund. The payout is read from Airwallex; the body is never trusted. Every state reacts: `Sending` resolves, `InFlight` follows, `Settled` re-checks, an attempted `Due` / `Failed` / parked row records a payout that landed late, a reserved or hand-paid one escalates, and an older generation's id escalates.
+- The worker (every 30 s) heals payability, sends due refunds (only with both switches on), resolves `Sending` after its lease, follows `InFlight`, re-reads every attempted refund not believed in flight (every 10 minutes, for 25 days) so a create that landed late is found without a webhook, and sends refund emails. A row whose read failed goes to the back of its queue.
 
 ## Email
 
-One **"Your PayNow refund was sent"** email per refund, when it is `Settled` or `ManuallyPaid`. It says why (one sentence per reason), how much, and the masked PayNow number. It is transactional (sent even with booking emails off). A sender claims the email for 5 minutes before sending, so two sweepers never both send it. A customer without a verified address is skipped by the mail policy, and that counts as done.
+One **"Your PayNow refund was sent"** email per refund, when it is `Settled` or `ManuallyPaid`. It says why (one sentence per reason), how much, and the masked PayNow number. It is transactional (sent even with booking emails off). A sender claims the email for 5 minutes, only while the refund is still paid. Delivery is at-least-once: a crash after the mail server accepted it but before it is marked can send it once more (SMTP has no idempotency key). A customer without a verified address is skipped by the mail policy, and that counts as done.
 
 ## Admin endpoints
 
-| Endpoint                                              | Does                                                                                                                                                                               |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET Booking/paynow-refunds?status&userId&limit&skip` | List refunds. The payee is always masked; reveal it through the audited PII reveal.                                                                                                |
-| `POST Booking/paynow-refunds/{id}/retry`              | Send again. Reads the current payout first: alive = follow it; failed = next request id (to the customer's current details); never landed = the same id and payee (inside 6 days). |
-| `POST Booking/paynow-refunds/{id}/manual-reserve`     | Step 1 of paying by hand: takes the refund out of the sender's hands.                                                                                                              |
-| `POST Booking/paynow-refunds/{id}/manual-paid`        | Step 2. Body `{ "reference": "<bank ref>" }`. Only for a reserved refund.                                                                                                          |
+| Endpoint                                              | Does                                                                                                                                                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET Booking/paynow-refunds?status&userId&limit&skip` | List refunds. The payee is always masked; reveal it through the audited PII reveal.                                                                                                                           |
+| `POST Booking/paynow-refunds/{id}/retry`              | Send again. Checks earlier generations, then reads the current payout: alive = follow it; failed = next request id (to the customer's current details); never landed = the same id and payee (inside 6 days). |
+| `POST Booking/paynow-refunds/{id}/manual-reserve`     | Step 1 of paying by hand: takes the refund out of the sender's hands, exclusively.                                                                                                                            |
+| `POST Booking/paynow-refunds/{id}/manual-paid`        | Step 2. Body `{ "reference": "<bank ref>" }`. Only for a reserved refund.                                                                                                                                     |
+| `POST Booking/paynow-refunds/{id}/manual-release`     | Not paid by hand after all: back to RequireManualIntervention (Retry may follow).                                                                                                                             |
 
-Errors: `409 refund_not_retryable`, `409 refund_not_open`, `409 refund_not_reserved`, `409 refund_not_payable` (a Terminated booking before KTMB confirmed), `409 payout_alive`, `409 outcome_unknown`, `409 refund_moved`, `400 invalid_reference`, `502 payout_unavailable`.
+Errors: `409 refund_not_retryable`, `409 refund_not_open`, `409 refund_not_reserved`, `409 refund_not_payable` (a Terminated booking before KTMB confirmed), `409 refund_escalated`, `409 refund_busy` (a create lease is running), `409 payout_alive`, `409 outcome_unknown`, `409 refund_moved`, `400 invalid_reference`, `502 payout_unavailable`.
 
 ## Fees
 

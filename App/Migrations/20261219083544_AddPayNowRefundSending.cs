@@ -43,10 +43,23 @@ namespace App.Migrations
                 nullable: true);
 
             migrationBuilder.AddColumn<DateTime>(
+                name: "SendingUntil",
+                table: "PayNowRefunds",
+                type: "timestamp with time zone",
+                nullable: true);
+
+            migrationBuilder.AddColumn<DateTime>(
                 name: "SettledAt",
                 table: "PayNowRefunds",
                 type: "timestamp with time zone",
                 nullable: true);
+
+            migrationBuilder.AddColumn<int>(
+                name: "Version",
+                table: "PayNowRefunds",
+                type: "integer",
+                nullable: false,
+                defaultValue: 0);
 
             // refunds recorded before this column existed: payable at once, except a Terminated one (3), which waits
             // for KTMB's confirmation; a Settled (2) / ManuallyPaid (5) one gets its last update as settle time
@@ -84,7 +97,15 @@ namespace App.Migrations
                 table: "PayNowRefunds");
 
             migrationBuilder.DropColumn(
+                name: "SendingUntil",
+                table: "PayNowRefunds");
+
+            migrationBuilder.DropColumn(
                 name: "SettledAt",
+                table: "PayNowRefunds");
+
+            migrationBuilder.DropColumn(
+                name: "Version",
                 table: "PayNowRefunds");
         }
     }

@@ -359,6 +359,8 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       SettledAt = r.SettledAt,
       ManualReference = r.ManualReference,
       SendingSince = r.SendingSince,
+      SendingUntil = r.SendingUntil,
+      Version = r.Version,
       CreatedAt = r.CreatedAt,
       UpdatedAt = r.UpdatedAt,
     };

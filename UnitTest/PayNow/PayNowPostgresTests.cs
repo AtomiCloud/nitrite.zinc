@@ -375,7 +375,7 @@ public class PayNowPostgresTests
   }
 
   [Fact]
-  public async Task Refund_rows_move_only_from_the_state_and_generation_the_sender_saw()
+  public async Task Refund_rows_move_only_from_the_state_and_version_the_caller_saw()
   {
     if (Conn == null) return;
     await using var db = NewDb();
@@ -391,27 +391,52 @@ public class PayNowPostgresTests
     var repo = new PayNowRefundRepository(NewDb(), TimeProvider.System, NullLogger<PayNowRefundRepository>.Instance);
     var r = (await orders.ForBooking(id)).Get()!;
     r.PayableAt.Should().NotBeNull("a cancelled booking's refund is payable at once");
-    (await repo.ListSendable(DateTime.UtcNow.AddSeconds(1), 50)).Get().Should().Contain(x => x.Id == r.Id);
+    var now = DateTime.UtcNow;
+    var cutoff = now.AddDays(-6);
+    (await repo.ListSendable(now.AddSeconds(1), cutoff, 50)).Get().Should().Contain(x => x.Id == r.Id);
 
-    (await repo.Claim(r.Id, 0, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeTrue();
-    (await repo.Claim(r.Id, 0, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeFalse("one sender only");
+    // an admin retargets the payee before the first create: a worker holding the old version can no longer claim
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, r.Version, PayNowRefundStatus.Due, payee: new PayNowPayee("New Name", "+6588887777")))
+      .Get().Should().BeTrue();
+    (await repo.Claim(r.Id, r.Version, now, now.AddMinutes(5), now, cutoff)).Get().Should().BeFalse("stale snapshot");
+    var v = (await repo.Get(r.Id)).Get()!;
+    v.PayeePhone.Should().Be("+6588887777");
+    (await repo.Claim(r.Id, v.Version, now, now.AddMinutes(5), now, cutoff)).Get().Should().BeTrue();
+    (await repo.Claim(r.Id, v.Version, now, now.AddMinutes(5), now, cutoff)).Get().Should().BeFalse("one sender only");
     var claimed = (await repo.Get(r.Id)).Get()!;
     claimed.Status.Should().Be(PayNowRefundStatus.Sending);
     claimed.Attempts.Should().Be(1);
     claimed.SendingSince.Should().NotBeNull();
-    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.ManualPending)).Get().Should()
+    claimed.SendingUntil.Should().NotBeNull();
+    claimed.Version.Should().Be(v.Version + 1);
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, v.Version, PayNowRefundStatus.ManualPending)).Get().Should()
       .BeFalse("an admin cannot reserve a refund mid-create");
-    (await repo.Move(r.Id, PayNowRefundStatus.Sending, 0, PayNowRefundStatus.InFlight, transferId: "tr_1")).Get().Should().BeTrue();
-    (await repo.Move(r.Id, PayNowRefundStatus.Sending, 0, PayNowRefundStatus.InFlight)).Get().Should().BeFalse("already moved");
-    (await repo.Move(r.Id, PayNowRefundStatus.InFlight, 0, PayNowRefundStatus.Due, failure: "payout_failed",
+    (await repo.Move(r.Id, PayNowRefundStatus.Sending, claimed.Version, PayNowRefundStatus.InFlight, transferId: "tr_1")).Get().Should().BeTrue();
+    (await repo.Move(r.Id, PayNowRefundStatus.Sending, claimed.Version, PayNowRefundStatus.InFlight)).Get().Should().BeFalse("already moved");
+    var inFlight = (await repo.Get(r.Id)).Get()!;
+    (await repo.Move(r.Id, PayNowRefundStatus.InFlight, inFlight.Version, PayNowRefundStatus.Due, failure: "payout_failed",
       nextGeneration: true)).Get().Should().BeTrue();
-    var now = (await repo.Get(r.Id)).Get()!;
-    now.Generation.Should().Be(1);
-    now.Attempts.Should().Be(0);
-    now.TransferId.Should().BeNull();
-    now.RequestId.Should().Be($"ssp_{r.Id:N}_1");
-    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.ManuallyPaid)).Get().Should()
-      .BeFalse("a stale generation never moves it");
+    var next = (await repo.Get(r.Id)).Get()!;
+    next.Generation.Should().Be(1);
+    next.Attempts.Should().Be(0);
+    next.SendingSince.Should().BeNull();
+    next.TransferId.Should().BeNull();
+    next.RequestId.Should().Be($"ssp_{r.Id:N}_1");
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, inFlight.Version, PayNowRefundStatus.ManuallyPaid)).Get().Should()
+      .BeFalse("a stale version never moves it");
+
+    // an attempted Due row past the de-dup window is neither listed nor claimable
+    (await repo.Claim(r.Id, next.Version, now, now.AddMinutes(5), now, cutoff)).Get().Should().BeTrue();
+    var sent = (await repo.Get(r.Id)).Get()!;
+    (await repo.Move(r.Id, PayNowRefundStatus.Sending, sent.Version, PayNowRefundStatus.Due)).Get().Should().BeTrue();
+    var later = now.AddDays(7);
+    (await repo.ListSendable(later, later.AddDays(-6), 50)).Get().Should().NotContain(x => x.Id == r.Id);
+    var due = (await repo.Get(r.Id)).Get()!;
+    (await repo.Claim(r.Id, due.Version, later, later.AddMinutes(5), later, later.AddDays(-6))).Get().Should().BeFalse();
+    (await repo.ListAttempted(later, later.AddDays(-25), 50)).Get().Should().Contain(x => x.Id == r.Id, "it is still monitored");
+
+    // the email claim only works for a paid refund
+    (await repo.ClaimEmail(r.Id, now, now.AddMinutes(5))).Get().Should().BeFalse();
   }
 
   [Fact]
@@ -427,8 +452,41 @@ public class PayNowPostgresTests
     (await orders.Owe(id, 7m, PayNowRefundReason.Terminated)).Get()!.PayableAt.Should().BeNull();
 
     var repo = new PayNowRefundRepository(NewDb(), TimeProvider.System, NullLogger<PayNowRefundRepository>.Instance);
-    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), 50)).Get().Should().NotContain(x => x.BookingId == id);
+    var cutoff = DateTime.UtcNow.AddDays(-6);
+    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), cutoff, 50)).Get().Should().NotContain(x => x.BookingId == id);
     (await repo.MakePayable(id, DateTime.UtcNow)).Get()!.PayableAt.Should().NotBeNull();
-    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), 50)).Get().Should().Contain(x => x.BookingId == id);
+    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), cutoff, 50)).Get().Should().Contain(x => x.BookingId == id);
+  }
+
+  [Fact]
+  public async Task Refunds_written_without_payability_by_an_older_pod_heal_themselves()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot()), Line(Slot()), Line(Slot())], "30");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    var ids = await db.Bookings.AsNoTracking().Where(b => b.SubmissionId == made.OrderId).Select(b => b.Id).ToListAsync();
+    (await orders.Owe(ids[0], null, PayNowRefundReason.Cancelled)).IsSuccess().Should().BeTrue();
+    (await orders.Owe(ids[1], null, PayNowRefundReason.Terminated)).IsSuccess().Should().BeTrue();
+    (await orders.Owe(ids[2], null, PayNowRefundReason.Terminated)).IsSuccess().Should().BeTrue();
+    // what an older pod writes: no PayableAt; one KTMB cancellation is confirmed without setting it
+    await db.PayNowRefunds.Where(r => ids.Contains(r.BookingId))
+      .ExecuteUpdateAsync(u => u.SetProperty(r => r.PayableAt, (DateTime?)null));
+    var confirmedAt = DateTime.UtcNow.AddMinutes(-3);
+    db.BookingCancellations.Add(new App.Modules.Bookings.Data.BookingCancellationData
+    {
+      Id = ids[1], ConfirmedAt = confirmedAt, CreatedAt = confirmedAt,
+    });
+    await db.SaveChangesAsync();
+
+    var repo = new PayNowRefundRepository(NewDb(), TimeProvider.System, NullLogger<PayNowRefundRepository>.Instance);
+    (await repo.HealPayable(DateTime.UtcNow)).Get().Should().Be(2);
+    var rows = await NewDb().PayNowRefunds.AsNoTracking().Where(r => ids.Contains(r.BookingId)).ToDictionaryAsync(r => r.BookingId);
+    rows[ids[0]].PayableAt.Should().NotBeNull();
+    rows[ids[1]].PayableAt.Should().BeCloseTo(confirmedAt, TimeSpan.FromMilliseconds(1));
+    rows[ids[2]].PayableAt.Should().BeNull("KTMB has not confirmed it");
+    (await repo.HealPayable(DateTime.UtcNow)).Get().Should().Be(0);
   }
 }

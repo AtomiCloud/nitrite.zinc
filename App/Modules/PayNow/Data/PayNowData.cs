@@ -126,6 +126,12 @@ public class PayNowRefundData
   // when this generation's first payout create was attempted (reset with each new generation)
   public DateTime? SendingSince { get; set; }
 
+  // the claiming worker owns its payout create until then (nobody else decides "not found" before)
+  public DateTime? SendingUntil { get; set; }
+
+  // bumped by every change; every transition is guarded on it (fencing)
+  public int Version { get; set; }
+
   // a sender holds the refund email until then (two sweepers never both send it)
   public DateTime? EmailClaimUntil { get; set; }
 
