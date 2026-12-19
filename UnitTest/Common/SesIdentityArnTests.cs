@@ -16,7 +16,7 @@ namespace UnitTest.Common;
 public class SesIdentityArnTests
 {
   // a documentation-style placeholder account, never a real one
-  private const string Arn = "arn:aws:ses:ap-southeast-1:123456789012:identity/noreply@snatcherseal.com";
+  private const string Arn = "arn:aws:ses:ap-southeast-1:123456789012:identity/noreply@sender.example.test";
 
   private static SmtpOption Ses(string? arn = null, string? region = "ap-southeast-1") =>
     new()
@@ -24,8 +24,8 @@ public class SesIdentityArnTests
       Transport = "Ses",
       Region = region,
       FromEmailAddressIdentityArn = arn,
-      FromEmail = "noreply@snatcherseal.com",
-      FromName = "SnatcherSeal",
+      FromEmail = "noreply@sender.example.test",
+      FromName = "Test Sender",
     };
 
   private static Amazon.SimpleEmailV2.Model.SendEmailRequest Build(SmtpOption o) =>
@@ -41,7 +41,7 @@ public class SesIdentityArnTests
     {
       var req = Build(Ses(unset));
       req.FromEmailAddressIdentityArn.Should().BeNull();
-      req.FromEmailAddress.Should().Be("\"SnatcherSeal\" <noreply@snatcherseal.com>");
+      req.FromEmailAddress.Should().Be("\"Test Sender\" <noreply@sender.example.test>");
       req.ConfigurationSetName.Should().BeNull();
       req.FeedbackForwardingEmailAddressIdentityArn.Should().BeNull();
       SmtpTransportPolicy.Shape("T", Ses(unset)).Should().BeNull();
@@ -61,12 +61,14 @@ public class SesIdentityArnTests
   }
 
   [Theory]
-  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/noreply@snatcherseal.com", "ap-southeast-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/noreply@sender.example.test", "ap-southeast-1")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/snatcherseal.com", "ap-southeast-1")]
   [InlineData("arn:aws-us-gov:ses:us-gov-west-1:123456789012:identity/mail.example.test", "us-gov-west-1")]
   [InlineData("arn:aws-cn:ses:cn-north-1:123456789012:identity/a_b+c@example.test", "cn-north-1")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/alerts=ops@example.test", "ap-southeast-1")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.b-c@mail.example.test", "ap-southeast-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a/b@example.test", "ap-southeast-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test", "ap-southeast-1")]
   [InlineData("arn:aws-iso:ses:us-iso-east-1:123456789012:identity/example.test", "us-iso-east-1")]
   public void A_well_formed_arn_in_the_configured_region_is_accepted(string arn, string region)
   {
@@ -96,7 +98,10 @@ public class SesIdentityArnTests
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/-example.test")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/example.test.")]
   [InlineData("arn:aws-bogus:ses:ap-southeast-1:123456789012:identity/example.test")] // invented partition
-  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a/b")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a..b@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/.a@example.test")]
   public void A_malformed_arn_fails_closed_without_echoing_it(string arn)
   {
     var problem = SmtpTransportPolicy.Shape("T", Ses(arn));
@@ -133,8 +138,8 @@ public class SesIdentityArnTests
       Host = "smtp.example.test",
       Username = "u",
       Password = "p",
-      FromEmail = "noreply@snatcherseal.com",
-      FromName = "SnatcherSeal",
+      FromEmail = "noreply@sender.example.test",
+      FromName = "Test Sender",
     };
     SmtpTransportPolicy.Shape("T", smtp).Should().BeNull();
     smtp.FromEmailAddressIdentityArn = "";
@@ -159,8 +164,8 @@ public class SesIdentityArnTests
     {
       ["Smtp:TRANSACTIONAL:Transport"] = "Ses",
       ["Smtp:TRANSACTIONAL:Region"] = region,
-      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@snatcherseal.com",
-      ["Smtp:TRANSACTIONAL:FromName"] = "SnatcherSeal",
+      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@sender.example.test",
+      ["Smtp:TRANSACTIONAL:FromName"] = "Test Sender",
     };
     if (arn is not null)
       c["Smtp:TRANSACTIONAL:FromEmailAddressIdentityArn"] = arn;
