@@ -151,6 +151,16 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
 - `time` given: must satisfy `Accepts(booking, time)` (party pin included) **and be before its own closing cutoff**
   (re-checked again at `paying`), else 409 `slot_not_acceptable`, or
   `party_pinned` when the party is pinned to another time. Nothing moves.
+- **Same passport, any account (feature rows):** submit only checks the caller's own account (privacy rule: a quote
+  never reveals another account's bookings). So at `buying` of a feature row, zinc additionally refuses (409
+  `passenger_busy`, a hand-off code, never shown to customers) when **any** other booking of the same passport, date
+  and direction — any account — is in `Buying`, `Recovering` or `RequireManualIntervention`, holds a ticket on an
+  overlapping time, or has an unresolved fence on one. The same check guards `buying` of an ordinary row against a
+  feature row of that passport. So two attempts for one passport and overlapping trains are never in flight at once,
+  and a ticket can never be adopted by the wrong booking. Two accounts holding tickets on **different, non-overlapping**
+  trains stays possible, exactly as today.
+- **Ticket ownership is unique:** a unique index on (`BookingNumber`, `TicketNumber`) across all bookings and
+  evidence makes a second attach of the same KTMB ticket fail atomically before any settlement (capture).
 - Not `Pending` any more (taken on another time) → 409 `booking_not_pending` **for feature rows only**; an ordinary
   row keeps today's generic 409, so tin keeps releasing the seat for it exactly as today.
 - Lock order for every transition of a party booking: **user row → party row (`FOR UPDATE`) → booking row**. The wallet
@@ -215,6 +225,9 @@ treated as proof that no money moved (Pay and Complete are separate KTMB calls, 
   times during a KTMB-wallet incident; staff refund them.)
 - Uncertain Pay: tin parks as today (`recovering`, Recovering keeps the recoverer's positive reconciliation: a ticket
   found → `complete` with the item's attempt id). A miss after the grace → `manual-intervention`, never recycle.
+- The recoverer first reads zinc's evidence for the attempt (`GET machine/attempt-evidence/{id}?attemptId=`): a
+  `verified` record there is enough to complete even if tin crashed before parking the ticket. A Redis-only
+  booking-number link counts only together with the attempt's grant token.
 - Auto-complete of a fenced feature row needs **attempt-bound** evidence: the recover item of that attempt carries the
   KTMB booking and ticket numbers (the buyer got them from Complete), or the buyer's booking-number link for that
   attempt exists (`tin lib/recoverer/process.go:1013`). A passport-and-train match alone is not enough: without
@@ -273,7 +286,8 @@ One gate function, used by submit, quote, `Payment/features` and startup:
 
 `Payment/features` adds `multiSlot`, `partyTogether` and `maxSlotsPerLine` **only when on** (absent = off), so the
 flags-off answer is byte-identical to today. Turning a flag off stops
-**new** submits only; existing feature rows keep their rules (reserve, pin, fence) until they end.
+**new** submits only; existing feature rows keep their rules (reserve, pin, fence) until they end. Argon gates only the
+**pick-times UI** on the flags; existing feature bookings always render from their own row fields.
 
 Runbook (in the zinc PR's docs):
 
@@ -295,7 +309,7 @@ Runbook (in the zinc PR's docs):
 | buyer, before KTMB Pay           | Feature rows only: new `payToken`, then `machine/paying/{id}?attemptId=&payToken=` after `beginPayIntent`. 2xx → Pay. Anything else (or no answer) → withdraw the intent, do **not** Pay, release the seat, `pay-not-sent` with the same token. Ordinary rows: unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | buyer, Pay failed (feature rows) | Any Pay failure, including today's `revertPatterns` text, is uncertain: never release, `recovering` as today. Ordinary rows: unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | recoverer                        | For a fenced feature row (`payStartedAt` on the machine read): a found ticket → `complete` with the item's attempt id; a miss after the grace, or a ticket on another booking → `manual-intervention` (never `recover-revert` or `duplicate`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `offer.go` hand-off codes        | Feature rows only: 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `offer.go` hand-off codes        | Feature rows only: 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required`, `passenger_busy` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | CDC / reserver / differ          | No change: zinc's counts already merge every effective option into one row per slot.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | recoverer, durable feature queue | Feature items are routed **at enqueue** (buyer park and pay-intent promotion) to a separate `recover-feature` queue whose entries carry `bookingId` + `attemptId` in clear next to the encrypted payload. Workers claim with a lease (move into a processing sorted set scored by lease expiry, renewed by a heartbeat); any worker reclaims an expired claim atomically (retry, or dead-letter with an alert after the retry budget). An item is removed only after zinc commits the outcome (transition or `attempt-evidence`). Acknowledgement requires the claim's lease token. Tin's weaker sweeps (pay-intent drain, expiry) defer to any queued, claimed or reclaimable feature item for the same booking+attempt; zinc's fence already refuses the helium reverter. |
 | recoverer, late proof            | Before dropping an item because the booking is terminal or on another attempt, calls `machine/attempt-evidence/{id}` with what it found (§4.4).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -440,6 +454,11 @@ What it needs, and why it is not in this build:
   09:00} line until its departure passes; a confirmed cancellation unblocks it.
 - buyer `complete` of a feature row without `payToken` and without a verified record → refused.
 - flags off: `Payment/features` JSON byte-identical to today.
+- **cross-account:** a feature `buying` while another account's booking of the same passport is Buying / Recovering /
+  RMI / ticketed / fenced on an overlapping time → 409 `passenger_busy`, nothing moves; same for an ordinary `buying`
+  against such a feature row; a second attach of the same KTMB booking+ticket numbers fails (unique index).
+- recoverer completes from zinc's `verified` evidence after a crash before parking; Redis-only link without grant
+  token → parked.
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
