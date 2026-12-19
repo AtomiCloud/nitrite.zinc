@@ -75,13 +75,10 @@ public static class OptionsExtensions
       // the RAW configuration entries: a blank list item is a config error, never a quiet default
       .Validate<IConfiguration>(
         (_, cfg) =>
-          SmtpTransportPolicy.RelayLandscapesShape(
+          SmtpTransportPolicy.RelayLandscapesRawShape(
             cfg.GetSection($"{AppOption.Key}:{nameof(AppOption.SmtpRelayLandscapes)}")
-              .GetChildren()
-              .Select(x => x.Value)
-              .ToArray()
           ) is null,
-        "Option App:SmtpRelayLandscapes entries must be lowercase landscape names (blank entries are not allowed)"
+        "Option App:SmtpRelayLandscapes must be a list of lowercase landscape names (no scalar, no blank or non-indexed entries)"
       );
 
     // Register Brand Options (name, domain, contact details, sender, logo, legal entity)
@@ -220,7 +217,8 @@ public static class OptionsExtensions
         "Smtp hosts must be loopback catchers and Ses is not allowed outside a relay landscape (App:SmtpRelayLandscapes, see SmtpTransportPolicy)"
       );
 
-    SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
+    lock (Utils.OptionSchemaGate)
+      SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
 
     return services;
   }

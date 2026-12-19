@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Mail;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
 
 namespace App.StartUp.Options;
 
@@ -29,6 +30,19 @@ public static class SmtpTransportPolicy
       : configured.All(x => x is not null && Regex.IsMatch(x, RelayLandscapePattern))
         ? null
         : $"App:SmtpRelayLandscapes entries must be lowercase landscape names matching {RelayLandscapePattern}";
+
+  // The raw configuration shape of App:SmtpRelayLandscapes: the binder silently drops null/blank list items
+  // and binds a scalar or a non-indexed mapping to nothing/something unexpected (falling back to the default),
+  // so the raw section is checked too. Unset (no value, no children) is valid.
+  public static string? RelayLandscapesRawShape(IConfigurationSection section)
+  {
+    if (!string.IsNullOrEmpty(section.Value))
+      return "App:SmtpRelayLandscapes must be a list, not a single value (use App:SmtpRelayLandscapes:0)";
+    var children = section.GetChildren().ToArray();
+    if (children.Any(c => !int.TryParse(c.Key, out var i) || i < 0 || c.GetChildren().Any()))
+      return "App:SmtpRelayLandscapes must be a list of plain entries (indexed 0, 1, ...)";
+    return RelayLandscapesShape(children.Select(c => c.Value).ToArray());
+  }
 
   public static bool IsLoopbackHost(string? host) =>
     !string.IsNullOrWhiteSpace(host)

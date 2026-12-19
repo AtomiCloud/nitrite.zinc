@@ -20,8 +20,8 @@ public class SmtpRelayLandscapeTests
     {
       Transport = "Ses",
       Region = "ap-southeast-1",
-      FromEmail = "noreply@snatcherseal.com",
-      FromName = "SnatcherSeal",
+      FromEmail = "noreply@sender.example.test",
+      FromName = "Test Sender",
     };
 
   private static SmtpOption Relay() =>
@@ -31,8 +31,8 @@ public class SmtpRelayLandscapeTests
       Port = 587,
       Username = "u",
       Password = "p",
-      FromEmail = "noreply@snatcherseal.com",
-      FromName = "SnatcherSeal",
+      FromEmail = "noreply@sender.example.test",
+      FromName = "Test Sender",
     };
 
   private static bool Ok(SmtpOption o, string landscape, string[]? relay) =>
@@ -125,8 +125,8 @@ public class SmtpRelayLandscapeTests
     {
       ["Smtp:TRANSACTIONAL:Transport"] = "Ses",
       ["Smtp:TRANSACTIONAL:Region"] = "ap-southeast-1",
-      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@snatcherseal.com",
-      ["Smtp:TRANSACTIONAL:FromName"] = "SnatcherSeal",
+      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@sender.example.test",
+      ["Smtp:TRANSACTIONAL:FromName"] = "Test Sender",
     };
 
   // a complete, otherwise-valid App section, so a failure can only come from the key under test
@@ -188,8 +188,8 @@ public class SmtpRelayLandscapeTests
       ["Smtp:TRANSACTIONAL:Port"] = "1025",
       ["Smtp:TRANSACTIONAL:Username"] = "u",
       ["Smtp:TRANSACTIONAL:Password"] = "p",
-      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@snatcherseal.com",
-      ["Smtp:TRANSACTIONAL:FromName"] = "SnatcherSeal",
+      ["Smtp:TRANSACTIONAL:FromEmail"] = "noreply@sender.example.test",
+      ["Smtp:TRANSACTIONAL:FromName"] = "Test Sender",
     };
     using var sp = Startup(c);
     var thrown = Assert.Throws<OptionsValidationException>(() => sp.GetRequiredService<IOptions<AppOption>>().Value);
@@ -203,6 +203,9 @@ public class SmtpRelayLandscapeTests
   [InlineData("[\"\"]")]
   [InlineData("[pikachu, null]")]
   [InlineData("[\"Pikachu\"]")]
+  [InlineData("pikachu")]
+  [InlineData("{target: pikachu}")]
+  [InlineData("[[pikachu]]")]
   public void Startup_rejects_blank_yaml_list_items_that_the_binder_would_drop(string yamlList)
   {
     var yaml = $"App:\n  SmtpRelayLandscapes: {yamlList}\n";
