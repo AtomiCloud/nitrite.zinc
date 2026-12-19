@@ -77,8 +77,8 @@ Words used below:
 - **Effective options** = `{party.PinnedTime}` when the booking's party is pinned, else `SlotOptions`, else `{Time}`.
   The one predicate `Accepts(booking, t)` = `t ∈ effective options` is shared by reserve, counts, queue position and
   `buying` (one EF expression, like `BookingQueue.AheadOf`).
-- **Deadline time** = `party.PinnedTime` when pinned, else `LastSlotTime`, else `Time`. Used for "ended unfulfilled"
-  (refund) and recovery's departure rule.
+- **Deadline time** = `LastSlotTime`, else `Time` — the latest **requested** departure, never the pin (a pin can still
+  lift, which would re-open a later time). Used for "ended unfulfilled" (refund) and recovery's departure rule.
 
 - **Requested times** = `SlotOptions`, else `{Time}` as submitted. Immutable. Used only for duplicate admission (§4.1).
 
@@ -159,7 +159,7 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   hash(`PassportKey`, date, direction) — in the one lock order **user → party → passport → booking**, then re-reads
   with a fresh snapshot (read committed, like submit-lines' slot locks) and refuses (409 `passenger_busy`, a hand-off
   code, never shown to customers) when **any** other booking of that passport, date and direction — any account — on
-  an overlapping time:
+  an overlapping time (overlap = intersection of the immutable **requested** time sets, for pinned parties too):
   - is `Buying`, `Recovering` or `RequireManualIntervention`, or holds a ticket, or has an unresolved fence; or
   - is an **ordinary** row without a booking number that ever entered `Buying` (`LastBuyingAt` set) — in any
     status, incl. recycled `Pending` and ended rows — while its departure has not passed (an ordinary row has no
@@ -292,12 +292,14 @@ treated as proof that no money moved (Pay and Complete are separate KTMB calls, 
   calls `POST machine/attempt-evidence/{id}` and waits for its 2xx before acknowledging the item — no status guard,
   append-only, deduplicated against the ticket already recorded on the booking, stores booking/ticket numbers with the
   attempt id and train, raises an ops alert, marks the row's party as "unreconciled" — and only then applies its
-  usual terminal-state drop. Zinc never changes status or voids a charge for it. With the fence this cannot happen in
+  usual terminal-state drop. The "unreconciled" marker clears at the fence sweep (latest requested departure passed);
+  the evidence is kept. Same-attempt evidence arriving after an `acceptLoss` refund is just recorded under the existing
+  fence. Zinc never changes status or voids a charge for it. With the fence this cannot happen in
   normal operation; it is a tripwire that keeps evidence.
 
 ### 4.5 Ending unfulfilled bookings
 
-- `RefundList` selects `Pending` rows whose **deadline time** has passed (`coalesce(pin, LastSlotTime, Time)`).
+- `RefundList` selects `Pending` rows whose **deadline time** has passed (`coalesce(LastSlotTime, Time)`).
 - `Refund(id)` of a **feature row** re-checks the deadline inside its transaction under the same user → party →
   booking locks, so a pin change cannot race it. Ordinary rows: unchanged.
 - Recovery's `Departure` rule uses the deadline time for a `Pending`/`Recovering` multi-slot booking; tin still scans
@@ -332,9 +334,11 @@ Runbook (in the zinc PR's docs):
 1. Deploy zinc with all flags off; wait until every zinc replica runs it (old and new pods may overlap only while no
    feature row can exist).
 2. Deploy tin; `buyer.slotAware: true`; confirm tin logs "slot-aware mode on" (capabilities seen).
-3. Run the PassportKey backfill, turn the database passport guard on, set `SlotAwareBuyerConfirmed`, then the two
+3. After every old zinc writer is gone, re-run the `KtmbTickets` ownership backfill over every identifier-bearing
+   status and require full coverage.
+4. Run the PassportKey backfill, turn the database passport guard on, set `SlotAwareBuyerConfirmed`, then the two
    flags.
-4. Rolling back tin or zinc: flags off, wait until `GET Booking/admin/multi-slot-drain` is empty — it lists feature rows (multi-slot **or** party-only) that are active, hold an unresolved fence, carry unreconciled stale proof, or are `Terminated` without a confirmed cancellation — then roll back.
+5. Rolling back tin or zinc: flags off, wait until `GET Booking/admin/multi-slot-drain` is empty — it lists feature rows (multi-slot **or** party-only) that are active, hold an unresolved fence, carry unreconciled stale proof, or are `Terminated` without a confirmed cancellation — then roll back.
 
 ## 5. Tin changes
 
@@ -442,8 +446,9 @@ What it needs, and why it is not in this build:
   the pin, §7.1).
 - **Admin:** booking table shows "08:30 (+2)" with a tooltip of all times and the party id; detail shows all accepted
   times, the attempt time, whether pay started, the party pin and members. A pay-started feature row in RMI offers
-  only "complete with ticket" or "end it (refund / cancel)" after "I checked KTMB for <attempt time>: no ticket"
-  (`acceptLoss`); never "re-open". Filters: `multiSlot=true`, `partyId`.
+  only "complete with ticket" or "refund anyway" with the acknowledgement "a KTMB ticket for <attempt time> may still
+  exist; we keep this passenger blocked from other times until <latest requested time>" (`acceptLoss`); never
+  "re-open". Filters: `multiSlot=true`, `partyId`.
 
 ## 10. Tests
 
