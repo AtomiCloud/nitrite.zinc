@@ -127,7 +127,7 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 
 ### 4.2 Machine reads
 
-- Every expanded option is filtered by its own departure cutoff (the same closing buffer tin uses) before it is counted or matched in reserve; an option past its cutoff simply stops counting.
+- Every **expanded feature option** is filtered by its own departure cutoff (the same closing buffer tin uses) before it is counted or matched in reserve; an option past its cutoff simply stops counting. Ordinary rows keep today's exact counts/reserve queries (snapshot-tested).
 - `GET machine/counts` and `GET counts/{dir}/{date}`: ordinary rows keep today's query exactly (`SlotOptions IS NULL`
   and `PartyId IS NULL`, group by `Time`, same `Pickable`). A second query reads pending multi-slot/party rows (same
   `Pickable`) and adds 1 to each effective option. The two are **merged into one row per (direction, date, time)**
@@ -153,8 +153,8 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   (re-checked again at `paying`), else 409 `slot_not_acceptable`, or
   `party_pinned` when the party is pinned to another time. Nothing moves.
 - **Same passport, any account (feature rows):** submit only checks the caller's own account (privacy rule: a quote
-  never reveals another account's bookings). So every `buying` of a feature row, and every `buying` of an ordinary
-  row whose passport has a live feature row, takes a **passport lock** — a transaction advisory lock on
+  never reveals another account's bookings). So **every** final Pending → Buying transition — feature and ordinary, wallet and card (`AuthorizeAndStartBuying`) —
+  takes a **passport lock** whenever `SlotAwareBuyerConfirmed` is on — a transaction advisory lock on
   hash(`PassportKey`, date, direction) — in the one lock order **user → party → passport → booking**, then re-reads
   with a fresh snapshot (read committed, like submit-lines' slot locks) and refuses (409 `passenger_busy`, a hand-off
   code, never shown to customers) when **any** other booking of that passport, date and direction — any account — on
@@ -164,16 +164,24 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
     status, incl. recycled `Pending` and ended rows — while its departure has not passed (an ordinary row has no
     fence, so a reverted ordinary attempt may still have a Pay in flight).
     Two concurrent claims for one passport therefore serialize on the passport lock, and a ticket can never be adopted by
-    the wrong booking. Two accounts holding tickets on **different, non-overlapping** trains stays possible, as today.
+    the wrong booking. The guard is evaluated only **after** the lock is held, so an ordinary claim racing a new feature
+    submit of another account still serializes. For ordinary-vs-ordinary pairs the guard never refuses (today's
+    behaviour); the lock only orders them. Two accounts holding tickets on **different, non-overlapping** trains stays
+    possible, as today.
 - **`PassportKey`** = a keyed hash (HMAC, server secret) of the normalized passport number, stored on every booking at
   submit. Erasure blanks the passport but keeps `PassportKey` until the booking's protection ends (latest requested
   departure passed and no unresolved fence), then a sweep clears it. The guard and the passport lock use only
-  `PassportKey`, so erasure cannot open a hole.
-- **Ticket ownership is one table:** `KtmbTickets(BookingNumber, TicketNumber) PK, BookingId, AttemptId,
-CreatedAt`. Completion and `verified` evidence **claim** the row (insert, or confirm the same owner) in the same
-  transaction, before any capture; a second owner fails atomically. Evidence and completion by the same owner coexist.
-  The migration backfills it from `Completed`/`Terminated` bookings; pre-existing duplicates (if any) are logged and
-  left unclaimed, and a feature completion against an unclaimed duplicate is refused for staff to resolve.
+  `PassportKey`, so erasure cannot open a hole. From this release every new booking (ordinary too) gets a key.
+  **Backfill before activation:** a job keys every existing booking whose departure has not passed; zinc honours
+  `SlotAwareBuyerConfirmed` only once the job reports zero un-keyed protected rows. Rows already erased before the
+  backfill (blank passport, departure not passed) cannot be keyed: while any exists on a date+direction, feature
+  claims on that date+direction are refused (`passenger_busy`) until it departs.
+- **Ticket ownership is one table:** `KtmbTickets(BookingNumber, TicketNumber, BookingId, AttemptId, Ambiguous,
+CreatedAt)`, written under an advisory lock on the ticket key in the same transaction as completion or `verified`
+  evidence, before any capture. **Ordinary-vs-ordinary keeps today's behaviour:** a second ordinary owner is recorded
+  with `Ambiguous = true`, never refused. A **feature** claim fails atomically whenever any other owner (incl. an
+  ambiguous one) exists; the same owner's evidence and completion coexist. The migration backfills from
+  `Completed`/`Terminated` bookings (duplicates recorded as ambiguous).
 - Not `Pending` any more (taken on another time) → 409 `booking_not_pending` **for feature rows only**; an ordinary
   row keeps today's generic 409, so tin keeps releasing the seat for it exactly as today.
 - Lock order for every transition of a party or feature booking: **user row → party row (`FOR UPDATE`) → passport
@@ -478,6 +486,12 @@ What it needs, and why it is not in this build:
   erasure of a fenced/completed row keeps `PassportKey` and the guard still holds.
 - ticket ownership: second owner of the same KTMB booking+ticket refused before capture; owner's evidence + completion
   coexist; backfill leaves pre-existing duplicates unclaimed.
+- ordinary claim racing another account's new feature submit for the same passport (two connections) → never both
+  Buying on overlapping trains; ordinary-vs-ordinary claims never refused by the guard.
+- PassportKey backfill: un-keyed protected rows block `SlotAwareBuyerConfirmed`; an erased-before-backfill row blocks
+  feature claims on its date+direction until departure.
+- second ordinary owner of a KTMB ticket → recorded ambiguous, completion still succeeds as today; feature claim with
+  any other owner → refused.
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
