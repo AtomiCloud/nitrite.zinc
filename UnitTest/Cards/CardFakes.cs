@@ -97,9 +97,8 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       return Task.FromResult(
         (Result<IReadOnlyList<SavedCard>>)new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "db down")
       );
-    return Task.FromResult(
-      ((IReadOnlyList<SavedCard>)this.Cards.Where(x => x.UserId == userId && x.CreatedAt > since).OrderBy(x => x.CreatedAt).ToList()).ToResult()
-    );
+    IReadOnlyList<SavedCard> window = [.. this.Cards.Where(x => x.UserId == userId && x.CreatedAt > since).OrderBy(x => x.CreatedAt)];
+    return Task.FromResult(window.ToResult());
   }
 
   public readonly HashSet<string> UnregisteredUsers = [];
