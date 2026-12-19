@@ -61,7 +61,8 @@ public class WholeCentsMoneyInputTests
     SubCentError(new CostPolicyReqValidator(), Policy(a, isPercentage: false), "Amount").Should().BeFalse();
   }
 
-  // a percentage is not money: 12.345% is a valid rule (the charge it produces is rounded to cents)
+  // a percentage is not money, so 12.345% is a valid rule. (A percentage priority fee and cost policy are rounded
+  // to cents when applied; a percentage discount is not yet: computed prices keep 8 decimals, a tracked follow-up.)
   [Fact]
   public void PercentagesAreNotHeldToWholeCents()
   {

@@ -65,7 +65,8 @@ public class DiscountRecordReqValidator : AbstractValidator<DiscountRecordReq>
       .Must(x => !PiiText.LooksPersonal(x))
       .WithMessage("Description must not contain an email address or a phone / ID number");
     this.RuleFor(x => x.Amount).NotNull().GreaterThanOrEqualTo(0);
-    // a flat discount is taken off as typed (a percentage one is rounded to cents)
+    // a flat discount is taken off as typed. A percentage is not money; NOTE the price it produces is NOT
+    // rounded to cents today (computed prices keep 8 decimals: 50% of 14.01 = 7.005), a tracked follow-up
     this.RuleFor(x => x.Amount).WholeCents().When(x => x.Type == "Flat");
     this.RuleFor(x => x.Type).NotNull().DiscountTypeValid();
     // slot matchers mirror the cost policy API (null = wildcard)
