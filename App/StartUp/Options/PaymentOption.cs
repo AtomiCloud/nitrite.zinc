@@ -39,7 +39,8 @@ public class AirwallexOption : IValidatableObject
   // account) or "live" (serving landscape + AllowLive). Must match the endpoint.
   public string Binding { get; set; } = string.Empty;
 
-  // the coordinate that owns the binding; must equal App:Landscape
+  // the coordinate that owns the binding. Unset/empty = App:Landscape (default); an explicit value must
+  // still equal App:Landscape (AirwallexEndpointPolicy), so a wrong value fails closed
   public string TargetLandscape { get; set; } = string.Empty;
 
   public string BaseAddress { get; set; } = string.Empty;
