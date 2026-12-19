@@ -21,6 +21,8 @@ public class BookingRepoProxy : DispatchProxy
   public BookStatus? LastStatus;
   public Action? OnGet;
   public bool GetFails;
+  public int ResolveCalls;
+  public Result<Unit> ResolveResult = new Unit();
 
   protected override object? Invoke(MethodInfo? m, object?[]? args)
   {
@@ -36,6 +38,9 @@ public class BookingRepoProxy : DispatchProxy
       case "CheckFeatureCompletion":
       case "RecomputeParty":
         return Task.FromResult(new Unit().ToResult());
+      case "ResolveKtmbNotPaid":
+        this.ResolveCalls++;
+        return Task.FromResult(this.ResolveResult);
       case "StartBuying":
         return this.Invoke(typeof(IBookingRepository).GetMethod("Update"),
           [null, args![0], new BookingStatus { Status = BookStatus.Buying, CompletedAt = null }, null, null]);

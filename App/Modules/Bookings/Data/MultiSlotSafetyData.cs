@@ -103,3 +103,27 @@ public class BookingAttemptEvidenceData
   // fence sweep clears it after the latest requested departure; the evidence row itself is kept forever
   public bool Unreconciled { get; set; }
 }
+
+// Append-only audit trail of "did KTMB take our money?" for one buy attempt of a feature row: one line per check tin
+// makes, plus the line a proven not-paid resolution writes. A database trigger refuses every UPDATE, DELETE and
+// TRUNCATE. The booking cannot be deleted while a line exists (Restrict, like the attempt evidence).
+public class BookingPaymentCheckData
+{
+  public Guid Id { get; set; }
+
+  public Guid BookingId { get; set; }
+
+  public Guid AttemptId { get; set; }
+
+  public DateTime CheckedAt { get; set; }
+
+  [MaxLength(32)]
+  public string Outcome { get; set; } = string.Empty;
+
+  [MaxLength(64)]
+  public string Reason { get; set; } = string.Empty;
+
+  // a JSON object of at most 4096 bytes
+  [Column(TypeName = "jsonb")]
+  public string Detail { get; set; } = "{}";
+}

@@ -104,6 +104,9 @@ public class MainDbContext(
 
   public DbSet<BookingAttemptEvidenceData> BookingAttemptEvidence { get; set; }
 
+  // append-only audit of every KTMB payment check of a feature row's buy attempt (a DB trigger blocks UPDATE/DELETE)
+  public DbSet<BookingPaymentCheckData> BookingPaymentChecks { get; set; }
+
   // admin "check our KTMB account" requests + tin's answers
   public DbSet<BookingKtmbCheckData> BookingKtmbChecks { get; set; }
 
@@ -248,6 +251,10 @@ public class MainDbContext(
     // append-only, and this foreign key keeps the booking it refers to.
     // Personal-data erasure stays available without removing the evidence.
     evidence.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+    var paymentCheck = modelBuilder.Entity<BookingPaymentCheckData>();
+    paymentCheck.HasIndex(x => new { x.BookingId, x.AttemptId, x.CheckedAt });
+    // Same delete rule as the attempt evidence: the audit trail keeps its booking.
+    paymentCheck.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
 
     var submission = modelBuilder.Entity<BookingSubmissionData>();
     submission.HasIndex(x => new { x.UserId, x.IdempotencyKey }).IsUnique();

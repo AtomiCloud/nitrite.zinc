@@ -34,6 +34,17 @@ public class BookingOption
   // how often the multi-slot safety sweep runs (fence resolution, unreconciled markers, passport-key retention)
   [Range(1, 1440)] public int SafetySweepMinutes { get; set; } = 5;
 
+  // POST Booking/machine/ktmb-not-paid: tin's KTMB-proof-backed resolution that reopens a fenced, unclear (Recovering)
+  // feature row as Pending. Off = 409 feature_disabled and nothing changes. Staging first; production stays off until
+  // the owner enables it.
+  public bool KtmbNotPaidEnabled { get; set; } = false;
+
+  // the not-paid resolution is refused (409 past_cutoff) when the attempt's train departs within this many minutes
+  [Range(0, 1440)] public int KtmbNotPaidDepartureBufferMinutes { get; set; } = 15;
+
+  // ... and (409 past_cutoff) when more than this many hours passed since the attempt's pay fence started
+  [Range(1, 720)] public int KtmbNotPaidMaxHours { get; set; } = 24;
+
   public const int MinPassportKeySecretLength = 32;
 
   public bool PassportKeyConfigured() =>

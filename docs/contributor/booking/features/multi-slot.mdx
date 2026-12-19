@@ -88,6 +88,7 @@ After the quote passes: one `BookingParties` row is inserted (raw SQL, `CreatePa
 - A locked, unfenced `Pending` booking can be refunded without an attempt id once its latest requested departure has passed. An explicitly supplied attempt id must match. Both the legacy refunder and the machine refund route support this deadline sweep.
 - Requested trains and the protected passenger identity cannot be edited after submission. Cancel and rebook instead. Feature rows are retained as safety records; hard deletion is refused.
 - `pay-not-sent` refuses an attempt once any ticket evidence for it has been recorded, including an observation. Staff can resolve the parked request without reopening it for another train.
+- Tin writes every KTMB payment check of an unclear attempt to an append-only audit trail (`POST /machine/payment-check/{id}`; staff read it with `GET /Booking/{id}/payment-checks`). Only when the KTMB wallet is proven unchanged, the hold has expired and the ticket list stayed clean, and no ticket evidence of any kind and no `paid` / `money_taken` payment check exists for the attempt, `POST /machine/ktmb-not-paid/{id}` reopens the fenced `Recovering` row as `Pending` and voids that attempt's authorisation. It is behind `Booking:KtmbNotPaidEnabled` (default `false`: 409 `feature_disabled`); any evidence means 409 `evidence_exists` and a human decides. See [robot endpoints](../surfaces/robot-endpoints.mdx).
 
 ## Tests
 

@@ -377,6 +377,42 @@ namespace App.Migrations
                     b.ToTable("BookingParties");
                 });
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingPaymentCheckData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId", "AttemptId", "CheckedAt");
+
+                    b.ToTable("BookingPaymentChecks");
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingStatData", b =>
                 {
                     b.Property<int>("Cancelled")
@@ -2332,6 +2368,15 @@ namespace App.Migrations
                     b.HasOne("App.Modules.Users.Data.UserData", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingPaymentCheckData", b =>
+                {
+                    b.HasOne("App.Modules.Bookings.Data.BookingData", null)
+                        .WithMany()
+                        .HasForeignKey("BookingId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

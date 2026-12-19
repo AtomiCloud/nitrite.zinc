@@ -1360,6 +1360,22 @@
           "minimum": 1,
           "maximum": 1440,
           "default": 5
+        },
+        "KtmbNotPaidEnabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "KtmbNotPaidDepartureBufferMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "default": 15
+        },
+        "KtmbNotPaidMaxHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 720,
+          "default": 24
         }
       }
     },
