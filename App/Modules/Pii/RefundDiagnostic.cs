@@ -13,6 +13,8 @@ public static partial class RefundDiagnostic
 
   private const string Unreachable = "Airwallex could not be reached (network error or timeout)";
   private const string SeeLogs = "Airwallex refund creation failed (see API logs)";
+  // AirwallexRefundGateway: a sub-cent or non-positive amount, refused before anything was sent (fixed text)
+  public const string NotWholeCents = "Refund amount is not in whole cents (not sent)";
 
   [GeneratedRegex(@"^Airwallex rejected the refund \(HTTP ([1-5][0-9]{2})(?:, ([a-z_]{1,64}))?\)")]
   private static partial Regex Rejected();
@@ -21,7 +23,7 @@ public static partial class RefundDiagnostic
   {
     if (string.IsNullOrEmpty(stored))
       return stored;
-    if (stored is Unreachable or SeeLogs)
+    if (stored is Unreachable or SeeLogs or NotWholeCents)
       return stored;
     var m = Rejected().Match(stored);
     if (!m.Success)

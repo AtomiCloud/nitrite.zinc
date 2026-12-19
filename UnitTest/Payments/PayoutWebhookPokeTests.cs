@@ -480,7 +480,11 @@ public class PayNowPhoneRoutingTests
     var gw = new AirwallexRefundGateway(new AirWallexClient(new Factory(h), auth, NullLogger<AirWallexClient>.Instance));
     var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
     var r = await gw.CreateRefund(new RefundRequest { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount });
-    r.FailureOrDefault().Should().BeOfType<RefundCreateFailedException>();
+    r.FailureOrDefault().Should().BeOfType<RefundCreateFailedException>()
+      .Which.Diagnostic.Should().Be(App.Modules.Pii.RefundDiagnostic.NotWholeCents);
+    // staff see the fixed refusal, not "details hidden"
+    App.Modules.Pii.RefundDiagnostic.Safe(((RefundCreateFailedException)r.FailureOrDefault()!).Diagnostic)
+      .Should().Be(App.Modules.Pii.RefundDiagnostic.NotWholeCents);
     h.Called.Should().Be(0);
     auth.Calls.Should().Be(0);
   }
