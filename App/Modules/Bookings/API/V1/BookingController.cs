@@ -481,13 +481,16 @@ public class BookingController(
   public async Task<ActionResult<BookingPrincipalRes>> Reserve(
     [FromRoute] ReserveBookingQuery query,
     // bookings already offered for this seat (declined / not sent): repeat ?exclude=<id> up to 20 times
-    [FromQuery] Guid[]? exclude = null
+    [FromQuery] Guid[]? exclude = null,
+    // slot-aware tin: also offer multi-slot / party bookings that accept this time. Without it they are invisible, so an
+    // old tin can never claim one
+    [FromQuery] bool slotAware = false
   )
   {
     var book = await reserveBookingQueryValidator
       .ValidateAsyncResult(query, "Invalid ReserveBookingQuery")
       .ThenAwait(q =>
-        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime(), (exclude ?? []).Take(20).ToArray())
+        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime(), (exclude ?? []).Take(20).ToArray(), slotAware)
       )
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
@@ -754,6 +757,10 @@ public class BookingController(
   {
     return this.CountStatus();
   }
+
+  // what this zinc build supports, for tin's slot-aware mode switch: tin turns it on only while BOTH are true
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine/capabilities")]
+  public ActionResult<BookingCapabilitiesRes> MachineCapabilities() => new BookingCapabilitiesRes(true, true);
 
   [Authorize, HttpGet("counts/{Direction}/{Date}")]
   public async Task<ActionResult<IEnumerable<BookingCountRes>>> CountStatus(

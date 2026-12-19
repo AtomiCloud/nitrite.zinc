@@ -36,6 +36,8 @@ public static class BookingMapper
 
   public static BookingPrincipalRes ToRes(this BookingPrincipal p)
   {
+    // multi-slot / party bookings only: every new field stays null (so OMITTED from the JSON) for an ordinary booking
+    var feature = MultiSlotBooking.IsFeature(p);
     return new BookingPrincipalRes(
       p.Id,
       p.UserId,
@@ -53,9 +55,17 @@ public static class BookingMapper
       p.RecoveryRetries,
       p.Status.FirstRecoveringAt.ToUtc(),
       p.PaymentMethod switch { PaymentMethod.Card => "card", PaymentMethod.PayNow => "paynow", _ => "wallet" },
-      p.PaymentAttemptId,
+      // a feature row's attempt id is its BuyAttemptId on every read (card: the charge id); ordinary rows keep today's
+      feature ? p.BuyAttemptId ?? p.PaymentAttemptId : p.PaymentAttemptId,
       p.PaymentAttemptUncertain,
-      p.PaymentAttemptUncertainAt
+      p.PaymentAttemptUncertainAt,
+      SlotOptions: feature ? p.SlotOptions?.Select(t => t.ToStandardTimeFormat()).ToArray() : null,
+      PartyId: feature ? p.PartyId : null,
+      AcceptedTimes: feature ? p.AcceptedTimes?.Select(t => t.ToStandardTimeFormat()).ToArray() : null,
+      PayStartedAt: feature ? p.PayStartedAt.ToUtc() : null,
+      PartyPinnedTime: feature ? p.PartyPinnedTime?.ToStandardTimeFormat() : null,
+      DeadlineTime: feature ? (p.LastSlotTime ?? p.Record.Time).ToStandardTimeFormat() : null,
+      FenceResolvedAt: feature ? p.FenceResolvedAt.ToUtc() : null
     );
   }
 
@@ -84,7 +94,14 @@ public static class BookingMapper
     );
 
   public static BookingQueuePositionRes ToRes(this BookingQueuePosition p) =>
-    new(p.Status.ToRes(), p.Position, p.Total, p.PriorityTotal, p.NormalTotal);
+    new(
+      p.Status.ToRes(),
+      p.Position,
+      p.Total,
+      p.PriorityTotal,
+      p.NormalTotal,
+      p.Slots?.Select(s => new BookingQueueSlotRes(s.Time.ToStandardTimeFormat(), s.Position, s.Total)).ToArray()
+    );
 
   public static BookingTicketHealthRes ToRes(this BookingTicketHealth h) =>
     new(h.HasRef, h.RefValid);
@@ -398,6 +415,8 @@ public static class BookingMapper
           ? DateTimeOffset.UtcNow.AddMinutes(-query.StuckForMinutes.Value)
           : null,
       MissingTicket = query.MissingTicket,
+      MultiSlot = query.MultiSlot,
+      PartyId = query.PartyId,
       Sort = query.SortBy?.ToBookingSort(),
       Limit = query.Limit ?? 20,
       Skip = query.Skip ?? 0,

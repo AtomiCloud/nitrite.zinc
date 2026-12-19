@@ -192,6 +192,19 @@ public class BookingService(
     return repo.Reserve(direction, date, time, exclude);
   }
 
+  // slotAware: also the multi-slot / party bookings that accept this time, but only while the time is before its
+  // closing cutoff (applied in the repository predicate to feature bookings only; ordinary bookings never hidden)
+  public Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude,
+    bool slotAware
+  )
+  {
+    return repo.Reserve(direction, date, time, exclude, slotAware, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
+  }
+
   // This marks the ticket in the buying status. Guarded and wrapped in a
   // transaction like the recovery transitions: the buyer only ever drives a
   // 'Pending' booking into 'Buying', so a blind write here (from a stale
@@ -1676,7 +1689,7 @@ public class BookingService(
 
     logger.LogInformation("Get booking count after {Date} {Time}", dateNow, timeNow);
 
-    return repo.Count(dateNow, timeNow, null, null);
+    return repo.Count(dateNow, timeNow, null, null, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
   }
 
   public Task<Result<IEnumerable<BookingCount>>> Count(BookingCountSearch query)
@@ -1688,7 +1701,7 @@ public class BookingService(
 
     logger.LogInformation("Get booking count after {Date} {Time}", dateNow, timeNow);
 
-    return repo.Count(dateNow, timeNow, query.Date, query.Direction);
+    return repo.Count(dateNow, timeNow, query.Date, query.Direction, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
   }
 
   private static bool IsCard(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Card;

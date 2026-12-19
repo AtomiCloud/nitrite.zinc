@@ -5,6 +5,37 @@ namespace Domain.Booking;
 
 public interface IBookingRepository
 {
+  // These reads acquire the shared transition locks before reading mutable
+  // state. A non-database repository has no concurrency boundary to acquire.
+  Task<Result<Booking?>> GetForTransition(string? userId, Guid id) => this.Get(userId, id);
+
+  Task<Result<Unit>> CheckBuying(Guid id, TimeOnly? time, DateTimeOffset now) =>
+    Task.FromResult(new Unit().ToResult());
+
+  Task<Result<BookingPrincipal?>> StartBuying(Guid id, TimeOnly? time, Guid attemptId) =>
+    this.Update(null, id, new BookingStatus { Status = BookStatus.Buying, CompletedAt = null }, null, null);
+
+  Task<Result<Unit>> RecomputeParty(Guid id) => Task.FromResult(new Unit().ToResult());
+
+  Task<Result<bool>> RecomputePartyChanged(Guid id) =>
+    this.RecomputeParty(id).Then(_ => false, Errors.MapNone);
+
+  Task<Result<BookingPrincipal?>> WritePayFence(Guid id, Guid attemptId, Guid payToken, DateTimeOffset now) =>
+    Task.FromResult<Result<BookingPrincipal?>>(new NotSupportedException());
+
+  Task<Result<Unit>> ClearPayFence(Guid id, Guid attemptId, Guid payToken) =>
+    Task.FromResult<Result<Unit>>(new NotSupportedException());
+
+  Task<Result<Unit>> CheckFeatureCompletion(Guid id, TimeOnly? train, string bookingNo,
+    string ticketNo, Guid? attemptId, Guid? payToken, bool machine) => Task.FromResult(new Unit().ToResult());
+
+  Task<Result<BookingAttemptEvidence>> RecordAttemptEvidence(Guid id, Guid attemptId,
+    Guid? payToken, BookingAttemptEvidenceRequest request) =>
+    Task.FromResult<Result<BookingAttemptEvidence>>(new NotSupportedException());
+
+  Task<Result<IReadOnlyList<BookingAttemptEvidence>>> AttemptEvidence(Guid id, Guid attemptId) =>
+    Task.FromResult<Result<IReadOnlyList<BookingAttemptEvidence>>>(Array.Empty<BookingAttemptEvidence>());
+
   // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction
   // must not decide on the previous attempt's snapshot); a repository without a cache has nothing to drop
   void ForgetTracked() { }
@@ -66,6 +97,19 @@ public interface IBookingRepository
     TimeOnly time,
     IReadOnlyCollection<Guid> exclude
   ) => this.Reserve(direction, date, time);
+
+  // slotAware=false: ordinary bookings only (a multi-slot or party booking is invisible, so an old buyer never claims
+  // one). slotAware=true: every booking that ACCEPTS this time (party pin, else its options, else its own time).
+  // featureAfterSgt (Singapore wall clock = now + closing buffer): a multi-slot / party booking is offered only while
+  // this time's departure is strictly after it; ordinary bookings are never affected (null = no cutoff).
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude,
+    bool slotAware,
+    DateTime? featureAfterSgt = null
+  ) => this.Reserve(direction, date, time, exclude);
 
   // priority bookings currently queued (Pending/Buying/Recovering) in the
   // timeslot — the numerator SlotCap is checked against
@@ -141,4 +185,15 @@ public interface IBookingRepository
     DateOnly? filterDate,
     TrainDirection? filterDirection
   );
+
+  // Count plus the pending multi-slot / party bookings: each is counted once per effective option whose departure is
+  // strictly after featureAfterSgt (Singapore wall clock = now + the closing buffer), merged into ONE row per
+  // (direction, date, time) with the ordinary count. Ordinary bookings keep the plain query above exactly.
+  Task<Result<IEnumerable<BookingCount>>> Count(
+    DateOnly date,
+    TimeOnly time,
+    DateOnly? filterDate,
+    TrainDirection? filterDirection,
+    DateTime? featureAfterSgt
+  ) => this.Count(date, time, filterDate, filterDirection);
 }
