@@ -192,14 +192,37 @@ public class CostServiceMaterializeTests
       .Be(m.Final, "base + policies - discounts = final");
   }
 
-  [Fact]
-  public async Task Final_is_normalized_to_the_eight_decimals_persisted_by_wallets()
+  // the final price is whole cents (banker's rounding, as the percentage policy lines): it is what the
+  // quote shows, the quote token carries and card, wallet and PayNow reserve, charge and refund
+  [Theory]
+  [InlineData("14.01", "0.5", "7.00")] // 7.005 -> 7.00 (ties to even)
+  [InlineData("14.03", "0.5", "7.02")] // 7.015 -> 7.02 (ties to even)
+  [InlineData("14.05", "0.5", "7.02")] // 7.025 -> 7.02
+  [InlineData("10", "0.33", "6.70")]
+  [InlineData("14", "0.123", "12.28")] // 12.278
+  [InlineData("15.12345678", "0.12345678", "13.26")] // a legacy sub-cent base still prices in cents
+  public async Task Final_is_whole_cents(string baseCost, string fraction, string final)
   {
-    var service = Make(15.12345678m, discounts: [PercentageDiscountForEveryone(0.12345678m)]);
+    var inv = System.Globalization.CultureInfo.InvariantCulture;
+    var service = Make(decimal.Parse(baseCost, inv), discounts: [PercentageDiscountForEveryone(decimal.Parse(fraction, inv))]);
 
-    var result = await service.Materialize("user-1", [], Spec);
+    var m = (await service.Materialize("user-1", [], Spec)).SuccessOrDefault();
 
-    result.SuccessOrDefault().Final.Should().Be(13.25636350m);
+    m.Final.Should().Be(decimal.Parse(final, inv));
+    decimal.Round(m.Final, 2).Should().Be(m.Final);
+  }
+
+  [Fact]
+  public async Task Every_slot_of_a_batch_prices_in_whole_cents_like_the_single_quote()
+  {
+    var service = Make(14.01m, discounts: [PercentageDiscountForEveryone(0.5m)]);
+
+    var single = (await service.Materialize("user-1", [], Spec)).SuccessOrDefault();
+    var batch = (await service.MaterializeMany("user-1", [], Spec.Date, Spec.Direction, [Spec.Time, new TimeOnly(11, 30)]))
+      .SuccessOrDefault()!.ToArray();
+
+    single.Final.Should().Be(7.00m);
+    batch.Should().HaveCount(2).And.OnlyContain(x => x.Cost.Final == 7.00m);
   }
 
   // ---- fakes ----
