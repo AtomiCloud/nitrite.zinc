@@ -100,6 +100,7 @@ public class SesIdentityArnTests
   [InlineData("arn:aws-bogus:ses:ap-southeast-1:123456789012:identity/example.test")] // invented partition
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a..b@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com")] // 267-char domain
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.@example.test")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/.a@example.test")]
   public void A_malformed_arn_fails_closed_without_echoing_it(string arn)
