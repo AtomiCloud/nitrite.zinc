@@ -49,8 +49,13 @@ public record PiiRevealRes(
   string? Email,
   IEnumerable<RevealedPassengerRes> Passengers,
   IEnumerable<RevealedBookingRes> Bookings,
-  bool BookingsTruncated
+  bool BookingsTruncated,
+  // the PayNow payout profile, when the user saved one
+  RevealedPayNowRes? PayNow = null
 );
+
+// the real legal name and phone: only through the audited reveal
+public record RevealedPayNowRes(string LegalName, string Phone, DateTime UpdatedAt);
 
 // ids, usernames and a reason CODE only: no customer personal data, no free
 // text, no IP. Reason is one of the reveal codes, manual_payout,

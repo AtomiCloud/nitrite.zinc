@@ -50,6 +50,11 @@ public class PiiInventoryTests
     typeof(PiiRevealRes),
     typeof(PayoutDetailsRes),
     typeof(BookingPiiAccessRes),
+    // the PayNow payout profile: the controller itself returns the real values to the owner and a masked
+    // view (masked=true, see PiiMask.PayNowName / PayNowPhone) to staff - PayNowProfileEndpointTests
+    typeof(PayNowProfileRes),
+    // the real legal name + phone, only inside the audited reveal bundle
+    typeof(RevealedPayNowRes),
   ];
 
   // not a customer's personal data: staff-written / system strings, a search

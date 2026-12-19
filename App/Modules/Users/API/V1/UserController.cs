@@ -2,15 +2,19 @@ using System.Net.Mime;
 using System.Text.RegularExpressions;
 using App.Error.V1;
 using App.Modules.Common;
+using App.Modules.Payments;
+using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
 using App.Utility;
 using Asp.Versioning;
 using CSharp_Result;
 using Domain;
+using Domain.PayNow;
 using Domain.User;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace App.Modules.Users.API.V1;
 
@@ -26,6 +30,8 @@ public class UserController(
   UpdateUserReqValidator updateUserReqValidator,
   UserSearchQueryValidator userSearchQueryValidator,
   ITokenDataExtractor tokenDataExtractor,
+  IPayNowProfileRepository payNowProfiles,
+  IOptions<PaymentOption> paymentOptions,
   IAuthHelper h
 ) : AtomiControllerBase(h)
 {
@@ -257,6 +263,54 @@ public class UserController(
       x,
       new EntityNotFound("User Not Found", typeof(UserPrincipal), id)
     );
+  }
+
+  // The PayNow PAYOUT profile (legal name + SG mobile): refunds are sent to this target, so only
+  // the owner may write it. The owner reads the real values; an admin only a masked
+  // view (masked=true). 404 "Feature disabled" while Payment:PayNow:Enabled is off.
+  [Authorize, HttpGet("{id}/paynow")]
+  public async Task<ActionResult<PayNowProfileRes>> GetPayNowProfile(string id)
+  {
+    this.Response.Headers.CacheControl = "no-store";
+    var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
+      .ThenAwait(_ => this.GuardOrAnyAsync(id, AuthRoles.Field, AuthRoles.Admin))
+      .ThenAwait(_ => payNowProfiles.Get(id))
+      .Then(p => p?.ToRes(masked: this.Sub() != id), Errors.MapAll);
+    return this.ReturnNullableResult(
+      x,
+      new EntityNotFound("PayNow profile not found", typeof(PayNowProfile), id)
+    );
+  }
+
+  // owner only: staff may not set where someone else's money is sent. Values are stored normalised
+  // (name: single spaces; phone: +65XXXXXXXX).
+  [Authorize, HttpPut("{id}/paynow")]
+  public async Task<ActionResult<PayNowProfileRes>> SetPayNowProfile(
+    string id,
+    [FromBody] SetPayNowProfileReq req,
+    [FromServices] SetPayNowProfileReqValidator validator
+  )
+  {
+    this.Response.Headers.CacheControl = "no-store";
+    var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
+      .ThenAwait(_ => this.GuardAsync(id))
+      .ThenAwait(_ => validator.ValidateAsyncResult(req, "Invalid SetPayNowProfileReq"))
+      .ThenAwait(r =>
+        payNowProfiles.Upsert(id, PayNowLegalName.Normalize(r.LegalName)!, PayNowPhone.Normalize(r.Phone)!)
+      )
+      .Then(p => p.ToRes(masked: false), Errors.MapAll);
+    return this.ReturnResult(x);
+  }
+
+  // owner only; deleting a profile that is not there is still 204
+  [Authorize, HttpDelete("{id}/paynow")]
+  public async Task<ActionResult> DeletePayNowProfile(string id)
+  {
+    this.Response.Headers.CacheControl = "no-store";
+    var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
+      .ThenAwait(_ => this.GuardAsync(id))
+      .ThenAwait(_ => payNowProfiles.Delete(id));
+    return this.ReturnUnitResult(x);
   }
 
   // PDPA right-to-erasure: anonymizes the user in place (PII gone, the row

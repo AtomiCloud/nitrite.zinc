@@ -59,6 +59,9 @@ public static class DomainServices
 
     s.AddScoped<IUserRepository, UserRepository>().AutoTrace<IUserRepository>();
 
+    s.AddScoped<Domain.PayNow.IPayNowProfileRepository, App.Modules.PayNow.Data.PayNowProfileRepository>()
+      .AutoTrace<Domain.PayNow.IPayNowProfileRepository>();
+
     s.AddScoped<IPartnerEconomicsRepository, PartnerEconomicsRepository>()
       .AutoTrace<IPartnerEconomicsRepository>();
 

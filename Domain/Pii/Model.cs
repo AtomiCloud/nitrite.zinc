@@ -1,4 +1,5 @@
 using Domain.Passenger;
+using Domain.PayNow;
 
 namespace Domain.Pii;
 
@@ -187,6 +188,9 @@ public record PiiReveal
   public required IReadOnlyList<PassengerPrincipal> Passengers { get; init; }
   public required IReadOnlyList<PiiRevealBooking> Bookings { get; init; }
   public required bool BookingsTruncated { get; init; }
+
+  // the PayNow payout profile (legal name + phone), if the user saved one
+  public PayNowProfile? PayNow { get; init; }
 }
 
 // ---- scoped doors ----

@@ -4,6 +4,7 @@ using CSharp_Result;
 using Domain.Booking;
 using Domain.Exceptions;
 using Domain.Passenger;
+using Domain.PayNow;
 using Domain.User;
 
 namespace Domain.Pii;
@@ -14,7 +15,8 @@ public class PiiRevealService(
   IPassengerService passengers,
   IBookingService bookings,
   IPiiAuditRepository audit,
-  TimeProvider clock
+  TimeProvider clock,
+  Domain.PayNow.IPayNowProfileRepository? payNowProfiles = null
 ) : IPiiRevealService
 {
   // hashed in place of the stored username when the user does not exist, so a
@@ -145,6 +147,16 @@ public class PiiRevealService(
       return found.FailureOrDefault()!;
     var all = found.SuccessOrDefault()!.ToArray();
 
+    // read in the same audit transaction as everything else the reveal returns
+    PayNowProfile? payNow = null;
+    if (payNowProfiles != null)
+    {
+      var profile = await payNowProfiles.Get(subjectUserId);
+      if (profile.IsFailure())
+        return profile.FailureOrDefault()!;
+      payNow = profile.SuccessOrDefault();
+    }
+
     var now = clock.GetUtcNow().UtcDateTime;
     return new PiiReveal
     {
@@ -163,6 +175,7 @@ public class PiiRevealService(
         })
         .ToArray(),
       BookingsTruncated = all.Length > PiiRevealPolicy.MaxBookings,
+      PayNow = payNow,
     };
   }
 }

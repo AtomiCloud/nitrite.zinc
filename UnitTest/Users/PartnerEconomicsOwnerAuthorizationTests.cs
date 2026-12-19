@@ -75,7 +75,7 @@ public class PartnerEconomicsOwnerAuthorizationTests
     string[] roles,
     IPartnerEconomicsRepository repository
   ) =>
-    new(null!, null!, repository, null!, null!, null!, null!, new FakeAuthHelper(roles))
+    new(null!, null!, repository, null!, null!, null!, null!, null!, null!, new FakeAuthHelper(roles))
     {
       ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
     };

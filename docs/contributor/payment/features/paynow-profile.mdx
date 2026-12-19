@@ -1,0 +1,47 @@
+---
+title: 'PayNow payout profile'
+description: "The user's PayNow payout target (legal name + Singapore mobile), saved once and used as the destination of PayNow refunds"
+date: 2026-12-19
+status: stable
+tags: [payment, paynow, pii, settings]
+concepts: []
+algorithms: []
+surfaces:
+  - ../surfaces/paynow-profile-endpoints.mdx
+---
+
+A user may save one **PayNow payout profile**: the legal name on their bank account and their Singapore mobile number. A later step sends refunds of PayNow-paid bookings to it, so **only the owner can write it**. Code: `Domain/PayNow/Model.cs`, `App/Modules/PayNow/Data/PayNowProfileRepository.cs`, the `paynow` actions in `App/Modules/Users/API/V1/UserController.cs`, migration `AddUserPayNowProfiles`.
+
+## Switches
+
+All default to `false`, and `PayNow:Enabled` needs `Payment:Airwallex:Enabled` (startup fails otherwise).
+
+| Switch                             | Guards                                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- |
+| `Payment:PayNow:Enabled`           | `GET`, `PUT`, `DELETE api/v1/User/{id}/paynow`, and `PayNowEnabled` in `Payment/features`   |
+| `Payment:PayNow:BookingsEnabled`   | Paying a booking with PayNow (later step); `PayNowBookings` is `Enabled && BookingsEnabled` |
+| `Payment:PayNow:AutoRefundEnabled` | Automatic PayNow refunds (later step)                                                       |
+| `Payment:PayNow:OrderTtlMinutes`   | Minutes a PayNow order stays payable (default 10, 1 to 120)                                 |
+
+Off means 404 "Feature disabled", even for the owner. See [payment features](./payment-features.mdx).
+
+## Normalisation
+
+Values are normalised on write, and refunds go to exactly what is stored.
+
+- **Phone**: spaces and dashes are dropped, then `91234567`, `+6591234567`, `6591234567`, `+65 9123 4567` or `9123-4567` all become `+6591234567`. It must be 8 digits starting with 8 or 9 (optional `65` / `+65`). Anything else is rejected.
+- **Legal name**: trimmed, runs of whitespace become one space, 2 to 140 Unicode characters (a letter outside the BMP counts once). Any Unicode letter or mark, space and `. , ' - / @ ( )` are allowed. It needs at least one letter. Digits and other symbols are rejected.
+
+## Who sees what
+
+| Caller      | `GET`                        | `PUT`, `DELETE` |
+| ----------- | ---------------------------- | --------------- |
+| The owner   | Real values, `masked: false` | Allowed         |
+| Admin       | Masked view, `masked: true`  | 403             |
+| Anyone else | 403                          | 403             |
+
+The masked view is `T** W** M**` for "Tan Wei Ming" (first letter of each word, then two stars, so the length is not leaked) and `+65 ****4567` for the phone (`PiiMask.PayNowName`, `PiiMask.PayNowPhone`). Staff get the real values only through the audited PII reveal (`PiiRevealRes.PayNow`).
+
+## Erasure
+
+The PDPA wipe (`POST User/{id}/wipe`) deletes the profile row inside the erasure transaction, after it updates the user row. A save really updates the user row (re-checking it is not wiped) and refuses a wiped user (404). The erasure runs RepeatableRead, so a save that commits after the wipe's snapshot makes the wipe's own update of that row fail with a serialization error: the wipe rolls back, the admin retries, and a profile can never outlive an erasure. Deleting the user row cascades to it.

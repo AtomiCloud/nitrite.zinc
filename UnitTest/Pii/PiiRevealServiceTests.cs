@@ -46,10 +46,15 @@ public class PiiRevealServiceTests
         }
       )
     );
-    this.service = new PiiRevealService(this.lookup, this.users, passengers, bookings, this.audit, this.clock);
+    var payNow = StubProxy.Of<Domain.PayNow.IPayNowProfileRepository>(s =>
+      s.On(nameof(Domain.PayNow.IPayNowProfileRepository.Get), _ => Done.Of(this.PayNow))
+    );
+    this.service = new PiiRevealService(this.lookup, this.users, passengers, bookings, this.audit, this.clock, payNow);
   }
 
   private int BookingCount { get; set; } = 2;
+
+  private Domain.PayNow.PayNowProfile? PayNow { get; set; }
 
   private static User? Known(string id) =>
     id is PiiKit.Victim or PiiKit.Staff or PiiKit.Other
@@ -88,6 +93,33 @@ public class PiiRevealServiceTests
     row.SubjectUserId.Should().Be(PiiKit.Victim);
     row.Reason.Should().Be("support_request");
     row.RequesterIp.Should().Be("203.0.113.9");
+  }
+
+  // the payout target is part of the (audited) reveal bundle: staff see the real legal name and phone only here
+  [Fact]
+  public async Task Reveal_bundle_carries_the_paynow_profile_when_the_user_saved_one()
+  {
+    this.PayNow = new Domain.PayNow.PayNowProfile
+    {
+      UserId = PiiKit.Victim,
+      LegalName = "Lim Mei Ling",
+      Phone = "+6591234567",
+      UpdatedAt = new DateTime(2026, 12, 19, 6, 0, 0, DateTimeKind.Utc),
+    };
+
+    var bundle = (await this.service.Reveal(this.Req())).SuccessOrDefault()!;
+
+    bundle.PayNow.Should().NotBeNull();
+    bundle.PayNow!.LegalName.Should().Be("Lim Mei Ling");
+    bundle.PayNow.Phone.Should().Be("+6591234567");
+  }
+
+  [Fact]
+  public async Task Reveal_bundle_has_no_paynow_profile_when_there_is_none()
+  {
+    var bundle = (await this.service.Reveal(this.Req())).SuccessOrDefault()!;
+
+    bundle.PayNow.Should().BeNull();
   }
 
   [Theory]
