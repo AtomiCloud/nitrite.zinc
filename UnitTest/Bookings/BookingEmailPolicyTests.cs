@@ -6,8 +6,14 @@ namespace UnitTest.Bookings;
 
 public class BookingEmailPolicyTests
 {
-  private static UserRecord User(bool notifications, string? email = "a@b.c") =>
-    new() { Username = "u", Email = email, EmailNotifications = notifications };
+  private static UserRecord User(bool notifications, string? email = "a@b.c", bool? verified = true) =>
+    new()
+    {
+      Username = "u",
+      Email = email,
+      EmailVerified = verified,
+      EmailNotifications = notifications,
+    };
 
   public static TheoryData<BookingEmailNotificationType> OptOutable =>
     new()
@@ -44,6 +50,27 @@ public class BookingEmailPolicyTests
   {
     BookingEmailPolicy.ShouldSend(User(true, null), BookingEmailNotificationType.Completed).Should().BeFalse();
     BookingEmailPolicy.ShouldSend(User(true, " "), BookingEmailNotificationType.Cancelled).Should().BeFalse();
+  }
+
+  public static TheoryData<BookingEmailNotificationType> AllTypes =>
+    new(Enum.GetValues<BookingEmailNotificationType>());
+
+  [Theory]
+  [MemberData(nameof(AllTypes))]
+  public void An_unverified_or_unreported_address_is_never_mailed_for_any_type(BookingEmailNotificationType type)
+  {
+    // not even the always-sent transactional types, and not when emails are opted in
+    BookingEmailPolicy.ShouldSend(User(true, verified: false), type).Should().BeFalse();
+    BookingEmailPolicy.ShouldSend(User(true, verified: null), type).Should().BeFalse();
+    BookingEmailPolicy.ShouldSend(User(false, verified: false), type).Should().BeFalse();
+    BookingEmailPolicy.IsMailable(User(true, verified: null)).Should().BeFalse();
+  }
+
+  [Theory]
+  [MemberData(nameof(AllTypes))]
+  public void A_verified_opted_in_address_is_mailed_for_every_type(BookingEmailNotificationType type)
+  {
+    BookingEmailPolicy.ShouldSend(User(true), type).Should().BeTrue();
   }
 
   [Fact]

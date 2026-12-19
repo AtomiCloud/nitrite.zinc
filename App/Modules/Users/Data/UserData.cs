@@ -21,6 +21,9 @@ public class UserData
   // Optional Email Verified
   public bool? EmailVerified { get; set; } = null;
 
+  // iat of the ID token the stored Email/EmailVerified came from (null = never synced from a token)
+  public DateTime? EmailSnapshotAt { get; set; }
+
   // Optional Roles
   public string[]? Roles { get; set; } = null;
 

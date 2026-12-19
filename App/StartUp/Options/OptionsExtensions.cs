@@ -192,6 +192,7 @@ public static class OptionsExtensions
       );
 
     // Register SMTP Options
+    services.AddSingleton<IValidateOptions<Dictionary<string, SmtpOption>>, SmtpOptionsValidator>();
     services
       .RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key)
       .Validate(
@@ -200,8 +201,10 @@ public static class OptionsExtensions
       )
       .Validate<IOptions<AppOption>>(
         (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape) is null,
-        "Smtp hosts must be loopback catchers outside a serving landscape (see SmtpTransportPolicy)"
+        "Smtp hosts must be loopback catchers and Ses is not allowed outside a serving landscape (see SmtpTransportPolicy)"
       );
+
+    SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
 
     return services;
   }

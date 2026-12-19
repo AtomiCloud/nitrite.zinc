@@ -150,25 +150,45 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     try
     {
       logger.LogInformation("Updating User '{Id}'", id);
-      var v1 = await db.Users.Where(x => x.Id == id).FirstOrDefaultAsync();
+
+      // ONE transaction for the whole sync (username/roles + the email snapshot): either every
+      // column lands or none does. Joins the caller's transaction when there is one (an ambient
+      // TransactionScope or an explicit EF transaction on this context); commits only its own.
+      await using var tx =
+        global::System.Transactions.Transaction.Current == null && db.Database.CurrentTransaction == null
+          ? await db.Database.BeginTransactionAsync()
+          : null;
+
+      // Take the row lock FIRST, on the LIVE row only. A concurrent wipe (which updates this very row)
+      // either commits before this lock is granted - Postgres re-checks WipedAt IS NULL on the locked
+      // row, which then no longer matches - or waits for this transaction. So a wiped row is never
+      // read as live and nothing is ever written back onto it. A wiped row reads as not-found: this
+      // is the frontend token-sync path, and letting it through would repopulate Username/Email/Roles
+      // from a still-live Logto session - resurrecting the identity the PDPA wipe erased.
+      var locked = await db
+        .Users.FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {id} AND \"WipedAt\" IS NULL FOR UPDATE")
+        .ToListAsync();
+      var v1 = locked.FirstOrDefault();
       if (v1 == null)
         return (UserPrincipal?)null;
+      // EF identity resolution hands back an ALREADY tracked instance with the values this context
+      // read earlier (a reused repository/context), not the row just locked. Re-read it under the
+      // lock so the snapshot comparison below sees the database, never a stale copy.
+      await db.Entry(v1).ReloadAsync();
 
-      // a wiped row is anonymized-in-place; this Update is the frontend
-      // token-sync path, and letting it through would repopulate Username/
-      // Email/Roles from a still-live Logto session — resurrecting the
-      // very identity the PDPA wipe erased. Treat as not-found instead.
-      if (v1.WipedAt != null)
-        return (UserPrincipal?)null;
+      v1.Update(v2);
 
-      var v3 = v1.Update(v2);
-
-      // v1 is already tracked — change tracking writes ONLY the columns the
-      // mapper touched. An explicit db.Users.Update() would mark EVERY column
-      // Modified, making this token-sync path rewrite ExtraRoles with the
+      // v1 is tracked - change tracking writes ONLY the columns touched. An explicit db.Users.Update()
+      // would mark EVERY column Modified, making this token-sync path rewrite ExtraRoles with the
       // stale value it SELECTed, silently clobbering a concurrent admin grant
+      if (v2.EmailSnapshotAt is { } at)
+        ApplyEmailSnapshot(v1, v2.Email, v2.EmailVerified, at);
+
       await db.SaveChangesAsync();
-      return v3.ToPrincipal();
+      if (tx != null)
+        await tx.CommitAsync();
+
+      return v1.ToPrincipal();
     }
     catch (UniqueConstraintException e)
     {
@@ -186,6 +206,31 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     {
       logger.LogError(e, "Failed to update User for JWT sub '{Sub}'", id);
       throw;
+    }
+  }
+
+  // Atomic, order-independent snapshot write on the row-locked user (all three columns as a unit):
+  //  - strictly newer iat than the stored one (or none stored): Email + EmailVerified + EmailSnapshotAt;
+  //  - SAME iat (second precision) and identical claims: no-op (idempotent replay);
+  //  - SAME iat but conflicting claims: fail closed - EmailVerified=false, timestamp kept, until a
+  //    strictly newer snapshot arrives;
+  //  - older iat: nothing (never rolls the snapshot back).
+  private void ApplyEmailSnapshot(UserData v1, string? email, bool? verified, DateTime at)
+  {
+    if (v1.EmailSnapshotAt == null || v1.EmailSnapshotAt < at)
+    {
+      v1.Email = email;
+      v1.EmailVerified = verified;
+      v1.EmailSnapshotAt = at;
+    }
+    else if (
+      v1.EmailSnapshotAt == at
+      && v1.EmailVerified != false
+      && (v1.Email != email || v1.EmailVerified != verified)
+    )
+    {
+      v1.EmailVerified = false;
+      logger.LogWarning("Conflicting email snapshots share iat {At} for User '{Id}': verification cleared", at, v1.Id);
     }
   }
 
@@ -305,6 +350,7 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     data.Username = UserWipeService.AnonymizedUsername(data.Id);
     data.Email = "";
     data.EmailVerified = false;
+    data.EmailSnapshotAt = null;
     data.Roles = null;
     data.ExtraRoles = [];
     // erasure withdraws consent: nobody markets to an anonymized ghost

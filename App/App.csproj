@@ -13,6 +13,7 @@
     <PackageReference Include="Asp.Versioning.Http" Version="8.0.0" />
     <PackageReference Include="Asp.Versioning.Mvc.ApiExplorer" Version="8.0.0" />
     <PackageReference Include="AWSSDK.Core" Version="4.1.4" />
+    <PackageReference Include="AWSSDK.SimpleEmailV2" Version="4.1.2.2" />
     <PackageReference Include="CSharp-Result" Version="0.2.0" />
     <PackageReference Include="EFCore.BulkExtensions" Version="8.0.2" />
     <PackageReference Include="EntityFrameworkCore.Exceptions.PostgreSQL" Version="8.0.0" />

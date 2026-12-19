@@ -1306,8 +1306,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "MultiTripSubmitEnabled": { "type": "boolean", "default": false },
-        "MaxLinesPerSubmit": { "type": "integer", "minimum": 1, "maximum": 10, "default": 10 }
+        "MultiTripSubmitEnabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "MaxLinesPerSubmit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 10
+        }
       }
     },
     "Payment": {
@@ -1546,31 +1554,41 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "Host",
-            "Port",
-            "Username",
-            "Password",
             "FromEmail",
             "FromName"
           ],
           "properties": {
-            "Host": {
+            "Transport": {
               "type": "string",
-              "minLength": 1
+              "enum": [
+                "Smtp",
+                "Ses"
+              ]
+            },
+            "Region": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "ConfigurationSetName": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "Host": {
+              "type": "string"
             },
             "Port": {
               "type": "integer",
-              "format": "int32",
-              "maximum": 65535,
-              "minimum": 1
+              "format": "int32"
             },
             "Username": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "Password": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "FromEmail": {
               "type": "string",
@@ -1579,7 +1597,7 @@
             },
             "FromName": {
               "type": "string",
-              "minLength": 1
+              "pattern": "\\S"
             },
             "EnableSsl": {
               "type": "boolean"
@@ -1591,7 +1609,62 @@
               "type": "integer",
               "format": "int32"
             }
-          }
+          },
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Host",
+                "Username",
+                "Password"
+              ],
+              "properties": {
+                "Transport": {
+                  "type": "string",
+                  "enum": [
+                    "Smtp"
+                  ]
+                },
+                "Host": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "Username": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "Password": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "Port": {
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 65535,
+                  "minimum": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Transport",
+                "Region"
+              ],
+              "properties": {
+                "Transport": {
+                  "type": "string",
+                  "enum": [
+                    "Ses"
+                  ]
+                },
+                "Region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$"
+                }
+              }
+            }
+          ]
         }
       }
     },

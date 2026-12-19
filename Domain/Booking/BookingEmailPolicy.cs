@@ -13,6 +13,12 @@ public static class BookingEmailPolicy
         or BookingEmailNotificationType.CardDeclined
         or BookingEmailNotificationType.CardRefundSent;
 
+  // Only a VERIFIED address is ever mailed (the identity provider verifies the address with a code).
+  // This holds for every type, including the always-sent transactional ones: null (never reported)
+  // counts as unverified.
+  public static bool IsMailable(UserRecord user) =>
+    !string.IsNullOrWhiteSpace(user.Email) && user.EmailVerified == true;
+
   public static bool ShouldSend(UserRecord user, BookingEmailNotificationType type) =>
-    !string.IsNullOrWhiteSpace(user.Email) && (user.EmailNotifications || AlwaysSent(type));
+    IsMailable(user) && (user.EmailNotifications || AlwaysSent(type));
 }

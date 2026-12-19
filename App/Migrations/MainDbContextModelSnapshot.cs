@@ -1517,6 +1517,9 @@ namespace App.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(true);
 
+                    b.Property<DateTime?>("EmailSnapshotAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool?>("EmailVerified")
                         .HasColumnType("boolean");
 

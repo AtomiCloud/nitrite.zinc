@@ -9,9 +9,11 @@ public class GatedSmtpClient(
   ISmtpClient inner,
   IOptionsMonitor<NotificationOption> policy,
   ILogger<GatedSmtpClient> logger
-) : ISmtpClient
+) : ISmtpClient, IDisposable
 {
   public string Mailbox => inner.Mailbox;
+
+  public void Dispose() => (inner as IDisposable)?.Dispose();
 
   public Task<Result<DeliveryOutcome>> SendAsync(
     SmtpEmailMessage email,

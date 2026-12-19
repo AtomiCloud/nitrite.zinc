@@ -44,7 +44,7 @@ public class TokenDataExtractorTests
     var jwt = new JwtSecurityToken(
       iss,
       aud,
-      [new Claim("sub", sub), ..extra],
+      [new Claim("sub", sub), .. extra],
       now.AddHours(-1),
       expired ? now.AddMinutes(-1) : now.AddMinutes(5),
       new SigningCredentials(key ?? Key, SecurityAlgorithms.HmacSha256)
@@ -54,7 +54,12 @@ public class TokenDataExtractorTests
 
   private static string Id(string sub = Sub, string aud = SiteAudience, string iss = Issuer,
     bool expired = false, SecurityKey? key = null) =>
-    Jwt(aud, sub, iss, expired, key, new Claim("email", "a@b.c"), new Claim("email_verified", "true"));
+    Jwt(aud, sub, iss, expired, key, new Claim("email", "a@b.c"), new Claim("email_verified", "true"),
+      new Claim("iat", DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64));
+
+  private static string IdWith(DateTime? iat, params Claim[] claims) =>
+    Jwt(SiteAudience, Sub, Issuer, false, null,
+      [.. claims, .. (iat is null ? [] : new[] { new Claim("iat", new DateTimeOffset(iat.Value).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64) })]);
 
   private static string Access(string sub = Sub, string aud = ApiAudience, string iss = Issuer,
     bool expired = false, SecurityKey? key = null) =>
@@ -122,6 +127,55 @@ public class TokenDataExtractorTests
     r.IsSuccess().Should().BeTrue();
     r.SuccessOrDefault()!.Roles.Should().BeEquivalentTo("bearer-role");
     r.SuccessOrDefault()!.Email.Should().Be("a@b.c");
+  }
+
+  [Fact]
+  public async Task Id_token_carries_its_iat_as_the_email_snapshot_instant()
+  {
+    var iat = new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+    var r = await Make().ExtractFromToken(IdWith(iat, new Claim("email", "a@b.c"), new Claim("email_verified", "true")), null);
+    var t = r.SuccessOrDefault()!;
+    t.Email.Should().Be("a@b.c");
+    t.EmailSnapshotAt.Should().Be(iat);
+  }
+
+  [Fact]
+  public async Task Id_token_without_email_claims_is_still_a_snapshot_with_an_absent_email()
+  {
+    var iat = new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+    var r = await Make().ExtractFromToken(IdWith(iat), null);
+    var t = r.SuccessOrDefault()!;
+    t.Email.Should().BeNull();
+    t.EmailVerified.Should().BeNull();
+    t.EmailSnapshotAt.Should().Be(iat);
+  }
+
+  // an unorderable token is NO snapshot (never the epoch): the stored email stays untouched
+  [Fact]
+  public async Task Id_token_without_an_iat_is_no_snapshot_and_its_email_claims_are_ignored()
+  {
+    var r = await Make().ExtractFromToken(IdWith(null, new Claim("email", "a@b.c"), new Claim("email_verified", "true")), null);
+    r.IsSuccess().Should().BeTrue();
+    var t = r.SuccessOrDefault()!;
+    t.Email.Should().BeNull();
+    t.EmailVerified.Should().BeNull();
+    t.EmailSnapshotAt.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task Id_token_with_an_invalid_iat_is_no_snapshot()
+  {
+    var r = await Make().ExtractFromToken(IdWith(DateTime.UnixEpoch, new Claim("email", "a@b.c"), new Claim("email_verified", "true")), null);
+    var t = r.SuccessOrDefault()!;
+    t.Email.Should().BeNull();
+    t.EmailSnapshotAt.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task No_id_token_is_no_snapshot_even_with_an_access_token()
+  {
+    var r = await Make().ExtractFromToken(null, Access());
+    r.SuccessOrDefault()!.EmailSnapshotAt.Should().BeNull();
   }
 
   [Fact]

@@ -62,6 +62,7 @@ public class TokenDataExtractor(
 
       string? email = null;
       bool? emailVerified = null;
+      DateTime? emailSnapshotAt = null;
 
       if (hasId)
       {
@@ -77,9 +78,18 @@ public class TokenDataExtractor(
           return Reject();
         }
 
-        email = id.Claims.FirstOrDefault(c => c.Type == "email" || c.Type == ClaimTypes.Email)?.Value;
-        var ev = id.Claims.FirstOrDefault(c => c.Type == "email_verified")?.Value;
-        emailVerified = ev != null && bool.TryParse(ev, out var verified) ? verified : null;
+        // iat orders snapshots (an older still-valid token must not roll a newer one back). A token with
+        // a missing/invalid iat cannot be ordered, so it is NO snapshot at all: the stored email is kept.
+        // (Never default to the epoch: that would make every such token an equal-oldest snapshot.)
+        if (id.IssuedAt > DateTime.UnixEpoch)
+        {
+          emailSnapshotAt = DateTime.SpecifyKind(id.IssuedAt, DateTimeKind.Utc);
+          email = id.Claims.FirstOrDefault(c => c.Type == "email" || c.Type == ClaimTypes.Email)?.Value;
+          var ev = id.Claims.FirstOrDefault(c => c.Type == "email_verified")?.Value;
+          emailVerified = ev != null && bool.TryParse(ev, out var verified) ? verified : null;
+        }
+        else
+          logger.LogWarning("ID token has no usable iat: its email claims are ignored, the stored email is kept");
       }
 
       if (hasAccess)
@@ -102,7 +112,7 @@ public class TokenDataExtractor(
         emailVerified,
         roles.Length
       );
-      return new UserToken(email, emailVerified, roles);
+      return new UserToken(email, emailVerified, roles, emailSnapshotAt);
     }
     catch (Exception ex)
     {

@@ -282,6 +282,26 @@ Notification:
 
 # Base SMTP points at a local Mailpit (no external destination in base config);
 # a target binding overrides host and credentials per landscape.
+#
+# Transport (per mailbox): "Smtp" (default) or "Ses" (AWS SES v2, region below). Ses uses the
+# DEFAULT AWS credential chain (EKS Pod Identity on the ServiceAccount; never static keys), needs
+# only Region (+ optional ConfigurationSetName) plus FromEmail/FromName, ignores Host/Port/
+# Username/Password/EnableSsl, and, being a real relay, is only allowed in a serving landscape.
+# Example (target binding):
+#   Smtp:
+#     TRANSACTIONAL:
+#       Transport: Ses
+#       Region: ap-southeast-1
+#       # ConfigurationSetName: optional
+#       FromEmail: noreply@snatcherseal.com
+#       FromName: SnatcherSeal
+# The effective From of every message is Brand:SenderEmail / Brand:SenderName (the senders override
+# the mailbox FromEmail/FromName per message). The infra IAM policy pins ses:FromAddress to EXACTLY
+# noreply@snatcherseal.com (no hyphen), so when activating Ses bind BOTH to that address:
+#   Brand:
+#     SenderEmail: noreply@snatcherseal.com
+#     SenderName: SnatcherSeal
+# Only VERIFIED user addresses are ever mailed, whatever the transport.
 Smtp:
   TRANSACTIONAL:
     Host: 127.0.0.1

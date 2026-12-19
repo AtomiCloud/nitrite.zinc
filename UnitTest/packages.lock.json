@@ -108,6 +108,14 @@
         "resolved": "4.1.0",
         "contentHash": "hhoiXT1aUyVgIiQbQoqG3L1EEneqXDh2GKyH5izUlO6Rzi9GAAi8S6mlLiVwow23+EGg77zHjdmUi+ia3RSUTg=="
       },
+      "AWSSDK.SimpleEmailV2": {
+        "type": "Transitive",
+        "resolved": "4.1.2.2",
+        "contentHash": "DEU7dPT33kxhq1n2GMsOa2XtcY7IqHIgClved/cdWtZBGLokP/nJGj0nuuqzFzPmrh9gdPhejkrkJyAPL6ckWQ==",
+        "dependencies": {
+          "AWSSDK.Core": "[4.1.4, 5.0.0)"
+        }
+      },
       "Azure.Core": {
         "type": "Transitive",
         "resolved": "1.35.0",
@@ -2035,6 +2043,7 @@
         "type": "Project",
         "dependencies": {
           "AWSSDK.Core": "[4.1.4, )",
+          "AWSSDK.SimpleEmailV2": "[4.1.2.2, )",
           "Asp.Versioning.Http": "[8.0.0, )",
           "Asp.Versioning.Mvc.ApiExplorer": "[8.0.0, )",
           "CSharp-Result": "[0.2.0, )",
