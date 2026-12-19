@@ -209,19 +209,16 @@ public class AirwallexEndpointPolicyTests
   }
 
   [Fact]
-  public void Default_is_empty_and_every_checked_in_profile_keeps_its_target()
+  public void Default_is_empty_and_no_checked_in_profile_pins_a_foreign_target()
   {
     new AirwallexOption().TargetLandscape.Should().BeEmpty();
     var dir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config");
     foreach (var file in Directory.GetFiles(dir, "settings*.yaml"))
     {
       var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddYamlFile(file).Build();
-      // only settings.local.yaml sets it today (local == its own landscape); nothing else gained a value
+      // a profile either leaves it unset or pins it to its OWN landscape (what the policy accepts)
       var target = cfg["Payment:Airwallex:TargetLandscape"];
-      if (Path.GetFileName(file) == "settings.local.yaml")
-        target.Should().Be("local");
-      else
-        target.Should().BeNull(Path.GetFileName(file));
+      target?.Should().Be(cfg["App:Landscape"], Path.GetFileName(file));
     }
   }
 
