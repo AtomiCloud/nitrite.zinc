@@ -682,6 +682,7 @@ public class PayNowRefundService(
     var earlier = await this.EarlierGenerationsDead(r);
     if (earlier.IsFailure())
       return earlier.FailureOrDefault()!;
+    string? seen = null;
     if (Attempted(r))
     {
       // a bank payment waits past the last create's lease AND a settle margin (a create cancelled at its deadline
@@ -692,9 +693,16 @@ public class PayNowRefundService(
       var status = await this.Read(r.RequestId, r.TransferId);
       if (status.IsFailure())
         return status.FailureOrDefault()!;
+      seen = status.Get().ConfirmationNumber;
       if (status.Get().Outcome is PayoutOutcome.InFlight or PayoutOutcome.Settled)
+      {
+        // the evidence is kept before refusing
+        var kept = await refunds.Move(r.Id, r.Status, r.Version, r.Status, transferId: seen);
+        if (kept.IsFailure())
+          return kept.FailureOrDefault()!;
         return new BookingSubmitException(409, "payout_alive",
           "A payout for this refund exists at the gateway: follow it (retry) instead of paying by hand");
+      }
       // Airwallex once confirmed this transfer: its absence now proves nothing
       if (status.Get().Outcome == PayoutOutcome.NotFound && r.TransferId != null)
         return new BookingSubmitException(409, "outcome_unknown",
@@ -705,7 +713,8 @@ public class PayNowRefundService(
           "The payout attempt is too old for the gateway lookup: check it in Airwallex first");
     }
     // fenced: the sender only ever claims Due at the version it read, so it can never claim this reserved row
-    var moved = await refunds.Move(r.Id, r.Status, r.Version, PayNowRefundStatus.ManualPending);
+    // a failed transfer seen on the way is recorded with the reservation
+    var moved = await refunds.Move(r.Id, r.Status, r.Version, PayNowRefundStatus.ManualPending, transferId: seen);
     if (moved.IsFailure())
       return moved.FailureOrDefault()!;
     if (!moved.Get())

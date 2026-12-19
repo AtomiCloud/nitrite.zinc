@@ -819,6 +819,23 @@ public class PayNowRefundServiceTests
   }
 
   [Fact]
+  public async Task A_reservation_keeps_every_transfer_it_saw_so_release_never_reopens_paying_by_hand()
+  {
+    var alive = this.refunds.Add(PayNowRefundStatus.RequireManualIntervention, attempts: 1);
+    var failed = this.refunds.Add(PayNowRefundStatus.RequireManualIntervention, attempts: 1);
+    this.payouts.OnStatus = (req, _) => req == alive.RequestId ? St(req, PayoutOutcome.InFlight, "tr_alive") : St(req, PayoutOutcome.Failed, "tr_failed");
+
+    Code(await this.Service().ReserveManual(alive.Id)).Should().Be("payout_alive");
+    this.refunds.Rows[alive.Id].TransferId.Should().Be("tr_alive");
+    (await this.Service().ReserveManual(failed.Id)).Get().TransferId.Should().Be("tr_failed");
+    await this.Service().ReleaseManual(failed.Id);
+
+    this.payouts.OnStatus = (req, _) => St(req, PayoutOutcome.NotFound);
+    Code(await this.Service().ReserveManual(alive.Id)).Should().Be("outcome_unknown");
+    Code(await this.Service().ReserveManual(failed.Id)).Should().Be("outcome_unknown");
+  }
+
+  [Fact]
   public async Task A_refund_email_is_not_handed_to_the_transport_once_its_refund_changed()
   {
     var r = this.refunds.Add(PayNowRefundStatus.InFlight, transferId: "tr_1", attempts: 1);
