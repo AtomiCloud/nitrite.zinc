@@ -113,6 +113,16 @@ public static class ValidationUtility
       .WithMessage("TrainDirection must be 'JToW' or 'WToJ'");
   }
 
+  // Money a person types (a price, a flat fee or discount, a withdrawal, an admin credit) is whole cents:
+  // the ledger, receipts and Airwallex (2 decimals on the wire) cannot represent a sub-cent amount, and it
+  // is never rounded for the caller. Percentages and robot-reported KTMB facts are not money inputs here.
+  public static bool IsWholeCents(decimal value) => decimal.Round(value, 2) == value;
+
+  public static IRuleBuilderOptions<T, decimal> WholeCents<T>(this IRuleBuilder<T, decimal> ruleBuilder) =>
+    ruleBuilder
+      .Must(IsWholeCents)
+      .WithMessage("{PropertyName} must be in whole cents (at most 2 decimal places)");
+
   public static IRuleBuilderOptions<T, string> DateValid<T>(
     this IRuleBuilder<T, string> ruleBuilder
   )

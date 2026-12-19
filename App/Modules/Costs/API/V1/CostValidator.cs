@@ -10,6 +10,7 @@ public class CreateCostReqValidator : AbstractValidator<CreateCostReq>
     this.RuleFor(x => x.Cost)
       .GreaterThanOrEqualTo(0)
       .WithMessage("Cost has to be larger than or equal to 0");
+    this.RuleFor(x => x.Cost).WholeCents();
   }
 }
 
@@ -41,6 +42,7 @@ public class CostPolicyReqValidator : AbstractValidator<CostPolicyReq>
       .LessThanOrEqualTo(10_000)
       .When(x => !x.IsPercentage)
       .WithMessage("A flat Amount must be between -10000 and 10000");
+    this.RuleFor(x => x.Amount).WholeCents().When(x => !x.IsPercentage);
     this.RuleFor(x => x.ExpiresAt)
       .Must((req, x) => x == null || req.EffectiveAt == null || x > req.EffectiveAt)
       .WithMessage("ExpiresAt must be after EffectiveAt");

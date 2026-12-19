@@ -167,6 +167,7 @@ public class SetKtmbCostReqValidator : AbstractValidator<SetKtmbCostReq>
       .GreaterThanOrEqualTo(0)
       .LessThanOrEqualTo(10_000)
       .WithMessage("Cost must be between 0 and 10000");
+    this.RuleFor(x => x.Cost).WholeCents();
     // PAST effective dates are allowed on purpose: the fare is a fact about
     // what KTMB charged, and the owner enters it after the month it applied
     // to (production had no rows at all when September came to be invoiced).
@@ -381,6 +382,10 @@ public class PriorityPolicyReqValidator : AbstractValidator<PriorityPolicyReq>
       .LessThanOrEqualTo(10_000)
       .When(x => x.FeeKind == "Flat")
       .WithMessage("A flat fee must be at most 10000");
+    // a flat fee is charged as typed (a percent fee is rounded to cents when charged)
+    this.RuleFor(x => x.FeeValue)
+      .WholeCents()
+      .When(x => x.FeeKind == "Flat");
     this.RuleFor(x => x.FeeValue)
       .LessThanOrEqualTo(100)
       .When(x => x.FeeKind == "Percent")
