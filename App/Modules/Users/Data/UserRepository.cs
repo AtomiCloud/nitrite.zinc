@@ -5,6 +5,7 @@ using App.StartUp.Database;
 using App.Utility;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Exceptions;
 using Domain.User;
 using EntityFramework.Exceptions.Common;
 using Microsoft.EntityFrameworkCore;
@@ -398,10 +399,12 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       if (await db.BookingAttemptEvidence.AnyAsync(e => db.Bookings.Any(b => b.Id == e.BookingId && b.UserId == id)))
         return RetainedEvidence();
       // A booking is a money and audit record, so it must not go with a
-      // deleted account. The database would still cascade it, so it is
-      // refused here.
+      // deleted account. The database refuses that as well
+      // (FK_Bookings_Users_UserId is RESTRICT), so a booking is never lost
+      // either way: this check names the refusal before the DELETE runs
+      // instead of after the database refused it.
       if (await db.Bookings.AnyAsync(b => b.UserId == id))
-        return UserHasRecords();
+        return UserHasRecords(id);
 
       // One DELETE statement, straight to the database: it saves nothing else
       // the context holds and the database alone decides which rows are kept.
@@ -413,21 +416,15 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       var gone = await db.Users.Where(x => x.Id == id).ExecuteDeleteAsync();
       return gone == 1 ? new Unit() : (Unit?)null;
     }
-    catch (Exception e) when (IsEvidenceConstraint(e))
-    {
-      // A booking and its evidence may both commit after the checks above.
-      // The FK refuses the statement; preserve its append-only history and
-      // name the refusal.
-      return RetainedEvidence();
-    }
     catch (Exception e) when (ForeignKeyViolation(e) is { } refused)
     {
-      // A kept row still points at this account (a booking submission, a
-      // party, a withdrawal this user completed, ...). The statement changed
-      // nothing; the wipe is the erasure path that keeps those records.
+      // A kept row still points at this account: a booking that committed
+      // after the check above, a booking submission, a party, a withdrawal
+      // this user completed, ... The statement changed nothing; the wipe is
+      // the erasure path that keeps those records.
       logger.LogWarning("Refused to delete User '{Id}': foreign key '{Constraint}' still references it", id,
         refused.ConstraintName);
-      return UserHasRecords();
+      return UserHasRecords(id);
     }
     catch (Exception e)
     {
@@ -442,11 +439,9 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   // The refusal for an account that owns a booking, or that other kept rows
   // still reference. Public and pure so the text staff read is pinned by unit
   // tests: it names the erasure endpoint to use instead.
-  public static BookingSubmitException UserHasRecords() => MultiSlotBooking.Refuse("user_has_records",
-    "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe");
-
-  private static bool IsEvidenceConstraint(Exception error) =>
-    ForeignKeyViolation(error)?.ConstraintName == "FK_BookingAttemptEvidence_Bookings_BookingId";
+  public static UserHasRecordsException UserHasRecords(string id) => new(
+    "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe",
+    id);
 
   // The foreign key Postgres refused inside the failed DELETE: a bare
   // PostgresException for that single statement (EF's exception processor

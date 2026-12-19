@@ -2253,7 +2253,7 @@ namespace App.Migrations
                     b.HasOne("App.Modules.Users.Data.UserData", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.OwnsOne("App.Modules.Bookings.Data.BookingPriceBreakdownData", "PriceBreakdown", b1 =>

@@ -78,6 +78,10 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
         HttpStatusCode.Conflict,
         new InvalidUserWipeOperation(iuwe.Message, iuwe.UserId, iuwe.Reason)
       ),
+      UserHasRecordsException uhre => this.Error(
+        HttpStatusCode.Conflict,
+        new UserHasRecords(uhre.Message, uhre.UserId)
+      ),
       InsufficientRefundablePoolException irpe => this.Error(
         HttpStatusCode.Conflict,
         new InsufficientRefundablePool(irpe.Message, irpe.Required, irpe.Available)

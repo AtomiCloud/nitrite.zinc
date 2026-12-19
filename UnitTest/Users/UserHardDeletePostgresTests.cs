@@ -9,6 +9,7 @@ using App.StartUp.Database;
 using App.StartUp.Options;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Exceptions;
 using Domain.Timings;
 using Domain.Withdrawal;
 using Microsoft.EntityFrameworkCore;
@@ -23,9 +24,12 @@ namespace UnitTest.Users;
 // Opt in with ZINC_TEST_PG, like the other *PostgresTests (skipped without it).
 // Admin DELETE /api/v1/User/{id} against a REAL database. A booking, or a kept
 // row that still references the account, makes the hard delete a 409
-// (user_has_records): for the kept rows the database refuses the DELETE with
-// SQLSTATE 23503, which used to escape as a 500. Only a foreign key violation
-// is ever refused that way, and an account deleted meanwhile is a plain
+// (user_has_records). The database refuses the DELETE with SQLSTATE 23503,
+// which used to escape as a 500 for the other kept rows and, for a booking,
+// used to cascade it away: FK_Bookings_Users_UserId is RESTRICT (migration
+// KeepBookingsOnUserDelete), so a booking is kept even when it commits
+// between the booking check and the DELETE. Only a foreign key violation is
+// ever refused that way, and an account deleted meanwhile is a plain
 // not-found. The delete is one statement, so a reused context neither loses
 // nor flushes its own pending work, and a row the context already tracks is
 // kept exactly like an untracked one.
@@ -96,6 +100,80 @@ public class UserHardDeletePostgresTests
     }
   }
 
+  // commits a booking on a separate connection right before the account's
+  // DELETE executes: the booking check has already seen none
+  private sealed class BookingAfterChecks(string account, bool evidence) : DbCommandInterceptor
+  {
+    public Guid Booking;
+
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+      CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+      if (this.Booking == default && command.CommandText.Contains("DELETE FROM \"Users\"", StringComparison.Ordinal))
+      {
+        await using var racer = NewDb();
+        this.Booking = await AddBooking(racer, account, auditRow: false);
+        if (evidence)
+          racer.BookingAttemptEvidence.Add(new BookingAttemptEvidenceData
+          {
+            Id = Guid.NewGuid(), BookingId = this.Booking, AttemptId = Guid.NewGuid(), Kind = "observed",
+            Train = new TimeOnly(8, 0), BookingNumber = "raced", TicketNumber = "raced", CreatedAt = DateTime.UtcNow,
+            Unreconciled = true,
+          });
+        await racer.SaveChangesAsync(cancellationToken);
+      }
+      return result;
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task A_booking_committing_between_the_check_and_the_delete_is_refused_by_the_database_and_kept(bool evidence)
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+
+    var race = new BookingAfterChecks(account, evidence);
+    await using var deleting = NewDb(race);
+    var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(account);
+
+    race.Booking.Should().NotBeEmpty("the booking committed before the DELETE ran");
+    // no audit row, so no other foreign key stands in the way: only the
+    // database's own rule keeps this booking. The refusal is the same one the
+    // check gives, whichever attempt evidence the late booking carries.
+    var refusal = result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Subject;
+    refusal.UserId.Should().Be(account);
+    refusal.Message.Should().Contain("POST /api/v1/User/{id}/wipe");
+    await using var check = NewDb();
+    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
+    (await check.Bookings.AsNoTracking().AnyAsync(x => x.Id == race.Booking)).Should().BeTrue();
+    (await check.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == race.Booking)).Should().Be(evidence ? 1 : 0);
+  }
+
+  // The rule itself, without the repository: plain SQL, as any other writer
+  // would run it. This is what migration KeepBookingsOnUserDelete puts in the
+  // database, and what closes the gap between the booking check and the DELETE.
+  [Fact]
+  public async Task The_database_itself_refuses_to_delete_an_account_that_owns_a_booking()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+    var booking = await AddBooking(setup, account, auditRow: false);
+
+    Func<Task> sql = () => setup.Database.ExecuteSqlRawAsync("DELETE FROM \"Users\" WHERE \"Id\" = {0}", account);
+    var thrown = (await sql.Should().ThrowAsync<Exception>()).Which.GetBaseException();
+    var refused = thrown.Should().BeOfType<PostgresException>().Subject;
+
+    refused.SqlState.Should().Be(PostgresErrorCodes.ForeignKeyViolation);
+    refused.ConstraintName.Should().Be("FK_Bookings_Users_UserId");
+    await using var check = NewDb();
+    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
+    (await check.Bookings.AsNoTracking().AnyAsync(x => x.Id == booking)).Should().BeTrue();
+  }
+
   [Theory]
   [InlineData("booking")]
   [InlineData("booking without an audit row")]
@@ -119,9 +197,8 @@ public class UserHardDeletePostgresTests
     await using var deleting = NewDb();
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(account);
 
-    var refusal = result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Subject;
-    refusal.Status.Should().Be(409);
-    refusal.Code.Should().Be("user_has_records");
+    var refusal = result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Subject;
+    refusal.UserId.Should().Be(account);
     refusal.Message.Should().Contain("POST /api/v1/User/{id}/wipe");
 
     // the account and every record of it survive
@@ -163,10 +240,13 @@ public class UserHardDeletePostgresTests
     await AddParty(setup, referenced);
     var clean = await NewAccount(setup);
 
-    // one repository over one context, like a long-lived worker scope
+    // one repository over one context, like a long-lived worker scope. The
+    // party is kept by its foreign key alone, so this refusal is the database
+    // refusing the DELETE statement itself.
     await using var worker = NewDb();
     var repo = new UserRepository(worker, NullLogger<UserRepository>.Instance);
-    (await repo.Delete(referenced)).FailureOrDefault().Should().BeOfType<BookingSubmitException>();
+    var refused = (await repo.Delete(referenced)).FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Subject;
+    refused.UserId.Should().Be(referenced);
 
     var later = await repo.Delete(clean);
     later.IsSuccess().Should().BeTrue("a refusal leaves the context usable");
@@ -236,7 +316,7 @@ public class UserHardDeletePostgresTests
 
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(account);
 
-    result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("user_has_records");
+    result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Which.UserId.Should().Be(account);
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
     (await check.Withdrawals.AsNoTracking().SingleAsync(w => w.CompleterId == account)).CompleterId.Should().Be(account);
@@ -282,11 +362,12 @@ public class UserHardDeletePostgresTests
     return id;
   }
 
-  // A booking as submit/purchase records it: the idempotency audit row in
-  // BookingSubmissions (kept, RESTRICT) and the booking that cites it. Without
-  // the audit row it is the shape of a purchase that sent no Idempotency-Key,
-  // which the database would still cascade with the account.
-  private static async Task AddBooking(MainDbContext db, string user, bool auditRow = true)
+  // A booking as submit/purchase records it: the booking that cites the
+  // account and, unless asked otherwise, the idempotency audit row in
+  // BookingSubmissions (kept, RESTRICT). Without the audit row it is the shape
+  // of a purchase that sent no Idempotency-Key: nothing keeps it but the
+  // database's own rule, FK_Bookings_Users_UserId.
+  private static async Task<Guid> AddBooking(MainDbContext db, string user, bool auditRow = true)
   {
     var wallet = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == user);
     Guid? submission = null;
@@ -315,7 +396,7 @@ public class UserHardDeletePostgresTests
       TransactionType = 16,
     };
     db.Transactions.Add(transaction);
-    db.Bookings.Add(new BookingData
+    var booking = new BookingData
     {
       Id = Guid.NewGuid(),
       UserId = user,
@@ -334,8 +415,10 @@ public class UserHardDeletePostgresTests
         PassportExpiry = new DateOnly(2200, 1, 1),
         PassportNumber = "HD" + Random.Shared.Next(10_000_000, 99_999_999),
       },
-    });
+    };
+    db.Bookings.Add(booking);
     await db.SaveChangesAsync();
+    return booking.Id;
   }
 
   // the idempotency audit row on its own: kept (RESTRICT) with no booking to

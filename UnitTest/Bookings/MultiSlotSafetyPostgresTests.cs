@@ -131,9 +131,12 @@ public class MultiSlotSafetyPostgresTests
     }
     await using var deleting = NewDb();
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
-    // a booking is a money record and never cascades away with its account; retained
+    // a booking is a money record and never goes with its account; retained
     // attempt evidence on it is the more specific refusal
-    Code(result).Should().Be(retained ? "feature_protected" : "user_has_records");
+    if (retained)
+      Code(result).Should().Be("feature_protected");
+    else
+      result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Which.UserId.Should().Be(user);
     (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
     (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().BeTrue();
     (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(retained ? 1 : 0);
@@ -175,14 +178,15 @@ public class MultiSlotSafetyPostgresTests
     race.Inserted.Should().BeTrue();
     // the booking check runs after the evidence check and refuses first, so the
     // DELETE never runs; the late evidence survives with its booking
-    Code(result).Should().Be("user_has_records");
+    result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Which.UserId.Should().Be(user);
     (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
     (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().BeTrue();
     (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(1);
   }
 
   // commits a feature booking and its evidence on a separate connection right
-  // before the account's DELETE executes: both checks have already seen nothing
+  // before the account's DELETE executes: both checks have already seen
+  // nothing, so the answer comes from the database alone
   private sealed class BookingAfterChecksProbe(string user) : DbCommandInterceptor
   {
     public Guid Booking;
@@ -215,7 +219,11 @@ public class MultiSlotSafetyPostgresTests
     await using var deleting = NewDb(race);
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
     race.Booking.Should().NotBeEmpty();
-    Code(result).Should().Be("feature_protected", "the evidence FK stops the DELETE that both checks let through");
+    // Both checks saw nothing, so only the database stops the DELETE: the
+    // booking's own foreign key (FK_Bookings_Users_UserId, RESTRICT) names the
+    // booking refusal. The attempt evidence never has to stand in the way: a
+    // booking is kept whether or not it carries any.
+    result.FailureOrDefault().Should().BeOfType<UserHasRecordsException>().Which.UserId.Should().Be(user);
     (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
     (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == race.Booking)).Should().BeTrue();
     (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == race.Booking)).Should().Be(1);
