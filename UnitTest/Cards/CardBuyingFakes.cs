@@ -27,10 +27,18 @@ public class BookingRepoProxy : DispatchProxy
     switch (m!.Name)
     {
       case "Get":
+      case "GetForTransition":
         this.OnGet?.Invoke();
         if (this.GetFails)
           return Task.FromResult((Result<Booking?>)new InvalidOperationException("db down"));
         return Task.FromResult(new Result<Booking?>(this.Booking));
+      case "CheckBuying":
+      case "CheckFeatureCompletion":
+      case "RecomputeParty":
+        return Task.FromResult(new Unit().ToResult());
+      case "StartBuying":
+        return this.Invoke(typeof(IBookingRepository).GetMethod("Update"),
+          [null, args![0], new BookingStatus { Status = BookStatus.Buying, CompletedAt = null }, null, null]);
       case "Update":
         this.UpdateCalls++;
         var status = (BookingStatus?)args![2];

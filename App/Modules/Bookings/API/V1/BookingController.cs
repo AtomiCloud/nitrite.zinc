@@ -29,7 +29,7 @@ namespace App.Modules.Bookings.API.V1;
 [ApiController]
 [Consumes(MediaTypeNames.Application.Json)]
 [Route("api/v{version:apiVersion}/[controller]")]
-public class BookingController(
+public partial class BookingController(
   IBookingService service,
   ICostCalculator costCalculator,
   CreateBookingReqValidator createBookingReqValidator,
@@ -511,7 +511,8 @@ public class BookingController(
       .ThenAwait(_ => service.Get(userId, id))
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)))
-      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => paymentEnrich.Enrich(r)));
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => paymentEnrich.Enrich(r)))
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, this.WithPartyMembers));
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
@@ -536,9 +537,10 @@ public class BookingController(
     [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator,
     [FromForm] decimal? ktmbAmount,
     [FromForm] string? ktmbCurrency,
-    [FromForm] Guid? attemptId = null
+    [FromForm] Guid? attemptId = null,
+    [FromForm] TimeOnly? time = null
   ) =>
-    this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, false);
+    this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, false, time, null);
 
   private async Task<ActionResult<BookingPrincipalRes>> CompleteCore(
     Guid id,
@@ -549,7 +551,9 @@ public class BookingController(
     decimal? ktmbAmount,
     string? ktmbCurrency,
     Guid? attemptId,
-    bool attemptRequired
+    bool attemptRequired,
+    TimeOnly? time = null,
+    Guid? payToken = null
   )
   {
     using var stream = new MemoryStream();
@@ -560,7 +564,8 @@ public class BookingController(
         new CompleteKtmbCostReq(ktmbAmount, ktmbCurrency),
         "Invalid CompleteKtmbCostReq"
       )
-      .ThenAwait(k => service.Complete(id, bookingNo, ticketNo, stream, k.ToDomain(), attemptId, attemptRequired))
+      .ThenAwait(k => service.CompleteForAttempt(id, bookingNo, ticketNo, stream, k.ToDomain(), attemptId,
+        attemptRequired, time, payToken))
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -571,10 +576,10 @@ public class BookingController(
 
   // caller class: the tin worker (machine). The same behaviour as Complete; admins use the original route.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/complete/{id:guid}"), Consumes(MediaTypeNames.Multipart.FormData)]
-  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency, [FromForm] Guid? attemptId = null)
+  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency, [FromForm] Guid? attemptId = null, [FromForm] TimeOnly? time = null, [FromForm] Guid? payToken = null)
   {
     // the robot route must say which buy attempt the ticket belongs to (card bookings): CARD-V1 section 2.5
-    return this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, true);
+    return this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, true, time, payToken);
   }
 
   // The tin backfill worklist: bookings of the queried status (default
@@ -776,10 +781,10 @@ public class BookingController(
 
   // robot-only: it can authorise a customer's saved card, so a human admin token must not reach it
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("buying/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id, [FromQuery] TimeOnly? time = null)
   {
     var x = await service
-      .Buying(id)
+      .Buying(id, time)
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -831,10 +836,10 @@ public class BookingController(
   }
 
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refund/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Refund(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Refund(Guid id, [FromQuery] bool acceptLoss = false)
   {
     var x = await service
-      .Refund(id)
+      .Refund(id, acceptLoss)
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -845,9 +850,13 @@ public class BookingController(
 
   // caller class: the helium refunder (machine). Same behaviour as Refund.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/refund/{id:guid}")]
-  public Task<ActionResult<BookingPrincipalRes>> MachineRefund(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> MachineRefund(Guid id, [FromQuery] Guid? attemptId = null)
   {
-    return this.Refund(id);
+    var x = await service.Refund(id, false, attemptId, true)
+      .Then(x => x?.ToRes(), Errors.MapAll)
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
+    return this.ReturnNullableResult(x,
+      new EntityNotFound("Booking not found", typeof(Booking), id.ToString()));
   }
 
   // names of the discounts that may be shown to anyone: existing and not aimed at users
@@ -1097,10 +1106,13 @@ public class BookingController(
 
   // cancel
   [HttpPost("cancel/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Cancel(Guid id, string? userId)
+  public async Task<ActionResult<BookingPrincipalRes>> Cancel(Guid id, string? userId,
+    [FromQuery] bool acceptLoss = false)
   {
     var p = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
-      .ThenAwait(cr => service.Cancel(userId, id))
+      .ThenAwait(cr => acceptLoss
+        ? this.GuardAsync(AuthRoles.Admin).ThenAwait(_ => service.Cancel(userId, id, true))
+        : service.Cancel(userId, id))
       .Then(b => b?.ToRes(), Errors.MapNone);
 
     return this.ReturnNullableResult(

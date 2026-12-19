@@ -41,7 +41,7 @@ public record RecoveryPolicy
     if (first != null && now - first.Value >= this.MaxWindow)
       return RecoveryExhaustion.Window;
 
-    if (BookingPurchaseTiming.LeadTime(b.Record.Date, b.Record.Time, now) < this.MinDepartureLead)
+    if (BookingPurchaseTiming.LeadTime(b.Record.Date, MultiSlotBooking.Deadline(b), now) < this.MinDepartureLead)
       return RecoveryExhaustion.Departure;
 
     return null;
