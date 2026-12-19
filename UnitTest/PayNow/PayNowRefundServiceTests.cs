@@ -802,6 +802,23 @@ public class PayNowRefundServiceTests
   }
 
   [Fact]
+  public async Task A_failed_transfer_seen_once_is_remembered_so_its_later_absence_never_allows_paying_by_hand()
+  {
+    var lost = this.refunds.Add(PayNowRefundStatus.Sending, attempts: 1);
+    var watched = this.refunds.Add(PayNowRefundStatus.Failed, attempts: 1);
+    this.payouts.OnStatus = (req, _) => St(req, PayoutOutcome.Failed, "tr_f_" + req[^4..]);
+
+    await this.Service(autoSend: false).Sweep(10);
+
+    this.refunds.Rows[lost.Id].Status.Should().Be(PayNowRefundStatus.Failed);
+    this.refunds.Rows[lost.Id].TransferId.Should().NotBeNull();
+    this.refunds.Rows[watched.Id].TransferId.Should().NotBeNull();
+    this.payouts.OnStatus = (req, _) => St(req, PayoutOutcome.NotFound);
+    Code(await this.Service().ReserveManual(lost.Id)).Should().Be("outcome_unknown");
+    Code(await this.Service().ReserveManual(watched.Id)).Should().Be("outcome_unknown");
+  }
+
+  [Fact]
   public async Task A_refund_email_is_not_handed_to_the_transport_once_its_refund_changed()
   {
     var r = this.refunds.Add(PayNowRefundStatus.InFlight, transferId: "tr_1", attempts: 1);

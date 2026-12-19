@@ -333,7 +333,8 @@ public class PayNowRefundService(
     return status.Get().Outcome switch
     {
       PayoutOutcome.Settled or PayoutOutcome.InFlight => await this.Found(r, status.Get()),
-      PayoutOutcome.Failed => await this.To(r, PayNowRefundStatus.Failed, failure: "payout_failed", log: LogLevel.Error),
+      PayoutOutcome.Failed => await this.To(r, PayNowRefundStatus.Failed, failure: "payout_failed", log: LogLevel.Error,
+        transferId: status.Get().ConfirmationNumber),
       _ when this.PastDedupe(r) => await this.Park(r, "outcome_unknown"),
       _ => await this.To(r, PayNowRefundStatus.Due),
     };
@@ -380,7 +381,8 @@ public class PayNowRefundService(
       case PayoutOutcome.Settled:
         return await this.Settle(r);
       case PayoutOutcome.Failed:
-        return await this.To(r, PayNowRefundStatus.Failed, failure: "payout_failed", log: LogLevel.Error);
+        return await this.To(r, PayNowRefundStatus.Failed, failure: "payout_failed", log: LogLevel.Error,
+          transferId: status.Get().ConfirmationNumber);
       case PayoutOutcome.NotFound when r.SendingSince is { } since && this.Now - since >= settings.VanishedAfter:
         return await this.Park(r, "payout_vanished");
       default:
@@ -433,8 +435,10 @@ public class PayNowRefundService(
     {
       // a Due row that can no longer be sent (past the de-dup window): a human decides, nothing is POSTed
       if (r.Status == PayNowRefundStatus.Due && this.PastDedupe(r))
-        return await this.Park(r, "outcome_unknown");
-      await this.Touch(r);
+        return await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "outcome_unknown",
+          log: LogLevel.Error, transferId: status.Get().ConfirmationNumber);
+      // a failed transfer's id is kept: once Airwallex confirmed a payout, its later absence proves nothing
+      await this.Touch(r, status.Get().ConfirmationNumber);
       return r;
     }
     logger.LogWarning("PayNow refund {RefundId}: a payout believed not sent is alive at the gateway", r.Id);
@@ -459,7 +463,7 @@ public class PayNowRefundService(
     }
     if (status.Get().Outcome != PayoutOutcome.Failed)
     {
-      await this.Touch(r);
+      await this.Touch(r, status.Get().ConfirmationNumber);
       return r;
     }
     return await this.Escalate(r.Id, "paid_then_failed");
@@ -479,7 +483,7 @@ public class PayNowRefundService(
     }
     if (status.Get().Outcome is not (PayoutOutcome.Settled or PayoutOutcome.InFlight))
     {
-      await this.Touch(r);
+      await this.Touch(r, status.Get().ConfirmationNumber);
       return r;
     }
     return await this.Escalate(r.Id, r.Status == PayNowRefundStatus.ManuallyPaid ? "double_paid" : "payout_alive_while_reserved");
@@ -557,17 +561,19 @@ public class PayNowRefundService(
   private async Task<Result<PayNowRefund>> Park(PayNowRefund r, string reason) =>
     await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: reason, log: LogLevel.Error);
 
+  // transferId: a transfer the gateway confirmed (failed ones included) is always recorded
   private async Task<Result<PayNowRefund>> To(PayNowRefund r, PayNowRefundStatus to, string? failure = null,
-    LogLevel log = LogLevel.Information)
+    LogLevel log = LogLevel.Information, string? transferId = null)
   {
     logger.Log(log, "PayNow refund {RefundId}: {From} -> {To} ({Reason})", r.Id, r.Status, to, failure ?? "-");
-    var moved = await refunds.Move(r.Id, r.Status, r.Version, to, failure: failure);
+    var moved = await refunds.Move(r.Id, r.Status, r.Version, to, failure: failure, transferId: transferId);
     return moved.IsFailure() ? moved.FailureOrDefault()! : await this.Reread(r.Id);
   }
 
   // a read that failed / found nothing new: the row goes to the back of its queue (one broken refund never starves
   // the others)
-  private async Task Touch(PayNowRefund r) => await refunds.Move(r.Id, r.Status, r.Version, r.Status);
+  private async Task Touch(PayNowRefund r, string? transferId = null) =>
+    await refunds.Move(r.Id, r.Status, r.Version, r.Status, transferId: transferId);
 
   // every EARLIER generation must read failed at the gateway before a new id is minted or a bank payment made
   private async Task<Result<Unit>> EarlierGenerationsDead(PayNowRefund r)
