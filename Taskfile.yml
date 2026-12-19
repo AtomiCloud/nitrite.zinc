@@ -24,7 +24,7 @@ tasks:
     desc: Build Emails
     dir: App/Templates/Email
     cmds:
-      - bun run email export -p --outDir templates
+      - bun run email export --outDir templates
 
   migration:create:
     desc: Creates a migration

@@ -1,4 +1,4 @@
-import { Heading, Text } from '@react-email/components';
+import { H1, P } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails, RefundInfo } from './lib/booking-details';
 
@@ -51,32 +51,12 @@ export const BookingCancelledEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Booking Cancelled, {userName}
-      </Heading>
+      <H1>Booking Cancelled, {userName}</H1>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         We've successfully cancelled your booking as requested. Your refund has been instantly credited to your wallet
         as {brandName} credits.
-      </Text>
+      </P>
 
       <BookingDetails
         bookingId={bookingId}
@@ -95,36 +75,16 @@ export const BookingCancelledEmail = ({
         variant="green"
       />
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         <strong>Your credits are ready!</strong>
         <br />
         • Use credits for future bookings instantly
         <br />
         • Withdraw credits to your bank account anytime
         <br />• Credits never expire - use them when you're ready
-      </Text>
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
-        Thanks for using {brandName}. We hope to serve you again soon!
-      </Text>
+      <P>Thanks for using {brandName}. We hope to serve you again soon!</P>
     </EmailLayout>
   );
 };

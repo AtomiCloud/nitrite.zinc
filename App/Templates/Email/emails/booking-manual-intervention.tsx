@@ -1,4 +1,4 @@
-import { Heading, Text } from '@react-email/components';
+import { H1, P, SupportContact } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { BookingDetails } from './lib/booking-details';
 
@@ -49,32 +49,12 @@ export const BookingManualInterventionEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        We're Reviewing Your Booking, {userName}
-      </Heading>
+      <H1>We're Reviewing Your Booking, {userName}</H1>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '32px',
-          margin: '0 0 32px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         We hit a snag while finalising this booking, so we've paused it for a manual check by our team. Your money is
         safe — nothing has been lost — and we're sorting it out. We'll email you again as soon as it's resolved.
-      </Text>
+      </P>
 
       <BookingDetails
         bookingId={bookingId}
@@ -84,33 +64,14 @@ export const BookingManualInterventionEmail = ({
         bookingTime={bookingTime}
       />
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
+      <P>
         <strong>Need this sorted urgently, or think it's an error?</strong>
         <br />
-        Reply to this email or contact us at {supportEmail} with your Booking ID above and we'll prioritise it.
-      </Text>
+        Reply to this email or contact us at <SupportContact supportEmail={supportEmail} baseUrl={baseUrl} /> with your
+        Booking ID above and we'll prioritise it.
+      </P>
 
-      <Text
-        style={{
-          fontSize: '18px',
-          color: '#111827',
-          lineHeight: '1.75',
-          marginBottom: '24px',
-          margin: '0 0 24px 0',
-          fontWeight: '500',
-        }}
-      >
-        Thanks for your patience.
-      </Text>
+      <P>Thanks for your patience.</P>
     </EmailLayout>
   );
 };

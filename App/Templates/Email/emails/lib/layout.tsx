@@ -1,12 +1,22 @@
-import { Html, Head, Preview, Body, Container, Section, Row, Column, Tailwind } from '@react-email/components';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Html, Head, Preview } from '@react-email/components';
 import { BrandHeader } from './header';
 import { BrandFooter } from './footer';
 import { TrustBanner } from './trust-banner';
+import { color, font, darkModeCss, mobileCss } from './theme';
+
+// Outlook desktop ignores max-width, so the card sits in a 600px ghost table that only Outlook sees.
+// Both comments are siblings of the card markup (built as one raw string) so the expanded HTML nests.
+const MSO_OPEN =
+  '<!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0"><tr><td><![endif]-->';
+const MSO_CLOSE = '<!--[if mso]></td></tr></table><![endif]-->';
 
 export interface EmailLayoutProps {
   baseUrl: string;
   brandName: string;
-  logoUrl: string;
+  // kept for template compatibility: the mark is now served from `${baseUrl}/brand/email/`
+  logoUrl?: string;
   tagline: string;
   whatsappUrl: string;
   telegramUrl: string;
@@ -14,13 +24,12 @@ export interface EmailLayoutProps {
   userEmail: string;
   subject: string;
   previewText: string;
-  children: React.ReactNode;
+  children: ReactNode;
 }
 
 export const EmailLayout = ({
   baseUrl,
   brandName,
-  logoUrl,
   tagline,
   whatsappUrl,
   telegramUrl,
@@ -30,86 +39,51 @@ export const EmailLayout = ({
   userEmail,
   children,
 }: EmailLayoutProps) => {
-  return (
-    <Html lang="en">
-      <Head>
-        <title>{subject}</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <style>{`
-          @media only screen and (max-width: 600px) {
-            .mobile-padding {
-              padding-left: 16px !important;
-              padding-right: 16px !important;
-            }
-            .mobile-text {
-              font-size: 14px !important;
-            }
-          }
-          @media only screen and (max-width: 320px) {
-            .contact-button {
-              width: 36px !important;
-              height: 36px !important;
-              font-size: 10px !important;
-            }
-          }
-        `}</style>
-      </Head>
-      <Preview>{previewText}</Preview>
-      <Tailwind
-        config={{
-          theme: {
-            extend: {
-              colors: {
-                'brand-primary': '#0f766e',
-                'brand-secondary': '#1e3a5f',
-              },
-              fontFamily: {
-                sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-              },
-            },
-          },
-        }}
-      >
-        <Body
-          style={{
-            backgroundColor: '#f9fafb',
-            fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-            margin: '0',
-            padding: '0',
-          }}
-        >
-          <Container
+  const card = (
+    <table
+      role="presentation"
+      width="100%"
+      cellPadding={0}
+      cellSpacing={0}
+      align="center"
+      bgcolor={color.card}
+      className="dm-card dm-line"
+      style={{
+        width: '100%',
+        maxWidth: '600px',
+        backgroundColor: color.card,
+        border: `2px solid ${color.ink}`,
+        borderRadius: '16px',
+        borderCollapse: 'separate',
+        borderSpacing: 0,
+        boxShadow: `6px 6px 0 ${color.ink}`,
+      }}
+    >
+      <tbody>
+        <tr>
+          <td style={{ padding: 0 }}>
+            <BrandHeader baseUrl={baseUrl} brandName={brandName} tagline={tagline} />
+          </td>
+        </tr>
+        <tr>
+          <td
+            className="px dm-card dm-ink"
+            bgcolor={color.card}
             style={{
-              maxWidth: '600px',
-              width: '100%',
-              margin: '0 auto',
-              backgroundColor: '#ffffff',
+              padding: '40px 32px 32px 32px',
+              backgroundColor: color.card,
+              color: color.ink,
+              fontFamily: font.body,
+              fontSize: '16px',
+              lineHeight: '26px',
             }}
           >
-            <BrandHeader baseUrl={baseUrl} brandName={brandName} logoUrl={logoUrl} tagline={tagline} />
-
-            <Section
-              style={{
-                padding: '48px 32px',
-              }}
-              className="mobile-padding"
-            >
-              <Row>
-                <Column>
-                  <div
-                    style={{
-                      fontSize: '16px',
-                      lineHeight: '1.6',
-                      color: '#111827',
-                    }}
-                  >
-                    {children}
-                    <TrustBanner brandName={brandName} />
-                  </div>
-                </Column>
-              </Row>
-            </Section>
-
+            {children}
+            <TrustBanner brandName={brandName} />
+          </td>
+        </tr>
+        <tr>
+          <td style={{ padding: 0 }}>
             <BrandFooter
               userEmail={userEmail}
               baseUrl={baseUrl}
@@ -118,9 +92,62 @@ export const EmailLayout = ({
               telegramUrl={telegramUrl}
               supportEmail={supportEmail}
             />
-          </Container>
-        </Body>
-      </Tailwind>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  );
+
+  return (
+    <Html lang="en" dir="ltr">
+      <Head>
+        <title>{subject}</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="x-apple-disable-message-reformatting" />
+        <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="supported-color-schemes" content="light dark" />
+        <style>{`:root{color-scheme:light dark;supported-color-schemes:light dark}
+body,table,td,a{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+table,td{mso-table-lspace:0pt;mso-table-rspace:0pt}
+img{-ms-interpolation-mode:bicubic}
+${mobileCss}
+${darkModeCss}`}</style>
+      </Head>
+      <body
+        className="dm-page"
+        style={{
+          margin: 0,
+          padding: 0,
+          width: '100%',
+          backgroundColor: color.paper,
+          fontFamily: font.body,
+          color: color.ink,
+        }}
+      >
+        <Preview>{previewText}</Preview>
+        <table
+          role="presentation"
+          width="100%"
+          cellPadding={0}
+          cellSpacing={0}
+          bgcolor={color.paper}
+          className="dm-page"
+          style={{ width: '100%', backgroundColor: color.paper }}
+        >
+          <tbody>
+            <tr>
+              <td
+                align="center"
+                className="shell dm-page"
+                bgcolor={color.paper}
+                style={{ padding: '24px 8px', backgroundColor: color.paper }}
+                dangerouslySetInnerHTML={{ __html: MSO_OPEN + renderToStaticMarkup(card) + MSO_CLOSE }}
+              />
+            </tr>
+          </tbody>
+        </table>
+      </body>
     </Html>
   );
 };

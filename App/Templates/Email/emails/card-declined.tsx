@@ -1,4 +1,4 @@
-import { Heading, Text } from '@react-email/components';
+import { H1, P } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { CallToAction, TextCallToAction } from './lib/call-to-action';
 
@@ -21,14 +21,6 @@ interface CardDeclinedEmailProps {
   reactivateUrl: string;
   manageCardUrl: string;
 }
-
-const body = {
-  fontSize: '18px',
-  color: '#111827',
-  lineHeight: '1.75',
-  margin: '0 0 24px 0',
-  fontWeight: '500',
-} as const;
 
 // The "I have updated my card" button is wrapped in Handlebars conditionals so the
 // API can leave it out (D2). The markers are plain text nodes inside one <div>.
@@ -66,28 +58,15 @@ export const CardDeclinedEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Your card was declined, {userName}
-      </Heading>
+      <H1>Your card was declined, {userName}</H1>
 
-      <Text style={body}>
+      <P>
         We found a seat for your {bookingTime} {direction} train on {bookingDate}, but your card ••{cardLast4} was
         declined, so we could not buy it. Your booking is paused and keeps its place in the queue.{' '}
         <strong>Nothing was charged.</strong>
-      </Text>
+      </P>
 
-      <Text style={body}>
-        All your waiting bookings are paused until your card works again. Booking ID: {bookingId}.
-      </Text>
+      <P>All your waiting bookings are paused until your card works again. Booking ID: {bookingId}.</P>
 
       <div>
         {'{{#if hasReactivate}}'}

@@ -1,4 +1,4 @@
-import { Heading, Hr, Text } from '@react-email/components';
+import { H1, P, Small, Rule, Card } from './lib/ui';
 import { EmailLayout } from './lib/layout';
 import { TextCallToAction } from './lib/call-to-action';
 
@@ -18,28 +18,6 @@ interface PayNowReceiptEmailProps {
   lineCount: string;
   payeePhone: string;
 }
-
-const body = {
-  fontSize: '18px',
-  color: '#111827',
-  lineHeight: '1.75',
-  margin: '0 0 24px 0',
-  fontWeight: '500',
-} as const;
-
-const line = {
-  fontSize: '16px',
-  color: '#111827',
-  lineHeight: '1.5',
-  margin: '0 0 12px 0',
-} as const;
-
-const small = {
-  fontSize: '14px',
-  color: '#4b5563',
-  lineHeight: '1.5',
-  margin: '0 0 16px 0',
-} as const;
 
 // Handlebars renders this at send time: {{#each lines}} repeats once per booking of the order
 export const PayNowReceiptEmail = ({
@@ -74,43 +52,33 @@ export const PayNowReceiptEmail = ({
       previewText={previewText}
       userEmail={userEmail}
     >
-      <Heading
-        as="h1"
-        style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          color: '#111827',
-          margin: '0 0 24px 0',
-          lineHeight: '1.2',
-        }}
-      >
-        Payment received, {userName}
-      </Heading>
+      <H1>Payment received, {userName}</H1>
 
-      <Text style={body}>
+      <P>
         We received <strong>S${total}</strong> by PayNow on {paidDate}. We are now trying to get your ticket(s):
-      </Text>
+      </P>
 
       {'{{#each lines}}'}
-      <Text style={line}>
+      <Card>
         <strong>{'{{ this.direction }}'}</strong>
         <br />
         {'{{ this.date }}'}, {'{{ this.time }}'} · {'{{ this.passenger }}'}
         <br />
         S${'{{ this.amount }}'}
         {'{{#if this.priority}}'} (incl. priority S${'{{ this.priorityFee }}'}){'{{/if}}'}
-      </Text>
+      </Card>
       {'{{/each}}'}
 
-      <Hr />
+      <Rule />
 
-      <Text style={line}>
+      <P style={{ margin: '0 0 12px 0' }}>
         <strong>Total paid: S${total}</strong>
-      </Text>
+      </P>
 
-      <Text style={small}>
-        If we cannot get a ticket, we send the money back by PayNow to {payeePhone}. Receipt number: {orderId}.
-      </Text>
+      <Small>
+        If we cannot get a ticket, we send the money back by PayNow to{' '}
+        <span style={{ whiteSpace: 'nowrap' }}>{payeePhone}</span>. Receipt number: {orderId}.
+      </Small>
 
       <TextCallToAction href={`${baseUrl}/bookings`} text="See your bookings" />
     </EmailLayout>
