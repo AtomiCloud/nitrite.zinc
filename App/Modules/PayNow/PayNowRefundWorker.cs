@@ -1,11 +1,10 @@
-using App.StartUp.Options;
 using Domain.PayNow;
-using Microsoft.Extensions.Options;
 
 namespace App.Modules.PayNow;
 
-// Every 30 s: send the PayNow refunds that are due (only while Payment:PayNow:AutoRefundEnabled), follow the ones in
-// flight to the end (always: a payout that left must be settled), and send refund emails that did not go out
+// Every 30 s: send the PayNow refunds that are due (only while Payment:PayNow:Enabled + AutoRefundEnabled), resolve
+// and follow every payout already made (ALWAYS, even with PayNow switched off: money that left is followed to its end),
+// and send refund emails that did not go out
 public class PayNowRefundWorker(IServiceScopeFactory scopeFactory, ILogger<PayNowRefundWorker> logger) : BackgroundService
 {
   public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
@@ -19,8 +18,6 @@ public class PayNowRefundWorker(IServiceScopeFactory scopeFactory, ILogger<PayNo
       try
       {
         await using var scope = scopeFactory.CreateAsyncScope();
-        if (!scope.ServiceProvider.GetRequiredService<IOptionsMonitor<PaymentOption>>().CurrentValue.PayNow.Enabled)
-          continue;
         var n = await scope.ServiceProvider.GetRequiredService<IPayNowRefundService>().Sweep(50);
         if (n > 0)
           logger.LogInformation("PayNow refund sweep moved {Count} refund(s)", n);

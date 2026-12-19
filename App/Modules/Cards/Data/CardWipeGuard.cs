@@ -49,6 +49,8 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
   [
     (byte)Domain.PayNow.PayNowRefundStatus.Due,
     (byte)Domain.PayNow.PayNowRefundStatus.InFlight,
+    (byte)Domain.PayNow.PayNowRefundStatus.Sending,
+    (byte)Domain.PayNow.PayNowRefundStatus.ManualPending,
     (byte)Domain.PayNow.PayNowRefundStatus.Failed,
     (byte)Domain.PayNow.PayNowRefundStatus.RequireManualIntervention,
   ];

@@ -55,7 +55,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
         var outcome = AirwallexTransferStatuses.Settled.Contains(status) ? PayoutOutcome.Settled
           : AirwallexTransferStatuses.Failed.Contains(status) ? PayoutOutcome.Failed
           : PayoutOutcome.InFlight;
-        return new PayoutStatus { Outcome = outcome, ConfirmationNumber = transfer.Id };
+        return new PayoutStatus { Outcome = outcome, ConfirmationNumber = transfer.Id, RequestId = transfer.RequestId };
       },
       Errors.MapNone
     );

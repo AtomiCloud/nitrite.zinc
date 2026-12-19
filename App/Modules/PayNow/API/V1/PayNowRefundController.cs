@@ -25,7 +25,8 @@ public class PayNowRefundController(IPayNowRefundService refunds, IAuthHelper he
     PayNowRefundStatus? status = null;
     if (!string.IsNullOrEmpty(query.Status))
     {
-      if (!Enum.TryParse<PayNowRefundStatus>(query.Status, true, out var parsed))
+      if (!Enum.TryParse<PayNowRefundStatus>(query.Status, true, out var parsed) || !Enum.IsDefined(parsed)
+        || int.TryParse(query.Status, out _))
         return this.ReturnResult(
           (Result<IEnumerable<PayNowRefundRes>>)new BookingSubmitException(400, "invalid_status", "Unknown PayNow refund status"));
       status = parsed;
@@ -44,7 +45,15 @@ public class PayNowRefundController(IPayNowRefundService refunds, IAuthHelper he
     return this.ReturnResult(Gateway(result));
   }
 
-  // paid outside the gateway (bank app): records the reference and sends the refund email
+  // step 1 of paying by hand: take the refund out of the sender's hands (refused while a payout of ours is alive)
+  [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("paynow-refunds/{id:guid}/manual-reserve")]
+  public async Task<ActionResult<PayNowRefundRes>> ManualReserve(Guid id)
+  {
+    var result = await refunds.ReserveManual(id).Then(r => r.ToRes(), Errors.MapNone);
+    return this.ReturnResult(Gateway(result));
+  }
+
+  // step 2: the reserved refund was paid outside the gateway (bank app): records the reference, sends the email
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("paynow-refunds/{id:guid}/manual-paid")]
   public async Task<ActionResult<PayNowRefundRes>> ManualPaid(Guid id, [FromBody] PayNowManualPaidReq req)
   {

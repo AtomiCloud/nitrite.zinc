@@ -569,11 +569,12 @@ public partial class AirWallexClient(
   {
     return this.LookupTransfer(
       $"api/v1/transfers?request_id={Uri.EscapeDataString(requestId)}",
-      isList: true
+      isList: true,
+      requestId
     );
   }
 
-  private Task<Result<AirwallexTransferRes?>> LookupTransfer(string path, bool isList)
+  private Task<Result<AirwallexTransferRes?>> LookupTransfer(string path, bool isList, string? requestId = null)
   {
     return authenticator
       .GetToken()
@@ -609,9 +610,12 @@ public partial class AirWallexClient(
               Errors.MapNone
             );
           var list = body.ToObj<AirwallexTransferListRes>();
-          return (Result<AirwallexTransferRes?>)(
-            list.Items is { Length: > 0 } ? list.Items[0] : null
-          );
+          // only a transfer carrying EXACTLY this request id answers the lookup; two of them is not an answer
+          var matches = (list.Items ?? []).Where(i => requestId == null || i.RequestId == requestId).ToArray();
+          if (matches.Length > 1)
+            return (Result<AirwallexTransferRes?>)
+              new InvalidOperationException("Airwallex returned more than one transfer for one request id");
+          return (Result<AirwallexTransferRes?>)matches.FirstOrDefault();
         }
         catch (Exception e)
         {

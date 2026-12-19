@@ -123,6 +123,12 @@ public class PayNowRefundData
   [MaxLength(128)]
   public string? ManualReference { get; set; }
 
+  // when this generation's first payout create was attempted (reset with each new generation)
+  public DateTime? SendingSince { get; set; }
+
+  // a sender holds the refund email until then (two sweepers never both send it)
+  public DateTime? EmailClaimUntil { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

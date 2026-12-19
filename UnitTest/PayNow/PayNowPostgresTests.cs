@@ -393,10 +393,16 @@ public class PayNowPostgresTests
     r.PayableAt.Should().NotBeNull("a cancelled booking's refund is payable at once");
     (await repo.ListSendable(DateTime.UtcNow.AddSeconds(1), 50)).Get().Should().Contain(x => x.Id == r.Id);
 
-    (await repo.BeginAttempt(r.Id, 0, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeTrue();
-    (await repo.BeginAttempt(r.Id, 0, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeFalse("backing off");
-    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.InFlight, transferId: "tr_1")).Get().Should().BeTrue();
-    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.InFlight)).Get().Should().BeFalse("already moved");
+    (await repo.Claim(r.Id, 0, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeTrue();
+    (await repo.Claim(r.Id, 0, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeFalse("one sender only");
+    var claimed = (await repo.Get(r.Id)).Get()!;
+    claimed.Status.Should().Be(PayNowRefundStatus.Sending);
+    claimed.Attempts.Should().Be(1);
+    claimed.SendingSince.Should().NotBeNull();
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.ManualPending)).Get().Should()
+      .BeFalse("an admin cannot reserve a refund mid-create");
+    (await repo.Move(r.Id, PayNowRefundStatus.Sending, 0, PayNowRefundStatus.InFlight, transferId: "tr_1")).Get().Should().BeTrue();
+    (await repo.Move(r.Id, PayNowRefundStatus.Sending, 0, PayNowRefundStatus.InFlight)).Get().Should().BeFalse("already moved");
     (await repo.Move(r.Id, PayNowRefundStatus.InFlight, 0, PayNowRefundStatus.Due, failure: "payout_failed",
       nextGeneration: true)).Get().Should().BeTrue();
     var now = (await repo.Get(r.Id)).Get()!;

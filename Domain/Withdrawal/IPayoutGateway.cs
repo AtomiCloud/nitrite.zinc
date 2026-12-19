@@ -46,6 +46,9 @@ public record PayoutStatus
 
   // present whenever the gateway knows the transfer
   public required string? ConfirmationNumber { get; init; }
+
+  // the request id the gateway has on the transfer it answered with (callers that must fail closed compare it)
+  public string? RequestId { get; init; }
 }
 
 public interface IPayoutGateway
