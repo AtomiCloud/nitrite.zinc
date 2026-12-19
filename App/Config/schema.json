@@ -1364,6 +1364,12 @@
         "KtmbNotPaidEnabled": {
           "type": "boolean",
           "default": false
+        },
+        "KtmbNotPaidDepartureBufferMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "default": 15
         }
       }
     },

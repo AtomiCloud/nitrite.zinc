@@ -45,8 +45,9 @@ public interface IBookingRepository
   Task<Result<IReadOnlyList<BookingPaymentCheck>>> PaymentChecks(Guid id, Guid? attemptId) =>
     Task.FromResult<Result<IReadOnlyList<BookingPaymentCheck>>>(Array.Empty<BookingPaymentCheck>());
 
-  // Under the row lock: no attempt evidence of any kind, a valid proof; then the audit row and the cleared fence.
-  Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof) =>
+  // Under the row lock: no attempt evidence of any kind, the train not within the departure buffer, a valid proof; then the audit row and the cleared fence.
+  Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
+    TimeSpan departureBuffer) =>
     Task.FromResult<Result<Unit>>(new NotSupportedException());
 
   // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction

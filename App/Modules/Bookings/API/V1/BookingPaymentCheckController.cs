@@ -1,3 +1,4 @@
+using System.Text.Json;
 using App.Error.V1;
 using App.StartUp.Options;
 using App.StartUp.Registry;
@@ -17,9 +18,12 @@ public partial class BookingController
   // status, any attempt of the row. A retry after a lost response appends another line: the trail is a log.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/payment-check/{id:guid}")]
   public async Task<ActionResult<BookingPaymentCheck>> RecordPaymentCheck(Guid id,
-    [FromQuery, BindRequired] Guid attemptId, [FromBody] BookingPaymentCheckRequest request)
+    [FromQuery, BindRequired] Guid attemptId, [FromBody] JsonElement body)
   {
-    var result = await service.RecordPaymentCheck(id, attemptId, request);
+    var parsed = BookingPaymentChecks.ParseRequest(body);
+    var result = parsed.IsFailure()
+      ? (Result<BookingPaymentCheck>)parsed.FailureOrDefault()!
+      : await service.RecordPaymentCheck(id, attemptId, parsed.Get());
     return result.IsSuccess() ? this.StatusCode(StatusCodes.Status201Created, result.Get()) : this.ReturnResult(result);
   }
 
@@ -39,12 +43,17 @@ public partial class BookingController
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/ktmb-not-paid/{id:guid}")]
   public async Task<ActionResult<BookingPrincipalRes>> KtmbNotPaid(Guid id,
     [FromQuery, BindRequired] Guid attemptId, [FromQuery, BindRequired] Guid payToken,
-    [FromBody] KtmbNotPaidProof proof, [FromServices] IOptions<BookingOption> options)
+    [FromBody] JsonElement body, [FromServices] IOptions<BookingOption> options)
   {
+    // the flag is read before the body is looked at: off is 409 feature_disabled whatever was sent
     if (!options.Value.KtmbNotPaidEnabled)
       return this.ReturnResult((Result<BookingPrincipalRes>)new BookingSubmitException(409, "feature_disabled",
         "Resolving an unclear KTMB payment as not paid is switched off"));
-    var result = await service.KtmbNotPaid(id, attemptId, payToken, proof).Then(b => b?.ToRes(), Errors.MapAll);
+    var proof = KtmbNotPaidProof.Parse(body);
+    if (proof.IsFailure())
+      return this.ReturnResult((Result<BookingPrincipalRes>)proof.FailureOrDefault()!);
+    var result = await service.KtmbNotPaid(id, attemptId, payToken, proof.Get(),
+      TimeSpan.FromMinutes(options.Value.KtmbNotPaidDepartureBufferMinutes)).Then(b => b?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(result,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString()));
   }

@@ -110,6 +110,28 @@ public class PaymentCheckTests
   public void ANulCharacterIsRefusedBecauseJsonbCannotStoreIt(string detail) =>
     BookingPaymentChecks.Problem(Request(detail: detail)).Should().NotBeNull();
 
+  [Theory]
+  [InlineData("""{"n":1e31}""")]
+  [InlineData("""{"n":1E+31}""")]
+  [InlineData("""{"n":1e-31}""")]
+  [InlineData("""{"n":1e400}""")]
+  [InlineData("""{"n":-1e400}""")]
+  [InlineData("""{"n":1e99999999999}""")]
+  [InlineData("""{"a":[{"n":2.5e-300}]}""")]
+  public void ANumberJsonbCannotHoldOrWouldExpandIsRefused(string detail) =>
+    BookingPaymentChecks.Problem(Request(detail: detail)).Should().NotBeNull();
+
+  [Theory]
+  [InlineData("""{"n":1e30}""")]
+  [InlineData("""{"n":1E+30}""")]
+  [InlineData("""{"n":1e-30}""")]
+  [InlineData("""{"n":12.5}""")]
+  [InlineData("""{"n":-0.0}""")]
+  [InlineData("""{"n":9007199254740993}""")]
+  [InlineData("""{"a":[1,2.5e3,{"b":-7}]}""")]
+  public void OrdinaryNumbersAreAccepted(string detail) =>
+    BookingPaymentChecks.Problem(Request(detail: detail)).Should().BeNull();
+
   [Fact]
   public void ANullRequestIsRefused() => BookingPaymentChecks.Problem(null).Should().NotBeNull();
 
@@ -119,7 +141,7 @@ public class PaymentCheckTests
 
   private static KtmbNotPaidProof Proof() => new()
   {
-    WalletBeforeCents = 10_000, WalletAfterCents = 9_000, FareCents = 3_500, OtherDebitsCents = 1_000,
+    WalletBeforeCents = 10_000, WalletAfterCents = 10_000, FareCents = 3_500, OtherDebitsCents = 0,
     ReadingAt = Now.AddMinutes(-5), HoldExpiresAt = Now.AddMinutes(-60), CleanScans = 3,
     FirstCleanScanAt = Now.AddMinutes(-40), LastCleanScanAt = Now.AddMinutes(-10),
   };
@@ -133,7 +155,7 @@ public class PaymentCheckTests
     var p = Proof() with
     {
       HoldExpiresAt = PayStarted, FirstCleanScanAt = PayStarted, ReadingAt = PayStarted,
-      LastCleanScanAt = PayStarted.AddMinutes(10), CleanScans = 2, OtherDebitsCents = 0, WalletAfterCents = 10_000,
+      LastCleanScanAt = PayStarted.AddMinutes(10), CleanScans = 2,
     };
     p.Problem(PayStarted, Now).Should().BeNull("every ordering is <= and the scan span is >= 10 minutes");
     (p with { LastCleanScanAt = Now.AddMinutes(1), ReadingAt = Now.AddMinutes(1) }).Problem(PayStarted, Now)
@@ -145,10 +167,12 @@ public class PaymentCheckTests
     { "zero fare", p => p with { FareCents = 0 } },
     { "negative fare", p => p with { FareCents = -1 } },
     { "negative other debits", p => p with { OtherDebitsCents = -1, WalletAfterCents = 10_001 } },
-    { "wallet fell by the fare", p => p with { WalletAfterCents = 5_500 } },
+    { "other debits explained a fall", p => p with { OtherDebitsCents = 1_000, WalletAfterCents = 9_000 } },
+    { "other debits with no fall", p => p with { OtherDebitsCents = 1 } },
+    { "wallet fell by the fare", p => p with { WalletAfterCents = 6_500 } },
     { "wallet rose", p => p with { WalletAfterCents = 10_001 } },
-    { "wallet differs by one cent", p => p with { WalletAfterCents = 8_999 } },
-    { "overflowing wallet figures", p => p with { WalletBeforeCents = long.MinValue, OtherDebitsCents = 1, WalletAfterCents = long.MaxValue } },
+    { "wallet differs by one cent", p => p with { WalletAfterCents = 9_999 } },
+    { "extreme wallet figures", p => p with { WalletBeforeCents = long.MinValue, WalletAfterCents = long.MaxValue } },
     { "one clean scan", p => p with { CleanScans = 1 } },
     { "no clean scan", p => p with { CleanScans = 0 } },
     { "negative scans", p => p with { CleanScans = -3 } },
@@ -169,11 +193,53 @@ public class PaymentCheckTests
     break_(Proof()).Problem(PayStarted, Now).Should().NotBeNull(rule);
   }
 
+  // ------------------------------------------------------------------ the departure cutoff
+
+  // 2026-12-20 09:00 Singapore time is 01:00 UTC
+  private static readonly DateOnly TrainDate = new(2026, 12, 20);
+  private static readonly TimeOnly TrainTime = new(9, 0);
+  private static readonly DateTimeOffset Departs = new(2026, 12, 20, 1, 0, 0, TimeSpan.Zero);
+  private static readonly TimeSpan Buffer = TimeSpan.FromMinutes(15);
+
+  [Theory]
+  [InlineData(-120, false)]
+  [InlineData(-16, false)]
+  [InlineData(-15, true)]
+  [InlineData(-1, true)]
+  [InlineData(0, true)]
+  [InlineData(10, true)]
+  [InlineData(120, true)]
+  public void TheCutoffIsInclusiveAndUsesTheSingaporeDeparture(int minutesAfterDeparture, bool past)
+  {
+    var now = Departs.AddMinutes(minutesAfterDeparture);
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, now, Buffer).Should().Be(past, $"{minutesAfterDeparture} min after departure");
+  }
+
+  [Fact]
+  public void TheCutoffIsNotTheUtcClockTime()
+  {
+    // the 09:00 train is 01:00 UTC: the cutoff is 00:45 UTC, not 08:45 UTC
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, new DateTimeOffset(2026, 12, 20, 0, 44, 59, TimeSpan.Zero), Buffer).Should().BeFalse();
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, new DateTimeOffset(2026, 12, 20, 0, 45, 0, TimeSpan.Zero), Buffer).Should().BeTrue("exactly at the buffer is within it");
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, new DateTimeOffset(2026, 12, 20, 8, 50, 0, TimeSpan.FromHours(8)), Buffer).Should().BeTrue("an offset clock reading is the same instant");
+  }
+
+  [Fact]
+  public void AZeroBufferStillRefusesADepartedTrain()
+  {
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, Departs.AddSeconds(1), TimeSpan.Zero).Should().BeTrue();
+    KtmbNotPaidRules.PastCutoff(TrainDate, TrainTime, Departs.AddSeconds(-1), TimeSpan.Zero).Should().BeFalse();
+  }
+
+  [Fact]
+  public void ThePastCutoffRefusalIsA409WithItsCode() =>
+    KtmbNotPaidRules.PastCutoffRefusal().Should().Match<BookingSubmitException>(e => e.Status == 409 && e.Code == "past_cutoff");
+
   [Fact]
   public void TheProofReadsTheWireFieldNamesTinSends()
   {
     var json = """
-      {"walletBeforeCents":10000,"walletAfterCents":9000,"fareCents":3500,"otherDebitsCents":1000,
+      {"walletBeforeCents":10000,"walletAfterCents":10000,"fareCents":3500,"otherDebitsCents":0,
        "readingAt":"2026-12-19T11:55:00Z","holdExpiresAt":"2026-12-19T11:00:00Z","cleanScans":3,
        "firstCleanScanAt":"2026-12-19T11:20:00+00:00","lastCleanScanAt":"2026-12-19T19:50:00+08:00"}
       """;
@@ -273,7 +339,7 @@ public class PaymentCheckTests
   public async Task AReopenedRowGoesBackToPendingThroughTheRowUpdate()
   {
     var (service, repo) = Rig();
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof());
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
     repo.ResolveCalls.Should().Be(1);
     repo.UpdateCalls.Should().Be(1, "the one status write is what commits the CDC outbox row for a feature row");
@@ -285,7 +351,7 @@ public class PaymentCheckTests
   public async Task AStaleRowIsRefusedBeforeAnythingIsWritten()
   {
     var (service, repo) = Rig(b => b with { PayToken = Guid.NewGuid() });
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof());
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
     result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("stale");
     repo.ResolveCalls.Should().Be(0);
     repo.UpdateCalls.Should().Be(0);
@@ -294,11 +360,12 @@ public class PaymentCheckTests
   [Theory]
   [InlineData("evidence_exists", 409)]
   [InlineData("invalid_proof", 400)]
+  [InlineData("past_cutoff", 409)]
   public async Task ARefusedResolutionLeavesTheStatusAlone(string code, int status)
   {
     var (service, repo) = Rig();
     repo.ResolveResult = new BookingSubmitException(status, code, "refused");
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof());
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
     result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be(code);
     repo.UpdateCalls.Should().Be(0);
   }
@@ -309,7 +376,7 @@ public class PaymentCheckTests
     var proxy = BookingRepoProxy.Make(null, out var repo);
     var service = new BookingService(repo, null!, null!, null!, new PassThroughTx(), null!, null!, null!, null!,
       null!, null!, null!, null!, NullLogger<BookingService>.Instance);
-    var result = await service.KtmbNotPaid(Guid.NewGuid(), Attempt, Token, Proof());
+    var result = await service.KtmbNotPaid(Guid.NewGuid(), Attempt, Token, Proof(), Buffer);
     result.IsFailure().Should().BeTrue();
     proxy.ResolveCalls.Should().Be(0);
   }
@@ -318,13 +385,17 @@ public class PaymentCheckTests
 
   private static readonly object Body = new
   {
-    walletBeforeCents = 10_000L, walletAfterCents = 9_000L, fareCents = 3_500L, otherDebitsCents = 1_000L,
+    walletBeforeCents = 10_000L, walletAfterCents = 10_000L, fareCents = 3_500L, otherDebitsCents = 0L,
     readingAt = Now.AddMinutes(-5), holdExpiresAt = Now.AddMinutes(-60), cleanScans = 3,
     firstCleanScanAt = Now.AddMinutes(-40), lastCleanScanAt = Now.AddMinutes(-10),
   };
 
   private static Action<IServiceCollection> Flag(bool on) =>
-    s => s.Configure<App.StartUp.Options.BookingOption>(o => o.KtmbNotPaidEnabled = on);
+    s => s.Configure<App.StartUp.Options.BookingOption>(o =>
+    {
+      o.KtmbNotPaidEnabled = on;
+      o.KtmbNotPaidDepartureBufferMinutes = 40;
+    });
 
   private static string NotPaidRoute(Guid id, Guid attempt, Guid token) =>
     $"/api/v1/Booking/machine/ktmb-not-paid/{id}?attemptId={attempt}&payToken={token}";
@@ -333,13 +404,18 @@ public class PaymentCheckTests
   public void TheFlagDefaultsToOffInCodeAndInTheSettingsFile()
   {
     new App.StartUp.Options.BookingOption().KtmbNotPaidEnabled.Should().BeFalse();
+    new App.StartUp.Options.BookingOption().KtmbNotPaidDepartureBufferMinutes.Should().Be(15);
     var yaml = new ConfigurationBuilder()
       .AddYamlFile(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", "settings.yaml")).Build();
     yaml["Booking:KtmbNotPaidEnabled"].Should().Be("false");
+    yaml["Booking:KtmbNotPaidDepartureBufferMinutes"].Should().Be("15");
     var charts = new[] { "api_chart", "migration_chart" }.Select(c => new ConfigurationBuilder()
       .AddYamlFile(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "infra", c, "app", "settings.yaml")).Build());
     foreach (var chart in charts)
+    {
       chart["Booking:KtmbNotPaidEnabled"].Should().Be("false");
+      chart["Booking:KtmbNotPaidDepartureBufferMinutes"].Should().Be("15");
+    }
   }
 
   [Fact]
@@ -367,6 +443,7 @@ public class PaymentCheckTests
       args[1].Should().Be(Attempt);
       args[2].Should().Be(Token);
       seen = (KtmbNotPaidProof)args[3]!;
+      args[4].Should().Be(TimeSpan.FromMinutes(40), "the configured buffer is passed to the service");
       var pending = BuyingHarness.MakeBooking(BookStatus.Pending, 10, null).Principal with { Id = id };
       return Task.FromResult(((BookingPrincipal?)pending).ToResult());
     };
@@ -383,6 +460,7 @@ public class PaymentCheckTests
   [Theory]
   [InlineData("stale", 409)]
   [InlineData("evidence_exists", 409)]
+  [InlineData("past_cutoff", 409)]
   [InlineData("invalid_proof", 400)]
   public async Task TheDomainRefusalsKeepTheirStatusAndCode(string code, int expected)
   {
@@ -465,14 +543,33 @@ public class PaymentCheckTests
     stub.Calls.Should().BeEmpty();
   }
 
-  [Fact]
-  public async Task AMissingProofFieldIsA400BeforeTheService()
+  [Theory]
+  [InlineData("""{"walletBeforeCents":1}""")]
+  [InlineData("[]")]
+  [InlineData("\"x\"")]
+  [InlineData("null")]
+  [InlineData("""{"walletBeforeCents":"10000","walletAfterCents":10000,"fareCents":3500,"otherDebitsCents":0,"readingAt":"2026-12-19T11:55:00Z","holdExpiresAt":"2026-12-19T11:00:00Z","cleanScans":3,"firstCleanScanAt":"2026-12-19T11:20:00Z","lastCleanScanAt":"2026-12-19T11:50:00Z"}""")]
+  [InlineData("""{"walletBeforeCents":10000,"walletAfterCents":10000,"fareCents":3500,"otherDebitsCents":0,"readingAt":"yesterday","holdExpiresAt":"2026-12-19T11:00:00Z","cleanScans":3,"firstCleanScanAt":"2026-12-19T11:20:00Z","lastCleanScanAt":"2026-12-19T11:50:00Z"}""")]
+  public async Task AMissingOrMistypedProofFieldIsTheCodedInvalidProofBeforeTheService(string body)
   {
     var service = Stub<IBookingService>.Make(out var stub);
     await using var host = await PiiHost.StartWithConfiguration(Flag(true), service);
     var (status, _, raw, _) = await host.Send(HttpMethod.Post, NotPaidRoute(Guid.NewGuid(), Attempt, Token),
-      "tin-worker", "tin", new { walletBeforeCents = 1L });
+      "tin-worker", "tin", JsonDocument.Parse(body).RootElement);
     status.Should().Be(400, raw);
+    raw.Should().Contain("invalid_proof");
+    stub.Calls.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task WithTheFlagOffEvenAnInvalidBodyIs409FeatureDisabled()
+  {
+    var service = Stub<IBookingService>.Make(out var stub);
+    await using var host = await PiiHost.StartWithConfiguration(Flag(false), service);
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post, NotPaidRoute(Guid.NewGuid(), Attempt, Token),
+      "tin-worker", "tin", JsonDocument.Parse("""{"walletBeforeCents":"x"}""").RootElement);
+    status.Should().Be(409, raw);
+    raw.Should().Contain("feature_disabled");
     stub.Calls.Should().BeEmpty();
   }
 
@@ -520,20 +617,21 @@ public class PaymentCheckTests
   [Theory]
   [InlineData("""{"outcome":"waiting","reason":"x"}""")]
   [InlineData("""{"reason":"x","detail":{}}""")]
-  public async Task APaymentCheckWithAMissingFieldReachesTheServiceAsAnInvalidRequest(string payload)
+  [InlineData("""{"outcome":123,"reason":"x","detail":{}}""")]
+  [InlineData("""{"outcome":"waiting","reason":["x"],"detail":{}}""")]
+  [InlineData("""{"outcome":"waiting","reason":"x","detail":"text"}""")]
+  [InlineData("""{"outcome":"waiting","reason":"x","detail":[]}""")]
+  [InlineData("[]")]
+  [InlineData("null")]
+  public async Task APaymentCheckWithAMissingOrMistypedFieldIsTheCodedInvalidPaymentCheckBeforeTheService(string payload)
   {
-    // the field rules live in one place (the repository), so a missing field is that same 400 invalid_payment_check
     var service = Stub<IBookingService>.Make(out var stub);
-    stub.Handlers[nameof(IBookingService.RecordPaymentCheck)] = args =>
-    {
-      BookingPaymentChecks.Problem((BookingPaymentCheckRequest)args[2]!).Should().NotBeNull();
-      return Task.FromResult((Result<BookingPaymentCheck>)BookingPaymentChecks.Invalid("missing"));
-    };
     await using var host = await PiiHost.Start(service);
     var (status, _, raw, _) = await host.Send(HttpMethod.Post,
       $"/api/v1/Booking/machine/payment-check/{Guid.NewGuid()}?attemptId={Guid.NewGuid()}", "tin-worker", "tin",
       JsonDocument.Parse(payload).RootElement);
     status.Should().Be(400, raw);
     raw.Should().Contain("invalid_payment_check");
+    stub.Calls.Should().BeEmpty();
   }
 }

@@ -71,7 +71,8 @@ public interface IBookingService
   Task<Result<IReadOnlyList<BookingPaymentCheck>>> PaymentChecks(Guid id, Guid? attemptId) =>
     Task.FromResult<Result<IReadOnlyList<BookingPaymentCheck>>>(Array.Empty<BookingPaymentCheck>());
 
-  Task<Result<BookingPrincipal?>> KtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof) =>
+  Task<Result<BookingPrincipal?>> KtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
+    TimeSpan departureBuffer) =>
     Task.FromResult<Result<BookingPrincipal?>>(new NotSupportedException());
 
   Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false);

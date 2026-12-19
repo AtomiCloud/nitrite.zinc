@@ -224,6 +224,7 @@ Booking:
   SafetySweepMinutes: 5
   # tin's proof-backed "KTMB did not take the money" resolution (POST Booking/machine/ktmb-not-paid); off = 409 feature_disabled
   KtmbNotPaidEnabled: false
+  KtmbNotPaidDepartureBufferMinutes: 15 # refuse the resolution (409 past_cutoff) when the attempt's train departs this soon
 
 Payment:
   Airwallex:

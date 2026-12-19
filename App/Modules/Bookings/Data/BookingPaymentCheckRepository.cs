@@ -25,6 +25,10 @@ public partial class BookingRepository
     var problem = attemptId == Guid.Empty ? "attemptId must not be empty" : BookingPaymentChecks.Problem(request);
     if (problem != null)
       return BookingPaymentChecks.Invalid(problem);
+    // A check that says the money was taken or paid must not interleave with the not-paid resolution: take the same
+    // booking row lock it takes (the last lock of its order, held alone here, so no deadlock) until this commits.
+    if (request.Outcome is "paid" or "money_taken")
+      await db.Database.ExecuteSqlRawAsync("SELECT 1 FROM \"Bookings\" WHERE \"Id\" = {0} FOR UPDATE", [id]);
     var data = new BookingPaymentCheckData
     {
       Id = Guid.NewGuid(), BookingId = id, AttemptId = attemptId,
@@ -50,9 +54,11 @@ public partial class BookingRepository
   // The decision that reopens a fenced row KTMB may have charged, so it is the strictest transition of the file.
   // Everything is re-read under the row lock (the same lock every other writer of the attempt takes), in this order:
   // the row still owns the unclear attempt (stale), no ticket evidence of ANY kind exists for the attempt
-  // (evidence_exists: a ticket was seen and humans decide), the proof holds (invalid_proof). Only then, in the one
+  // (evidence_exists: a ticket was seen and humans decide), the attempt's train is not about to leave (past_cutoff),
+  // the proof holds (invalid_proof). Only then, in the one
   // surrounding transaction: the audit line and the cleared fence.
-  public Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof) =>
+  public Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
+    TimeSpan departureBuffer) =>
     SafetyRun<Unit>(async () =>
     {
       var row = await BookingMultiSlotSafety.Lock(db, id);
@@ -64,12 +70,19 @@ public partial class BookingRepository
         return MultiSlotBooking.Refuse("stale", "The row is not a recovering feature booking holding this attempt's pay fence");
       if (await db.BookingAttemptEvidence.AnyAsync(e => e.BookingId == id && e.AttemptId == attemptId))
         return MultiSlotBooking.Refuse("evidence_exists", "Ticket evidence exists for this attempt; staff must decide");
+      // tin itself reported the money as paid or taken for this attempt: a later, contradicting proof never wins
+      if (await db.BookingPaymentChecks.AnyAsync(c => c.BookingId == id && c.AttemptId == attemptId
+        && (c.Outcome == "paid" || c.Outcome == "money_taken")))
+        return MultiSlotBooking.Refuse("evidence_exists", "A payment check of this attempt reported the money as paid or taken; staff must decide");
       // a card the gateway captured or started to capture is money that was taken; never reopen over it
       var taken = new[] { CardChargeState.Capturing, CardChargeState.Captured, CardChargeState.CaptureFailed, CardChargeState.Refunded }
         .Select(s => (byte)s).ToArray();
       if (await db.CardCharges.AnyAsync(c => c.BookingId == id && taken.Contains(c.State)))
         return MultiSlotBooking.Refuse("stale", "The card of this booking was captured");
       var now = (safetyClock ?? TimeProvider.System).GetUtcNow();
+      // the attempt's train (Date + Time are the attempt's), judged with the server clock under the row lock
+      if (KtmbNotPaidRules.PastCutoff(row.Date, row.Time, now, departureBuffer))
+        return KtmbNotPaidRules.PastCutoffRefusal();
       var payStartedAt = new DateTimeOffset(DateTime.SpecifyKind(row.PayStartedAt.Value, DateTimeKind.Utc));
       if (proof.Problem(payStartedAt, now) is { } problem)
         return KtmbNotPaidProof.Invalid(problem);

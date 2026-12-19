@@ -52,8 +52,8 @@ public static class BookingPaymentChecks
       return "reason must be 1 to 64 characters of a-z, 0-9 and _";
     if (request.Detail.ValueKind != JsonValueKind.Object)
       return "detail must be a JSON object";
-    if (HasNul(request.Detail))
-      return "detail must not contain the NUL character";
+    if (Unstorable(request.Detail))
+      return "detail must not contain the NUL character, a non-finite number or a number with an exponent beyond 30";
     if (DetailBytes(request.Detail) > MaxDetailBytes)
       return $"detail must be at most {MaxDetailBytes} bytes";
     return null;
@@ -65,25 +65,56 @@ public static class BookingPaymentChecks
 
   public static int DetailBytes(JsonElement detail) => JsonSerializer.SerializeToUtf8Bytes(detail, Compact).Length;
 
-  // Postgres jsonb cannot hold a NUL character: refuse it instead of failing the insert
-  private static bool HasNul(JsonElement e)
+  public const int MaxExponent = 30;
+
+  // What jsonb cannot hold or would blow up: a NUL character (refused by Postgres), a number that is not a finite
+  // double, and a number written with a huge exponent (jsonb stores it expanded, so 1e-300 grows 300-fold and an
+  // enormous one overflows numeric). Refused here as a 400 instead of failing the insert or growing past the bound.
+  private static bool Unstorable(JsonElement e)
   {
     switch (e.ValueKind)
     {
       case JsonValueKind.String:
         return e.GetString()!.Contains('\0');
+      case JsonValueKind.Number:
+        return !e.TryGetDouble(out var d) || !double.IsFinite(d) || ExponentTooLarge(e.GetRawText());
       case JsonValueKind.Object:
         foreach (var p in e.EnumerateObject())
-          if (p.Name.Contains('\0') || HasNul(p.Value))
+          if (p.Name.Contains('\0') || Unstorable(p.Value))
             return true;
         return false;
       case JsonValueKind.Array:
         foreach (var i in e.EnumerateArray())
-          if (HasNul(i))
+          if (Unstorable(i))
             return true;
         return false;
       default:
         return false;
+    }
+  }
+
+  private static bool ExponentTooLarge(string number)
+  {
+    var at = number.IndexOfAny(['e', 'E']);
+    return at >= 0 && !(int.TryParse(number.AsSpan(at + 1), System.Globalization.NumberStyles.AllowLeadingSign,
+      System.Globalization.CultureInfo.InvariantCulture, out var exponent) && Math.Abs(exponent) <= MaxExponent);
+  }
+
+  // The body is read here, not by model binding, so a wrong type or a missing field is the documented
+  // 400 invalid_payment_check and not a generic binding error.
+  public static Result<BookingPaymentCheckRequest> ParseRequest(JsonElement body)
+  {
+    // a JSON null body reaches here as a default (undefined) element
+    if (body.ValueKind != JsonValueKind.Object)
+      return Invalid("A payment check needs an outcome, a reason and a detail object");
+    try
+    {
+      var request = JsonSerializer.Deserialize<BookingPaymentCheckRequest>(body.GetRawText());
+      return Problem(request) is { } problem ? Invalid(problem) : request!;
+    }
+    catch (JsonException)
+    {
+      return Invalid("outcome and reason must be strings and detail a JSON object");
     }
   }
 
@@ -130,11 +161,12 @@ public record KtmbNotPaidProof
   {
     if (this.FareCents <= 0)
       return "fareCents must be positive";
-    if (this.OtherDebitsCents < 0)
-      return "otherDebitsCents must not be negative";
-    // Int128: the difference of two longs can overflow a long
-    if ((Int128)this.WalletAfterCents != (Int128)this.WalletBeforeCents - this.OtherDebitsCents)
-      return "walletAfterCents must equal walletBeforeCents minus otherDebitsCents: the wallet changed by more than the other debits";
+    // Tin no longer subtracts other purchases' fares (KTMB's balance view can lag): the wallet must not have moved at
+    // all. The field stays in the body for compatibility and must be exactly 0.
+    if (this.OtherDebitsCents != 0)
+      return "otherDebitsCents must be 0";
+    if (this.WalletAfterCents != this.WalletBeforeCents)
+      return "walletAfterCents must equal walletBeforeCents: the wallet moved";
     if (this.CleanScans < MinCleanScans)
       return $"at least {MinCleanScans} clean scans are required";
     var latest = now + ClockSkew;
@@ -149,10 +181,36 @@ public record KtmbNotPaidProof
   }
 
   public static BookingSubmitException Invalid(string message) => new(400, "invalid_proof", message);
+
+  // as BookingPaymentChecks.ParseRequest: a missing or mistyped field is the documented 400 invalid_proof
+  public static Result<KtmbNotPaidProof> Parse(JsonElement body)
+  {
+    if (body.ValueKind != JsonValueKind.Object)
+      return Invalid("The proof must be a JSON object");
+    try
+    {
+      return JsonSerializer.Deserialize<KtmbNotPaidProof>(body.GetRawText())
+        ?? (Result<KtmbNotPaidProof>)Invalid("The proof is required");
+    }
+    catch (JsonException e)
+    {
+      return Invalid("Every proof field is required and must have its documented type: " + e.Message);
+    }
+  }
 }
 
 public static class KtmbNotPaidRules
 {
+  public const int DefaultDepartureBufferMinutes = 15;
+
+  // The attempt's train (row Date + Time, Singapore time) departs within the buffer or has departed: nothing may be
+  // reopened for a train that is about to leave or gone.
+  public static bool PastCutoff(DateOnly date, TimeOnly time, DateTimeOffset now, TimeSpan buffer) =>
+    BookingPurchaseTiming.LeadTime(date, time, now) <= buffer;
+
+  public static BookingSubmitException PastCutoffRefusal() => MultiSlotBooking.Refuse("past_cutoff",
+    "The attempt's train departs too soon (or has departed): a reopened row could not be bought in time");
+
   // the state a "KTMB did not take the money" resolution may reopen; anything else is 409 stale
   public static Result<int> CheckState(BookingPrincipal b, Guid attemptId, Guid payToken) =>
     MultiSlotBooking.IsFeature(b) && b.Status.Status == BookStatus.Recovering

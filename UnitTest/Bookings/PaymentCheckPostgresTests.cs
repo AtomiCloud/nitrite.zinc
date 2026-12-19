@@ -19,6 +19,8 @@ public class PaymentCheckPostgresTests
 {
   private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
 
+  private static readonly TimeSpan Buf = TimeSpan.FromMinutes(15);
+
   private static string? Code<T>(Result<T> r) => (r.FailureOrDefault() as BookingSubmitException)?.Code;
 
   // a feature row the card buyer took to Buying, fenced, parked in Recovering, whose fence started two hours ago
@@ -38,7 +40,7 @@ public class PaymentCheckPostgresTests
     var now = DateTimeOffset.UtcNow;
     return new KtmbNotPaidProof
     {
-      WalletBeforeCents = 10_000, WalletAfterCents = 9_000, FareCents = 3_500, OtherDebitsCents = 1_000,
+      WalletBeforeCents = 10_000, WalletAfterCents = 10_000, FareCents = 3_500, OtherDebitsCents = 0,
       ReadingAt = now.AddMinutes(-5), HoldExpiresAt = now.AddMinutes(-60), CleanScans = 3,
       FirstCleanScanAt = now.AddMinutes(-40), LastCleanScanAt = now.AddMinutes(-10),
     };
@@ -94,7 +96,7 @@ public class PaymentCheckPostgresTests
     var outboxBefore = await OutboxRows(b.Booking.Id);
     var proof = Proof();
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof);
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof, Buf);
 
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
     result.Get()!.Status.Status.Should().Be(BookStatus.Pending);
@@ -130,7 +132,7 @@ public class PaymentCheckPostgresTests
     w.Gateway.Captures.Should().BeEmpty();
 
     // a repeat is stale (the row is no longer Recovering) and changes nothing
-    var again = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof);
+    var again = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof, Buf);
     Code(again).Should().Be("stale");
     (await Checks(b.Booking.Id)).Should().ContainSingle();
     w.Gateway.Voids.Should().ContainSingle();
@@ -182,7 +184,7 @@ public class PaymentCheckPostgresTests
         attemptArg = Guid.NewGuid();
     }
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, attemptArg ?? b.Attempt, tokenArg ?? b.Token, Proof());
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, attemptArg ?? b.Attempt, tokenArg ?? b.Token, Proof(), Buf);
 
     Code(result).Should().Be("stale");
     var row = await Row(b.Booking.Id);
@@ -203,7 +205,7 @@ public class PaymentCheckPostgresTests
     if (Conn == null)
       return;
     var w = await P.NewWorld();
-    var result = await w.Svc.KtmbNotPaid(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Proof());
+    var result = await w.Svc.KtmbNotPaid(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Proof(), Buf);
     result.IsFailure().Should().BeTrue();
     result.FailureOrDefault().Should().BeOfType<Domain.Exceptions.NotFoundException>();
   }
@@ -222,11 +224,180 @@ public class PaymentCheckPostgresTests
         "tk_" + Guid.NewGuid().ToString("N")[..10], wanted));
     seen.Get().Kind.Should().Be(wanted);
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof());
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
 
     Code(result).Should().Be("evidence_exists");
     (result.FailureOrDefault() as BookingSubmitException)!.Status.Should().Be(409);
     await Untouched(w, b);
+  }
+
+  [Theory]
+  [InlineData("paid", true)]
+  [InlineData("money_taken", true)]
+  [InlineData("waiting", false)]
+  [InlineData("unclear", false)]
+  [InlineData("limit_reached", false)]
+  [InlineData("not_paid", false)]
+  public async Task OnlyACheckThatReportedTheMoneyPaidOrTakenBlocksTheResolution(string outcome, bool blocks)
+  {
+    if (Conn == null)
+      return;
+    var w = await P.NewWorld();
+    var b = await Unclear(w);
+    (await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(outcome))).IsSuccess().Should().BeTrue();
+    // a check of ANOTHER attempt never blocks this one
+    (await w.Svc.RecordPaymentCheck(b.Booking.Id, Guid.NewGuid(), Check("money_taken"))).IsSuccess().Should().BeTrue();
+
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
+
+    if (blocks)
+    {
+      Code(result).Should().Be("evidence_exists");
+      var row = await Row(b.Booking.Id);
+      row.Status.Should().Be((byte)BookStatus.Recovering);
+      row.PayToken.Should().Be(b.Token);
+      (await Charge(b.Attempt)).State.Should().Be((byte)CardChargeState.Authorized);
+      w.Gateway.Voids.Should().BeEmpty();
+      (await Checks(b.Booking.Id)).Should().HaveCount(2, "no not_paid line was added");
+    }
+    else
+    {
+      result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+      (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+    }
+  }
+
+  [Fact]
+  public async Task APaidReportAndTheResolutionRacingNeverBothWinTheRow()
+  {
+    if (Conn == null)
+      return;
+    for (var i = 0; i < 5; i++)
+    {
+      var resolver = await P.NewWorld();
+      var reporter = await P.NewWorld();
+      var b = await Unclear(resolver);
+
+      var both = await Task.WhenAll(
+        Task.Run(async () => (object)await resolver.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf)),
+        Task.Run(async () => (object)await reporter.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check("paid"))));
+      var resolved = (Result<BookingPrincipal?>)both[0];
+      ((Result<BookingPaymentCheck>)both[1]).IsSuccess().Should().BeTrue();
+
+      var lines = await Checks(b.Booking.Id);
+      var paid = lines.Single(l => l.Outcome == "paid");
+      if (resolved.IsSuccess())
+      {
+        // the row lock made the report wait: it was written after the resolution, never before it
+        var notPaid = lines.Single(l => l.Outcome == "not_paid");
+        paid.CheckedAt.Should().BeOnOrAfter(notPaid.CheckedAt);
+        (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+      }
+      else
+      {
+        Code(resolved).Should().Be("evidence_exists");
+        lines.Should().ContainSingle();
+        await using var db = L.NewDb();
+        (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Recovering);
+        resolver.Gateway.Voids.Should().BeEmpty();
+      }
+    }
+  }
+
+  [Fact]
+  public async Task ALateTicketOfTheReopenedAttemptKeepsTheBookingFromBeingBoughtAgain()
+  {
+    if (Conn == null)
+      return;
+    var w = await P.NewWorld();
+    var b = await Unclear(w);
+    (await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf)).IsSuccess().Should().BeTrue();
+
+    // a delayed report of the old attempt's ticket lands after the row reopened, before anything bought it again
+    var late = await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token,
+      new BookingAttemptEvidenceRequest(L.Early, "bk_late_" + Guid.NewGuid().ToString("N")[..10],
+        "tk_late_" + Guid.NewGuid().ToString("N")[..10], "verified"));
+    late.Get().Kind.Should().Be("observed", "the pay grant went with the fence");
+    late.Get().Unreconciled.Should().BeTrue();
+
+    // the booking cannot even be claimed again (let alone granted a pay fence) over that unreconciled ticket
+    var bought = await L.Buy(b.Booking.Id, L.Late, w.Gateway);
+    Code(bought).Should().Be("passenger_busy");
+    var row = await Row(b.Booking.Id);
+    row.Status.Should().Be((byte)BookStatus.Pending);
+    row.PayStartedAt.Should().BeNull();
+  }
+
+  // moves the attempt's train (Date + Time, Singapore time) to this many minutes from now
+  private static async Task TrainIn(Guid bookingId, double minutes)
+  {
+    var sgt = DateTime.UtcNow.AddHours(8).AddMinutes(minutes);
+    var date = DateOnly.FromDateTime(sgt);
+    var time = TimeOnly.FromDateTime(sgt);
+    await using var db = L.NewDb();
+    await db.Bookings.Where(x => x.Id == bookingId)
+      .ExecuteUpdateAsync(s => s.SetProperty(x => x.Date, date).SetProperty(x => x.Time, time));
+  }
+
+  [Theory]
+  [InlineData(10)]
+  [InlineData(1)]
+  [InlineData(-30)]
+  [InlineData(-600)]
+  public async Task ATrainDepartingWithinTheBufferOrGoneIsPastCutoffAndNothingMoves(double minutes)
+  {
+    if (Conn == null)
+      return;
+    var w = await P.NewWorld();
+    var b = await Unclear(w);
+    await TrainIn(b.Booking.Id, minutes);
+
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
+
+    Code(result).Should().Be("past_cutoff");
+    (result.FailureOrDefault() as BookingSubmitException)!.Status.Should().Be(409);
+    await Untouched(w, b);
+  }
+
+  [Fact]
+  public async Task TheBufferIsTheCallersAndATrainBeyondItIsReopened()
+  {
+    if (Conn == null)
+      return;
+    var w = await P.NewWorld();
+    var b = await Unclear(w);
+    await TrainIn(b.Booking.Id, 30);
+
+    Code(await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), TimeSpan.FromMinutes(45))).Should().Be("past_cutoff");
+    await Untouched(w, b);
+
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
+
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+  }
+
+  [Fact]
+  public async Task StaleAndEvidenceAreReportedBeforeTheCutoffAndTheCutoffBeforeTheProof()
+  {
+    if (Conn == null)
+      return;
+    var w = await P.NewWorld();
+    var b = await Unclear(w);
+    await TrainIn(b.Booking.Id, 5);
+    var broken = Proof() with { FareCents = 0 };
+
+    Code(await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, Guid.NewGuid(), Proof(), Buf)).Should().Be("stale");
+    Code(await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, broken, Buf)).Should().Be("past_cutoff");
+    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, null,
+      new BookingAttemptEvidenceRequest(L.Early, "bk_cut_" + Guid.NewGuid().ToString("N")[..10],
+        "tk_cut_" + Guid.NewGuid().ToString("N")[..10], "observed"))).IsSuccess().Should().BeTrue();
+    Code(await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf)).Should().Be("evidence_exists");
+    var row = await Row(b.Booking.Id);
+    row.Status.Should().Be((byte)BookStatus.Recovering);
+    row.PayToken.Should().Be(b.Token);
+    (await Checks(b.Booking.Id)).Should().BeEmpty();
+    w.Gateway.Voids.Should().BeEmpty();
   }
 
   [Fact]
@@ -241,7 +412,7 @@ public class PaymentCheckPostgresTests
       new BookingAttemptEvidenceRequest(L.Early, "bk_old_" + Guid.NewGuid().ToString("N")[..10],
         "tk_old_" + Guid.NewGuid().ToString("N")[..10], "observed"))).IsSuccess().Should().BeTrue();
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof());
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
 
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
     (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
@@ -249,7 +420,7 @@ public class PaymentCheckPostgresTests
 
   public static TheoryData<string> BrokenProofs => new()
   {
-    "zero_fare", "wallet_moved", "one_scan", "short_scan_span", "hold_before_pay_start", "reading_in_future",
+    "zero_fare", "wallet_moved", "other_debits", "one_scan", "short_scan_span", "hold_before_pay_start", "reading_in_future",
   };
 
   [Theory]
@@ -264,14 +435,15 @@ public class PaymentCheckPostgresTests
     p = how switch
     {
       "zero_fare" => p with { FareCents = 0 },
-      "wallet_moved" => p with { WalletAfterCents = p.WalletBeforeCents - p.OtherDebitsCents - p.FareCents },
+      "wallet_moved" => p with { WalletAfterCents = p.WalletBeforeCents - p.FareCents },
+      "other_debits" => p with { OtherDebitsCents = 1_000, WalletAfterCents = 9_000 },
       "one_scan" => p with { CleanScans = 1 },
       "short_scan_span" => p with { LastCleanScanAt = p.FirstCleanScanAt.AddMinutes(9) },
       "hold_before_pay_start" => p with { HoldExpiresAt = DateTimeOffset.UtcNow.AddHours(-3), FirstCleanScanAt = DateTimeOffset.UtcNow.AddHours(-3) },
       _ => p with { ReadingAt = DateTimeOffset.UtcNow.AddMinutes(5) },
     };
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, p);
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, p, Buf);
 
     Code(result).Should().Be("invalid_proof");
     (result.FailureOrDefault() as BookingSubmitException)!.Status.Should().Be(400);
@@ -291,7 +463,7 @@ public class PaymentCheckPostgresTests
     await using (var db = L.NewDb())
       await db.CardCharges.Where(x => x.Id == b.Attempt).ExecuteUpdateAsync(s => s.SetProperty(x => x.State, (byte)state));
 
-    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof());
+    var result = await w.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf);
 
     Code(result).Should().Be("stale");
     var row = await Row(b.Booking.Id);
@@ -312,8 +484,8 @@ public class PaymentCheckPostgresTests
     var proof = Proof();
 
     var results = await Task.WhenAll(
-      Task.Run(() => first.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof)),
-      Task.Run(() => second.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof)));
+      Task.Run(() => first.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof, Buf)),
+      Task.Run(() => second.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, proof, Buf)));
 
     results.Count(r => r.IsSuccess()).Should().Be(1);
     Code(results.Single(r => r.IsFailure())).Should().Be("stale");
@@ -336,7 +508,7 @@ public class PaymentCheckPostgresTests
         "tk_race_" + Guid.NewGuid().ToString("N")[..10], "verified");
 
       var both = await Task.WhenAll(
-        Task.Run(async () => (object)await resolver.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof())),
+        Task.Run(async () => (object)await resolver.Svc.KtmbNotPaid(b.Booking.Id, b.Attempt, b.Token, Proof(), Buf)),
         Task.Run(async () => (object)await reporter.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, ticket)));
       var resolved = (Result<BookingPrincipal?>)both[0];
       var evidence = (Result<BookingAttemptEvidence>)both[1];
@@ -423,6 +595,8 @@ public class PaymentCheckPostgresTests
     Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(detail: "[]"))).Should().Be("invalid_payment_check");
     Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(detail: $$"""{"k":"{{new string('a', 4100)}}"}"""))).Should().Be("invalid_payment_check");
     Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(detail: """{"k":"a\u0000b"}"""))).Should().Be("invalid_payment_check");
+    Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(detail: """{"n":1e400}"""))).Should().Be("invalid_payment_check");
+    Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, Check(detail: """{"n":1e-300}"""))).Should().Be("invalid_payment_check");
     Code(await w.Svc.RecordPaymentCheck(b.Booking.Id, b.Attempt, new BookingPaymentCheckRequest("waiting", "x", default))).Should().Be("invalid_payment_check");
     (await Checks(b.Booking.Id)).Should().BeEmpty();
     (await Checks(ordinary.Id)).Should().BeEmpty();
