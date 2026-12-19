@@ -27,7 +27,13 @@ public static class BookingMapper
       Time = data.Time,
       Direction = data.Direction.ToTrainDirection(),
       Passenger = data.Passenger.ToRecord(),
+      SlotOptions = data.SlotOptions,
+      LastSlotTime = data.LastSlotTime,
+      PartyId = data.PartyId,
     };
+
+  // a multi-slot or party booking ("feature row"); every new principal field stays null for an ordinary row
+  public static bool IsFeatureRow(this BookingData data) => data.SlotOptions != null || data.PartyId != null;
 
   public static BookingStatus ToStatus(this BookingData data) =>
     new()
@@ -63,6 +69,19 @@ public static class BookingMapper
       PaymentMethod = (PaymentMethod)data.PaymentMethod,
       PriorityFee = data.PriorityFee,
       RecoveryRetries = data.RecoveryRetries,
+      // feature rows only (ordinary rows keep every new field null, so their JSON never changes). The party pin is
+      // read from the Party navigation: readers of feature rows must load it (Include or tracked fixup).
+      SlotOptions = data.IsFeatureRow() ? data.SlotOptions : null,
+      LastSlotTime = data.IsFeatureRow() ? data.LastSlotTime : null,
+      PartyId = data.PartyId,
+      PartyPinnedTime = data.IsFeatureRow() ? data.Party?.PinnedTime : null,
+      AcceptedTimes = data.IsFeatureRow()
+        ? BookingSlotRules.EffectiveOptions(data.Time, data.SlotOptions, data.Party?.PinnedTime)
+        : null,
+      BuyAttemptId = data.IsFeatureRow() ? data.BuyAttemptId : null,
+      PayStartedAt = data.IsFeatureRow() ? data.PayStartedAt.ToInstant() : null,
+      PayToken = data.IsFeatureRow() ? data.PayToken : null,
+      FenceResolvedAt = data.IsFeatureRow() ? data.FenceResolvedAt.ToInstant() : null,
     };
 
   public static Booking ToDomain(this BookingData data) =>
@@ -121,6 +140,14 @@ public static class BookingMapper
     data.Time = record.Time;
     data.Direction = record.Direction.ToData();
     data.Passenger = record.Passenger.ToData();
+    // set once at creation, never changed or cleared afterwards: the requested times and the party are immutable
+    // (a record rebuilt without them, e.g. by an older call site, can never turn a feature row ordinary)
+    if (data.SlotOptions == null && record.SlotOptions is { Count: > 0 } options)
+    {
+      data.SlotOptions = [.. options];
+      data.LastSlotTime = record.LastSlotTime ?? options.Max();
+    }
+    data.PartyId ??= record.PartyId;
     return data;
   }
 

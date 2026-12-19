@@ -87,6 +87,12 @@ public record BookingSearch
   // recovery-expiry sweep must end before departure
   public bool? Recycled { get; init; }
 
+  // true = only multi-slot bookings (SlotOptions set), false = only single-time ones; null = both
+  public bool? MultiSlot { get; init; }
+
+  // only the members of this party
+  public Guid? PartyId { get; init; }
+
   // null = travel-date descending (the historical default ordering)
   public BookingSort? Sort { get; init; }
 
@@ -158,6 +164,35 @@ public record BookingPrincipal
   // configured cap so a permanently-conflicted booking cannot loop forever
   // (default keeps pre-retry construction sites valid)
   public int RecoveryRetries { get; init; }
+
+  // ---- multi-slot / party (multi-slot plan §3). All null for an ordinary booking. ----
+
+  // every accepted time in the customer's order (first = first choice); immutable after submit
+  public IReadOnlyList<TimeOnly>? SlotOptions { get; init; }
+
+  // max(SlotOptions): the latest REQUESTED departure (with Date), never the party pin
+  public TimeOnly? LastSlotTime { get; init; }
+
+  // the party (the together lines of one submit, which must travel on one train)
+  public Guid? PartyId { get; init; }
+
+  // the effective options right now (party pin, else SlotOptions, else Time); feature rows only
+  public IReadOnlyList<TimeOnly>? AcceptedTimes { get; init; }
+
+  // the party's pinned time (feature rows whose party is pinned only)
+  public TimeOnly? PartyPinnedTime { get; init; }
+
+  // the current buy attempt of a feature row (card: the charge id); every later machine transition must carry it
+  public Guid? BuyAttemptId { get; init; }
+
+  // the pay fence: set by machine/paying for the current attempt (multi-slot plan §4.4)
+  public DateTimeOffset? PayStartedAt { get; init; }
+
+  // the pay grant token of the current attempt: domain only, never serialised to any API
+  public Guid? PayToken { get; init; }
+
+  // set only by the fence sweep, once the latest requested departure passed
+  public DateTimeOffset? FenceResolvedAt { get; init; }
 }
 
 public record BookingComplete
@@ -252,6 +287,17 @@ public record BookingRecord
   public required TrainDirection Direction { get; init; }
 
   public required PassengerRecord Passenger { get; init; }
+
+  // ---- multi-slot / party (multi-slot plan §3): optional, null for an ordinary booking, immutable after submit ----
+
+  // every accepted time in the customer's order (first = Time, the first choice)
+  public IReadOnlyList<TimeOnly>? SlotOptions { get; init; }
+
+  // max(SlotOptions), stored so SQL can find the eligibility deadline
+  public TimeOnly? LastSlotTime { get; init; }
+
+  // the BookingParties row linking the together lines of one submit
+  public Guid? PartyId { get; init; }
 }
 
 public record BookingCount
@@ -324,6 +370,19 @@ public record BookingQueuePosition
   public required int? PriorityTotal { get; init; }
 
   public required int? NormalTotal { get; init; }
+
+  // multi-slot / party bookings only (null otherwise): the place in each accepted time's queue
+  public IReadOnlyList<BookingQueueSlot>? Slots { get; init; }
+}
+
+// one accepted time of a multi-slot / party booking: its 1-based place among everything that accepts that time
+public record BookingQueueSlot
+{
+  public required TimeOnly Time { get; init; }
+
+  public required int Position { get; init; }
+
+  public required int Total { get; init; }
 }
 
 public record BookingStatsQuery

@@ -139,6 +139,39 @@ public class BookingData
 
   public BookingPassengerData Passenger { get; set; } = null!;
 
+  // ---- multi-slot / party (multi-slot plan §3); every column NULL for an ordinary booking ----
+
+  // every accepted time in the customer's order (first = first choice); immutable after submit
+  public TimeOnly[]? SlotOptions { get; set; }
+
+  // max(SlotOptions): the latest REQUESTED departure, so SQL can find the eligibility deadline
+  public TimeOnly? LastSlotTime { get; set; }
+
+  // the party (the together lines of one submit, which must travel on one train)
+  public Guid? PartyId { get; set; }
+
+  public BookingPartyData? Party { get; set; }
+
+  // a fresh id for every Pending -> Buying of a feature row (card: the charge id)
+  public Guid? BuyAttemptId { get; set; }
+
+  // HMAC (server secret) of the normalized passport number. Kept through erasure until the booking's protection
+  // ends (latest requested departure passed, no unresolved fence); then the safety sweep clears it. Every booking
+  // created from this release gets one; older rows are keyed by the passport-key backfill.
+  public byte[]? PassportKey { get; set; }
+
+  // the identity of the secret that produced PassportKey (PassportKeyer.Identity). A key counts only while it equals
+  // MultiSlotSafety.PassportKeyId: a pod with another secret can never silently partition the passport locks.
+  public byte[]? PassportKeyId { get; set; }
+
+  // the pay fence (§4.4): set by machine/paying for the current attempt, cleared only by a token-bound pay-not-sent
+  public DateTime? PayStartedAt { get; set; }
+
+  public Guid? PayToken { get; set; }
+
+  // set ONLY by the fence sweep once the latest requested departure (LastSlotTime, else Time) has passed
+  public DateTime? FenceResolvedAt { get; set; }
+
   // FK
   [MaxLength(128)]
   public string UserId { get; set; } = string.Empty;

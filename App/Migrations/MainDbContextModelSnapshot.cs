@@ -24,6 +24,56 @@ namespace App.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingAttemptEvidenceData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BookingNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("PayToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TicketNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<TimeOnly>("Train")
+                        .HasColumnType("time without time zone");
+
+                    b.Property<bool>("Unreconciled")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId")
+                        .HasDatabaseName("IX_BookingAttemptEvidence_Unreconciled")
+                        .HasFilter("\"Unreconciled\"");
+
+                    b.HasIndex("BookingId", "AttemptId");
+
+                    b.ToTable("BookingAttemptEvidence");
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingCancellationData", b =>
                 {
                     b.Property<Guid>("Id")
@@ -62,6 +112,9 @@ namespace App.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<Guid?>("BuyAttemptId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -75,6 +128,9 @@ namespace App.Migrations
 
                     b.Property<int>("Direction")
                         .HasColumnType("integer");
+
+                    b.Property<DateTime?>("FenceResolvedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("FirstRecoveringAt")
                         .HasColumnType("timestamp with time zone")
@@ -99,9 +155,27 @@ namespace App.Migrations
                     b.Property<DateTime?>("LastBuyingAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<TimeOnly?>("LastSlotTime")
+                        .HasColumnType("time without time zone");
+
+                    b.Property<Guid?>("PartyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("PassportKey")
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("PassportKeyId")
+                        .HasColumnType("bytea");
+
                     b.Property<decimal?>("PayNowShare")
                         .HasPrecision(16, 8)
                         .HasColumnType("numeric(16,8)");
+
+                    b.Property<DateTime?>("PayStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PayToken")
+                        .HasColumnType("uuid");
 
                     b.Property<byte>("PaymentMethod")
                         .ValueGeneratedOnAdd()
@@ -127,6 +201,9 @@ namespace App.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0)
                         .HasComment("Times this booking was recycled from Recovering back to Pending (RecoverRevert); capped by Recovery:MaxRetries");
+
+                    b.Property<TimeOnly[]>("SlotOptions")
+                        .HasColumnType("time without time zone[]");
 
                     b.Property<byte>("Status")
                         .ValueGeneratedOnAdd()
@@ -178,11 +255,23 @@ namespace App.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("PartyId");
+
+                    b.HasIndex("PayStartedAt")
+                        .HasDatabaseName("IX_Bookings_UnresolvedFence")
+                        .HasFilter("\"PayStartedAt\" IS NOT NULL AND \"FenceResolvedAt\" IS NULL");
+
+                    b.HasIndex("SlotOptions");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SlotOptions"), "gin");
+
                     b.HasIndex("SubmissionId");
 
                     b.HasIndex("TransactionId");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("Date", "Direction", "PassportKey");
 
                     b.ToTable("Bookings");
                 });
@@ -229,6 +318,33 @@ namespace App.Migrations
                     b.HasIndex("BookingId", "RequestedAt");
 
                     b.ToTable("BookingKtmbChecks");
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingPartyData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PinnedByBookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<TimeOnly?>("PinnedTime")
+                        .HasColumnType("time without time zone");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("BookingParties");
                 });
 
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingStatData", b =>
@@ -373,6 +489,84 @@ namespace App.Migrations
                     b.HasIndex("EffectiveAt");
 
                     b.ToTable("KtmbFxRates");
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.KtmbTicketData", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Ambiguous")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BookingNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TicketNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId");
+
+                    b.HasIndex("BookingNumber", "TicketNumber", "BookingId")
+                        .IsUnique();
+
+                    b.ToTable("KtmbTickets");
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.MultiSlotSafetyData", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("PassportBackfillAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("PassportGuard")
+                        .HasColumnType("boolean");
+
+                    b.Property<byte[]>("PassportKeyId")
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime?>("TicketBackfillAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MultiSlotSafety", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MultiSlotSafety_Singleton", "\"Id\" = 1");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            PassportGuard = false,
+                            UpdatedAt = new DateTime(2026, 12, 19, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
                 });
 
             modelBuilder.Entity("App.Modules.Bookings.Data.PriorityAccessData", b =>
@@ -1999,8 +2193,22 @@ namespace App.Migrations
                     b.ToTable("WithdrawalSettings");
                 });
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingAttemptEvidenceData", b =>
+                {
+                    b.HasOne("App.Modules.Bookings.Data.BookingData", null)
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingData", b =>
                 {
+                    b.HasOne("App.Modules.Bookings.Data.BookingPartyData", "Party")
+                        .WithMany()
+                        .HasForeignKey("PartyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("App.Modules.Bookings.Data.BookingSubmissionData", null)
                         .WithMany()
                         .HasForeignKey("SubmissionId")
@@ -2069,6 +2277,8 @@ namespace App.Migrations
                             b1.Navigation("Lines");
                         });
 
+                    b.Navigation("Party");
+
                     b.Navigation("PriceBreakdown");
 
                     b.Navigation("Transaction");
@@ -2087,6 +2297,15 @@ namespace App.Migrations
                     b.Navigation("Booking");
                 });
 
+            modelBuilder.Entity("App.Modules.Bookings.Data.BookingPartyData", b =>
+                {
+                    b.HasOne("App.Modules.Users.Data.UserData", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("App.Modules.Bookings.Data.BookingSubmissionData", b =>
                 {
                     b.HasOne("App.Modules.Cards.Data.SavedCardData", null)
@@ -2098,6 +2317,15 @@ namespace App.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("App.Modules.Bookings.Data.KtmbTicketData", b =>
+                {
+                    b.HasOne("App.Modules.Bookings.Data.BookingData", null)
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
