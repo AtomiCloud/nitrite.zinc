@@ -737,20 +737,13 @@ public class PayNowRefundService(
         return new BookingSubmitException(409, "outcome_unknown",
           "The payout attempt is too old for the gateway lookup: check it in Airwallex first");
     }
-    // a failed transfer seen on the way is recorded first (durably), then the reservation is taken on the row as it
-    // is now, as long as it did not move on
+    // a failed transfer seen on the way is recorded first (durably, even if the reservation is then refused); the
+    // reservation is fenced on the ONE version that recording produced, so any other change meanwhile refuses it
     var recorded = await this.Remember(r, seen);
     if (recorded.IsFailure())
       return recorded.FailureOrDefault()!;
     if (recorded.Get())
-    {
-      var again = await this.Reread(id);
-      if (again.IsFailure())
-        return again;
-      if (again.Get().Status != r.Status || again.Get().Generation != r.Generation)
-        return new BookingSubmitException(409, "refund_moved", "The refund moved meanwhile: reload it");
-      r = again.Get();
-    }
+      r = r with { Version = r.Version + 1, TransferId = seen };
     // fenced: the sender only ever claims Due at the version it read, so it can never claim this reserved row
     var moved = await refunds.Move(r.Id, r.Status, r.Version, PayNowRefundStatus.ManualPending, transferId: seen);
     if (moved.IsFailure())

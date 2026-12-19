@@ -867,6 +867,25 @@ public class PayNowRefundServiceTests
   }
 
   [Fact]
+  public async Task A_reservation_never_adopts_a_row_escalated_while_its_evidence_was_recorded()
+  {
+    var r = this.refunds.Add(PayNowRefundStatus.RequireManualIntervention, attempts: 1);
+    this.payouts.OnStatus = (req, _) =>
+    {
+      var x = this.refunds.Rows[r.Id];
+      // a same-status escalation lands while the reservation reads the gateway
+      this.refunds.Rows[r.Id] = x with { Version = x.Version + 1, FailureReason = "earlier_payout_alive" };
+      return St(req, PayoutOutcome.Failed, "tr_f");
+    };
+
+    Code(await this.Service().ReserveManual(r.Id)).Should().Be("refund_moved");
+
+    this.refunds.Rows[r.Id].Status.Should().Be(PayNowRefundStatus.RequireManualIntervention);
+    this.refunds.Rows[r.Id].FailureReason.Should().Be("earlier_payout_alive");
+    this.refunds.Rows[r.Id].TransferId.Should().Be("tr_f", "the evidence is kept even when the reservation is refused");
+  }
+
+  [Fact]
   public async Task A_transfer_is_never_recorded_against_another_generation()
   {
     var r = this.refunds.Add(PayNowRefundStatus.Due, generation: 1);
