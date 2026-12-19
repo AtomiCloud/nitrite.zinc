@@ -62,6 +62,7 @@ New nullable columns on `Bookings`:
 | `PartyId`                  | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                              |
 | `BuyAttemptId`             | `uuid`                     | New id for every Pending → Buying of a multi-slot/party booking (card: equals the charge id). Returned as `paymentAttemptId`.     |
 | `PayStartedAt`, `PayToken` | `timestamptz`, `uuid`      | Set by `machine/paying` for the current attempt (§4.4); cleared only by `pay-not-sent` with the same token. NULL = Pay not begun. |
+| `FenceResolvedAt`          | `timestamptz`              | Set only by admin `ktmb-attempt-resolved` (§4.4). While `PayStartedAt` is set and this is NULL, the attempt may hold a ticket.    |
 
 New table `BookingParties(Id uuid PK, UserId, PinnedTime time NULL, PinnedByBookingId uuid NULL, CreatedAt)`.
 
@@ -107,7 +108,10 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
    times** (`already_booked`) — never the party pin, so the check cannot shrink or grow while a pin comes and goes.
    Disjoint requests (08:30–09:30 and 18:00) stay allowed, as today. The legacy `POST purchase` applies the same check
    (its single time against stored requested times). "Active" here also counts a `Terminated` booking whose KTMB
-   cancellation is not yet confirmed (an open `BookingCancellations` row): its ticket may still be live.
+   cancellation is not yet confirmed (an open `BookingCancellations` row), and any ended feature row with an unresolved
+   fence (§4.4): its ticket may still be live. The widened rule applies only when either side is a feature row;
+   ordinary vs ordinary keeps today's exact-time check and statuses. The new line fields are left out of the
+   Idempotency-Key request hash when absent, so retries of pre-deploy ordinary submits still replay.
 7. `together: true` lines must share date, direction and the same time set, else `party_mismatch`.
 8. Locks: the existing sorted train-slot advisory locks are taken for **every** time of every line (one sorted list),
    user row first — the same single lock order as today. The legacy purchase and `prioritize` keep taking their slot
@@ -124,10 +128,13 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t)`. Ordering unchanged (priority,
   boost time, created, id) — a multi-slot booking queues in each of its times by its own age (decision 6).
 - `GET {id}/queue`: adds `slots: [{time, position, total}]`, one per effective option, using `Accepts` + `AheadOf`.
-- Booking reads (`reserve`, machine reads) add `acceptedTimes` (= effective options, so a pinned party member with no
-  `SlotOptions` still reports the pin) and `paymentAttemptId` (= `BuyAttemptId` while Buying).
+- Booking reads add, **for feature rows only** (ordinary rows omit every new field, so their JSON is unchanged):
+  `slotOptions`, `partyId`, `acceptedTimes` (= effective options, so a pinned member with no `SlotOptions` still
+  reports the pin), `paymentAttemptId` (= `BuyAttemptId`) and `payStartedAt` — on every machine read, in every status
+  (Buying, Recovering, RMI), so the recoverer always sees the attempt and the fence.
 - `GET machine/capabilities` → `{multiSlot: true, payFence: true}` for tin's mode switch (§5).
-- Every pin change and every revert emits a CDC event, so tin's demand counts follow (today revert emits none).
+- Every pin change and every revert **of a feature row** emits a CDC event, so tin's demand counts follow (ordinary
+  reverts keep today's behaviour: no event).
 
 ### 4.3 `POST buying/{id}?time=HH:mm:ss`
 
@@ -144,7 +151,9 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   `PinnedByBookingId = id` (§7.1).
 - Feature rows: a new `BuyAttemptId` is written with the status change (card: the charge id) and returned; every
   later machine transition (`paying`, `complete`, `revert`, `recovering`, `recover-revert`, `manual-intervention`,
-  `pay-not-sent`) must carry it (`attemptRequired = true`), else 409 `stale`.
+  `pay-not-sent`) must carry it (`attemptRequired = true`), else 409 `stale`. **One narrow exception:** helium's
+  non-force `revert` (it sends no attempt id, `helium src/lib/reverter.ts:41`) is accepted for a feature row only when
+  it is `Buying`, uncaptured, **unfenced** and stuck longer than 5 min — the same rule as today plus "unfenced".
 
 ### 4.4 Pay fence: `POST machine/paying/{id}?attemptId=&payToken=`
 
@@ -153,37 +162,52 @@ may have reached KTMB, a feature row is never re-opened for another train.** It 
 (refund or complete). It is never re-bought automatically. A ticket-list miss, a KTMB error text or a timeout is never
 treated as proof that no money moved (Pay and Complete are separate KTMB calls, `tin lib/buyer/buyer.go:154-183`).
 
-- Tin generates a `payToken` (uuid) per Pay invocation and calls `paying` after writing its Redis pay intent and
-  **before** KTMB Pay. Zinc accepts only `Buying`, no booking number, current `BuyAttemptId`, and no other `payToken`
-  for this attempt (single use); it sets `PayStartedAt` + `PayToken` under the booking row lock — the lock every other
-  transition of the row takes, so it is serialized with revert, recovery and duplicate. Tin Pays only after a 2xx.
+- Tin generates a `payToken` (uuid) per Pay invocation and calls `paying` **once**, after writing its Redis pay intent
+  and **before** KTMB Pay. Zinc grants (2xx) only on the **initial** write: `Buying`, no booking number, current
+  `BuyAttemptId`, `PayToken` NULL → sets `PayStartedAt` + `PayToken` under the booking row lock (the lock every other
+  transition of the row takes, so it is serialized with revert, recovery and duplicate). A repeat with the same token
+  answers 409 `already_granted` (never a second grant); tin never retries `paying` — any non-2xx or lost answer goes
+  to `pay-not-sent`. Tin Pays only after a 2xx.
+- `pay-not-sent` is a compare-and-set under the row lock: it acts only if the row is still `Buying`, uncaptured, on
+  the same `BuyAttemptId`, and `PayToken` is NULL or equal to the given token; then it clears the fence and moves to
+  `Pending`. In any other state (already ended by staff, completed, another attempt) it is a no-op 409 `stale`, so a
+  delayed abort can never re-open a closed row.
 - The 2xx answer also carries `PayStartedAt`; machine reads expose `payStartedAt` and `paymentAttemptId` so the
   recoverer always knows whether an attempt is fenced.
 
-| Transition on a feature row                                                     | Unfenced (`PayStartedAt` NULL)                                                         | Fenced                                                                                                                   |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `complete?attemptId=` (current attempt)                                         | allowed                                                                                | allowed → `Completed` on the attempt time                                                                                |
-| `pay-not-sent?attemptId=&payToken=` (tin never called Pay for this token)       | allowed → Pending (abort before the fence write)                                       | allowed only for the **same** `payToken` → clears the fence, Pending                                                     |
-| non-force `revert` (helium cron, no attempt id; tin's pre-Pay failures)         | allowed as today (5 min, no booking number). Safe: `paying` would then fail, so no Pay | refused 409 `pay_started`                                                                                                |
-| `recovering` / `manual-intervention` (current attempt)                          | allowed                                                                                | allowed; fence kept                                                                                                      |
-| `recover-revert`, `duplicate`, `refund`, `cancel`, force `revert` by automation | as today                                                                               | refused 409 `pay_started`                                                                                                |
-| Admin from `RequireManualIntervention`                                          | as today                                                                               | `complete` with the ticket, or **end** it: `refund` / `cancel` with `ticketlessConfirmed=true`. Never back to `Pending`. |
+| Transition on a feature row                                                     | Unfenced (`PayStartedAt` NULL)                                                         | Fenced                                                                                                                                                    |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete?attemptId=` (current attempt)                                         | allowed                                                                                | allowed → `Completed` on the attempt time                                                                                                                 |
+| `pay-not-sent?attemptId=&payToken=` (tin never called Pay for this token)       | allowed → Pending (abort before the fence write)                                       | allowed only for the **same** `payToken` → clears the fence, Pending                                                                                      |
+| non-force `revert` (helium cron, no attempt id; tin's pre-Pay failures)         | allowed as today (5 min, no booking number). Safe: `paying` would then fail, so no Pay | refused 409 `pay_started`                                                                                                                                 |
+| `recovering` / `manual-intervention` (current attempt)                          | allowed                                                                                | allowed; fence kept                                                                                                                                       |
+| `recover-revert`, `duplicate`, `refund`, `cancel`, force `revert` by automation | as today                                                                               | refused 409 `pay_started`                                                                                                                                 |
+| Admin from `RequireManualIntervention`                                          | as today                                                                               | `complete` with the ticket, or **end** it: `refund` / `cancel` with `ticketlessConfirmed=true`. Never back to `Pending`. The fence stays set (see below). |
+
+- **Ending is not releasing.** A staff refund gives the customer their money back, but the attempt's possible ticket
+  still counts: a row that ended with `PayStartedAt` set and `FenceResolvedAt` NULL keeps **holding the party pin**
+  (§7.1) and stays **active for duplicate admission** (§4.1). Only `POST {id}/ktmb-attempt-resolved` (admin, after
+  KTMB confirms no ticket exists for that attempt, or after a ticket found was cancelled with KTMB) sets
+  `FenceResolvedAt` and releases both.
 
 - Known KTMB Pay refusals (today's `revertPatterns`, e.g. wallet empty) are text matches, so for feature rows they
   are treated as uncertain: `recovering`, then RMI. (Decision 10: the safe default costs a few customers their other
   times during a KTMB-wallet incident; staff refund them.)
 - Uncertain Pay: tin parks as today (`recovering`, Recovering keeps the recoverer's positive reconciliation: a ticket
   found → `complete` with the item's attempt id). A miss after the grace → `manual-intervention`, never recycle.
-- Late or stale proof (`complete` with an older attempt id): never changes status (a `Completed` or `Terminated`
-  booking stays so), never voids a charge. The evidence is stored with that attempt's train, an ops alert fires, and a
-  party stays pinned until staff reconcile. With the fence this cannot happen in normal operation (a paid attempt is
-  never followed by another attempt); it is a tripwire.
+- Auto-complete needs positive ownership: the recoverer completes only with a ticket whose passport and train match
+  the attempt and that no other booking records (today's `resolveFound` rules, `tin lib/recoverer/process.go:186-260`).
+- Late or stale proof (a ticket for an older attempt, or for the current attempt after staff ended the row): tin first
+  calls `POST machine/attempt-evidence/{id}` — no status guard, append-only, stores booking/ticket numbers with the
+  attempt id and train, raises an ops alert, marks the row's party as "unreconciled" — and only then applies its
+  usual terminal-state drop. Zinc never changes status or voids a charge for it. With the fence this cannot happen in
+  normal operation; it is a tripwire that keeps evidence.
 
 ### 4.5 Ending unfulfilled bookings
 
 - `RefundList` selects `Pending` rows whose **deadline time** has passed (`coalesce(pin, LastSlotTime, Time)`).
-- `Refund(id)` re-checks the deadline inside its transaction under the same user → party → booking locks, so a pin
-  change cannot race it.
+- `Refund(id)` of a **feature row** re-checks the deadline inside its transaction under the same user → party →
+  booking locks, so a pin change cannot race it. Ordinary rows: unchanged.
 - Recovery's `Departure` rule uses the deadline time for a `Pending`/`Recovering` multi-slot booking; tin still scans
   KTMB for the attempted train (`Time`).
 - Tin already stops watching each time at its own closing buffer, so earlier times simply drop out.
@@ -219,18 +243,19 @@ Runbook (in the zinc PR's docs):
 
 ## 5. Tin changes
 
-| Where                            | Change                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| config `buyer.slotAware` (bool)  | Default false; staging true. Off = byte-for-byte today's calls.                                                                                                                                                                                                                                                              |
-| mode switch                      | With `slotAware` on, tin reads `GET Booking/machine/capabilities` at start and every 5 min; slot-aware mode is on only while it reports `multiSlot` and `payFence`. Otherwise tin acts as old tin and releases the seat for any booking that carries `slotOptions`/`partyId`/`acceptedTimes` (fail closed). No 404 fallback. |
-| `offer.go` `GET reserve`         | Adds `slotAware=true` (slot-aware mode only).                                                                                                                                                                                                                                                                                |
-| `offer.go` `POST buying`         | Adds `time=<hold's time>`. Before calling, asserts `acceptedTimes` contains the hold's time; a mismatch is logged and the seat handed on. Reads `paymentAttemptId` for card **and** non-card feature rows and carries it on every later call.                                                                                |
-| buyer, before KTMB Pay           | Feature rows only: new `payToken`, then `machine/paying/{id}?attemptId=&payToken=` after `beginPayIntent`. 2xx → Pay. Anything else (or no answer) → withdraw the intent, do **not** Pay, release the seat, `pay-not-sent` with the same token. Ordinary rows: unchanged.                                                    |
-| buyer, Pay failed (feature rows) | Any Pay failure, including today's `revertPatterns` text, is uncertain: never release, `recovering` as today. Ordinary rows: unchanged.                                                                                                                                                                                      |
-| recoverer                        | For a fenced feature row (`payStartedAt` on the machine read): a found ticket → `complete` with the item's attempt id; a miss after the grace, or a ticket on another booking → `manual-intervention` (never `recover-revert` or `duplicate`).                                                                               |
-| `offer.go` hand-off codes        | 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases.                                                                                    |
-| CDC / reserver / differ          | No change: zinc's counts already merge every effective option into one row per slot.                                                                                                                                                                                                                                         |
-| SDK                              | `BookingPrincipalRes` gains `slotOptions`, `partyId`, `acceptedTimes`; new `paying`, `pay-not-sent`, `capabilities` calls (hand-edit + `pls sdk:gen` when a zinc is up).                                                                                                                                                     |
+| Where                            | Change                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| config `buyer.slotAware` (bool)  | Default false; staging true. Off = byte-for-byte today's calls.                                                                                                                                                                                                                                                                                                              |
+| mode switch                      | With `slotAware` on, tin reads `GET Booking/machine/capabilities` at start and every 5 min; slot-aware mode is on only while it reports `multiSlot` and `payFence`. Otherwise tin acts as old tin and releases the seat for any **feature row** (one carrying `slotOptions` or `partyId`) — fail closed. Ordinary rows (no new fields) are bought as today. No 404 fallback. |
+| `offer.go` `GET reserve`         | Adds `slotAware=true` (slot-aware mode only).                                                                                                                                                                                                                                                                                                                                |
+| `offer.go` `POST buying`         | **Feature rows only:** adds `time=<hold's time>` after asserting `acceptedTimes` contains it (a mismatch is logged and the seat handed on), and carries `paymentAttemptId` (card and non-card) on every later call. Ordinary rows: today's call, unchanged.                                                                                                                  |
+| buyer, before KTMB Pay           | Feature rows only: new `payToken`, then `machine/paying/{id}?attemptId=&payToken=` after `beginPayIntent`. 2xx → Pay. Anything else (or no answer) → withdraw the intent, do **not** Pay, release the seat, `pay-not-sent` with the same token. Ordinary rows: unchanged.                                                                                                    |
+| buyer, Pay failed (feature rows) | Any Pay failure, including today's `revertPatterns` text, is uncertain: never release, `recovering` as today. Ordinary rows: unchanged.                                                                                                                                                                                                                                      |
+| recoverer                        | For a fenced feature row (`payStartedAt` on the machine read): a found ticket → `complete` with the item's attempt id; a miss after the grace, or a ticket on another booking → `manual-intervention` (never `recover-revert` or `duplicate`).                                                                                                                               |
+| `offer.go` hand-off codes        | 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases.                                                                                                                                    |
+| CDC / reserver / differ          | No change: zinc's counts already merge every effective option into one row per slot.                                                                                                                                                                                                                                                                                         |
+| recoverer, late proof            | Before dropping an item because the booking is terminal or on another attempt, calls `machine/attempt-evidence/{id}` with what it found (§4.4).                                                                                                                                                                                                                              |
+| SDK                              | `BookingPrincipalRes` gains `slotOptions`, `partyId`, `acceptedTimes`, `paymentAttemptId`, `payStartedAt` (optional); new `paying`, `pay-not-sent`, `attempt-evidence`, `capabilities` calls (hand-edit + `pls sdk:gen` when a zinc is up).                                                                                                                                  |
 
 Rollout: see the runbook in §4.6.
 
@@ -258,7 +283,7 @@ passenger is still its own booking (KTMB sells one passenger per hold today), li
 - **Recomputed after every transition of any member** (not only the pinner), in the same transaction, under user →
   party → booking locks: the pin stays while **any** member is `Buying`, `Recovering`, `RequireManualIntervention`,
   `Completed`, `Terminated` with its KTMB cancellation not yet confirmed (an open `BookingCancellations` row), or has
-  an unreconciled stale proof (§4.4) — a
+  an unreconciled stale proof, or ended with a fence that is not resolved (§4.4) — a
   seat may exist on T. Otherwise it is lifted (`PinnedTime = NULL`) and members match all their times again.
 - The recompute also runs on `ktmb-cancellation-confirmed` (it changes no status but can free the pin). A pin change
   emits a CDC event so tin's demand counts follow.
@@ -346,6 +371,12 @@ What it needs, and why it is not in this build:
   connections) → never both succeed; ordinary rows: none of these rules apply (snapshot of today's transitions).
 - **stale proof:** `complete` with an older attempt id → status unchanged (incl. Completed / Terminated), no void,
   evidence stored, alert raised, party pin kept.
+- **fence lifecycle:** `paying` repeat with the same token → 409 `already_granted`; delayed `pay-not-sent` after staff
+  ended the row, or after completion → no-op 409; staff refund of a fenced row keeps the pin and the duplicate guard
+  until `ktmb-attempt-resolved`; helium revert without attempt id accepted only for an unfenced feature row stuck > 5 min.
+- **compatibility:** ordinary rows: booking JSON has no new fields; ordinary revert emits no CDC event; ordinary
+  refund path unchanged; a pre-deploy ordinary submit retried after deploy replays (same request hash).
+- `attempt-evidence` stores evidence for a Completed / Terminated / Refunded row without changing it.
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
@@ -356,7 +387,7 @@ What it needs, and why it is not in this build:
 **Tin (`go test`):** offer loop with `slotAware` on/off (exact query params, byte-identical when off); capabilities
 mode switch (zinc without capabilities → old behaviour, feature rows released); accepted-time guard; `paying` called
 after the pay intent and before Pay (feature rows only), Pay skipped + `pay-not-sent` when it fails or times out; any Pay
-failure on a feature row is parked, never released; recoverer parks a fenced feature row on a miss or a foreign ticket; attempt id carried for
+failure on a feature row is parked, never released; recoverer parks a fenced feature row on a miss or a foreign ticket and calls `attempt-evidence` before any terminal drop; ordinary rows: every call byte-identical to today; attempt id carried for
 non-card feature rows; new hand-off codes use the exclude list and offer budget.
 
 **Argon (vitest + Playwright, mock zinc):** time-chip sheet (max, disabled different-price chips, hidden past cutoff),
