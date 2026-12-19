@@ -48,6 +48,15 @@ public record PayNowRefundSettings
 
   // attempted refunds that are not in flight are re-read at most this often (late-landing creates)
   public TimeSpan MonitorEvery { get; init; } = TimeSpan.FromMinutes(10);
+
+  // the create must START this long before its lease ends (it is cancelled at that point)
+  public TimeSpan DispatchMargin { get; init; } = TimeSpan.FromMinutes(1);
+
+  // after an ambiguous create's lease, wait this much longer before a human may pay by hand
+  public TimeSpan SettleAfter { get; init; } = TimeSpan.FromMinutes(5);
+
+  // a payout the gateway once had and now cannot find, for this long: a human looks
+  public TimeSpan VanishedAfter { get; init; } = TimeSpan.FromDays(1);
 }
 
 public interface IPayNowRefundRepository
@@ -64,8 +73,9 @@ public interface IPayNowRefundRepository
   // in `status`, not changed since `before`, least recently changed first
   Task<Result<IReadOnlyList<PayNowRefund>>> ListStale(PayNowRefundStatus status, DateTime before, int limit);
 
-  // attempted (a create was POSTed for the current request id) but believed not sent: Due / Failed /
-  // RequireManualIntervention / ManualPending / ManuallyPaid, not changed since `before`, first attempt after `since`
+  // to reconcile, not changed since `before`: Due / Failed / RequireManualIntervention / ManualPending / ManuallyPaid /
+  // Settled refunds whose current request id was attempted after `since`, every attempted Due refund (however old:
+  // it must be parked), and every refund with an earlier generation created after `since`
   Task<Result<IReadOnlyList<PayNowRefund>>> ListAttempted(DateTime before, DateTime since, int limit);
 
   // Settled / ManuallyPaid, refund email not sent and not claimed by another sender
@@ -82,10 +92,12 @@ public interface IPayNowRefundRepository
     string? transferId = null, string? failure = null, bool nextGeneration = false, DateTime? nextAttemptAt = null,
     string? manualReference = null, PayNowPayee? payee = null);
 
-  // only for a Settled / ManuallyPaid refund whose email was not sent and is not held by another sender
-  Task<Result<bool>> ClaimEmail(Guid id, DateTime now, DateTime until);
+  // only for a Settled / ManuallyPaid refund at `version` whose email was not sent and is not held by another sender;
+  // `until` is the claim token
+  Task<Result<bool>> ClaimEmail(Guid id, int version, DateTime now, DateTime until);
 
-  Task<Result<Unit>> MarkEmailSent(Guid id, DateTime at);
+  // only by the holder of the claim `until`
+  Task<Result<bool>> MarkEmailSent(Guid id, DateTime at, DateTime until);
 
   // a Terminated booking's refund becomes payable once KTMB confirmed the cancellation
   Task<Result<PayNowRefund?>> MakePayable(Guid bookingId, DateTime at);
@@ -167,10 +179,7 @@ public class PayNowRefundService(
     var attempted = await refunds.ListAttempted(this.Now - settings.MonitorEvery, this.Now - settings.LookupWindow, limit);
     if (attempted.IsSuccess())
       foreach (var r in attempted.Get())
-        if (r.Status is PayNowRefundStatus.ManualPending or PayNowRefundStatus.ManuallyPaid)
-          await this.CheckManual(r);
-        else
-          await this.Monitor(r);
+        await this.Reconcile(r);
     var emails = await refunds.ListEmailDue(this.Now, limit);
     if (emails.IsSuccess())
       foreach (var r in emails.Get())
@@ -250,10 +259,11 @@ public class PayNowRefundService(
       SendingSince = r.SendingSince ?? now,
       SendingUntil = lease,
     };
-    // the lease bounds the POST: a worker that stalled past it gives up (another may already be resolving the row)
-    if (this.Now >= lease - TimeSpan.FromSeconds(30))
-      return sending;
-
+    // still ours, right before the dispatch
+    var mine = await refunds.Get(r.Id);
+    if (mine.IsFailure() || mine.Get() is not { Status: PayNowRefundStatus.Sending } held || held.Version != sending.Version)
+      return await this.Reread(r.Id);
+    // the lease bounds the POST: the gateway never starts it (token wait included) past NotAfter, and cancels it there
     var created = await gateway.CreatePayout(
       new PayoutRequest
       {
@@ -262,6 +272,7 @@ public class PayNowRefundService(
         PayNowNumber = sending.PayeePhone,
         LegalName = sending.PayeeLegalName,
         Reference = Reference,
+        NotAfter = lease - settings.DispatchMargin,
       }
     );
     if (created.IsSuccess())
@@ -341,10 +352,33 @@ public class PayNowRefundService(
         return await this.Settle(r);
       case PayoutOutcome.Failed:
         return await this.To(r, PayNowRefundStatus.Failed, failure: "payout_failed", log: LogLevel.Error);
+      case PayoutOutcome.NotFound when r.SendingSince is { } since && this.Now - since >= settings.VanishedAfter:
+        return await this.Park(r, "payout_vanished");
       default:
         await this.Touch(r);
         return r;
     }
+  }
+
+  // the sweep's reconciliation of one refund: its earlier generations, then its current request id
+  private async Task Reconcile(PayNowRefund r)
+  {
+    if (r.Generation > 0)
+    {
+      for (var g = 0; g < r.Generation; g++)
+        if ((await this.CheckOldGeneration(r, RequestIdOf(r.Id, g))).IsFailure())
+          break;
+      var now = await this.Reread(r.Id);
+      if (now.IsFailure())
+        return;
+      r = now.Get();
+    }
+    _ = r.Status switch
+    {
+      PayNowRefundStatus.ManualPending or PayNowRefundStatus.ManuallyPaid => await this.CheckManual(r),
+      PayNowRefundStatus.Settled => await this.Recheck(r),
+      _ => await this.Monitor(r),
+    };
   }
 
   // An attempted refund believed NOT sent (Due / Failed / parked): a create may have landed late, or a failed payout
@@ -352,9 +386,16 @@ public class PayNowRefundService(
   // is only re-checked, never moved.
   private async Task<Result<PayNowRefund>> Monitor(PayNowRefund r)
   {
-    if (!Attempted(r) || r.Status is not (PayNowRefundStatus.Due or PayNowRefundStatus.Failed
-        or PayNowRefundStatus.RequireManualIntervention))
+    if (r.Status is not (PayNowRefundStatus.Due or PayNowRefundStatus.Failed or PayNowRefundStatus.RequireManualIntervention))
       return r;
+    if (!Attempted(r))
+    {
+      await this.Touch(r);
+      return r;
+    }
+    // a Due refund attempted so long ago that the lookup cannot answer: never POSTed again, a human decides
+    if (r.Status == PayNowRefundStatus.Due && r.SendingSince is { } first && this.Now - first >= settings.LookupWindow)
+      return await this.Park(r, "outcome_unknown");
     var status = await this.Read(r.RequestId, r.TransferId);
     if (status.IsFailure())
     {
@@ -371,19 +412,30 @@ public class PayNowRefundService(
     }
     logger.LogWarning("PayNow refund {RefundId}: a payout believed not sent is alive at the gateway", r.Id);
     if (r.FailureReason is { } reason && Escalations.Contains(reason))
+    {
+      await this.Touch(r);
       return r;
+    }
     return await this.Found(r, status.Get());
   }
 
   // a Settled refund the gateway later reports failed / returned: never re-sent automatically
   private async Task<Result<PayNowRefund>> Recheck(PayNowRefund r)
   {
+    if (r.Status != PayNowRefundStatus.Settled)
+      return r;
     var status = await this.Read(r.RequestId, r.TransferId);
     if (status.IsFailure())
+    {
+      await this.Touch(r);
       return status.FailureOrDefault()!;
+    }
     if (status.Get().Outcome != PayoutOutcome.Failed)
+    {
+      await this.Touch(r);
       return r;
-    return await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "paid_then_failed", log: LogLevel.Error);
+    }
+    return await this.Escalate(r.Id, "paid_then_failed");
   }
 
   // a payout of ours alive while the refund is reserved / paid by hand (a create that landed late): two payments may
@@ -403,10 +455,7 @@ public class PayNowRefundService(
       await this.Touch(r);
       return r;
     }
-    return r.Status == PayNowRefundStatus.ManuallyPaid
-      ? await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "double_paid", log: LogLevel.Error)
-      : await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "payout_alive_while_reserved",
-        log: LogLevel.Error);
+    return await this.Escalate(r.Id, r.Status == PayNowRefundStatus.ManuallyPaid ? "double_paid" : "payout_alive_while_reserved");
   }
 
   private async Task<Result<Unit>> CheckOldGeneration(PayNowRefund r, string oldRequestId)
@@ -416,12 +465,31 @@ public class PayNowRefundService(
       return status.FailureOrDefault()!;
     if (status.Get().Outcome is not (PayoutOutcome.Settled or PayoutOutcome.InFlight))
       return new Unit();
-    if (r.FailureReason is { } reason && Escalations.Contains(reason))
-      return new Unit();
-    var moved = await this.To(r, PayNowRefundStatus.RequireManualIntervention,
-      failure: r.Status is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid ? "double_paid" : "earlier_payout_alive",
-      log: LogLevel.Error);
+    var moved = await this.Escalate(r.Id,
+      r.Status is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid ? "double_paid" : "earlier_payout_alive");
     return moved.IsFailure() ? moved.FailureOrDefault()! : new Unit();
+  }
+
+  // a human must look: moves the refund to RequireManualIntervention with the reason, against whatever state it is in
+  // NOW (re-read on a lost race); fails if it could not be recorded, so a webhook is redelivered and a sweep retries
+  private async Task<Result<PayNowRefund>> Escalate(Guid id, string reason)
+  {
+    for (var i = 0; i < 5; i++)
+    {
+      var read = await this.Reread(id);
+      if (read.IsFailure())
+        return read;
+      var r = read.Get();
+      if (r.FailureReason is { } had && Escalations.Contains(had))
+        return r;
+      logger.LogError("PayNow refund {RefundId}: {From} -> RequireManualIntervention ({Reason})", id, r.Status, reason);
+      var moved = await refunds.Move(r.Id, r.Status, r.Version, PayNowRefundStatus.RequireManualIntervention, failure: reason);
+      if (moved.IsFailure())
+        return moved.FailureOrDefault()!;
+      if (moved.Get())
+        return await this.Reread(id);
+    }
+    return new InvalidOperationException("Could not record a PayNow refund escalation: the row kept changing");
   }
 
   // reads one request id; any answer but "not found" must name exactly that request id (fail closed)
@@ -478,7 +546,7 @@ public class PayNowRefundService(
         return status.FailureOrDefault()!;
       if (status.Get().Outcome is PayoutOutcome.Settled or PayoutOutcome.InFlight)
       {
-        await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "earlier_payout_alive", log: LogLevel.Error);
+        await this.Escalate(r.Id, "earlier_payout_alive");
         return new BookingSubmitException(409, "payout_alive", "An earlier payout for this refund is alive or paid: check Airwallex");
       }
       if (status.Get().Outcome == PayoutOutcome.NotFound)
@@ -576,7 +644,9 @@ public class PayNowRefundService(
       return earlier.FailureOrDefault()!;
     if (Attempted(r))
     {
-      if (r.SendingUntil is { } until && this.Now < until)
+      // a bank payment waits past the last create's lease AND a settle margin (a create cancelled at its deadline
+      // may still have reached the gateway)
+      if (r.SendingUntil is { } until && this.Now < until + settings.SettleAfter)
         return new BookingSubmitException(409, "refund_busy", "A payout create for this refund may still be running: try again in a few minutes");
       // the current payout must be authoritatively dead, or provably never made
       var status = await this.Read(r.RequestId, r.TransferId);
@@ -652,12 +722,14 @@ public class PayNowRefundService(
       return;
     try
     {
-      var claimed = await refunds.ClaimEmail(r.Id, this.Now, this.Now + TimeSpan.FromMinutes(5));
+      // the claim is bound to the paid version the email describes; the claim time is its token
+      var until = this.Now + TimeSpan.FromMinutes(5);
+      var claimed = await refunds.ClaimEmail(r.Id, r.Version, this.Now, until);
       if (claimed.IsFailure() || !claimed.Get())
         return;
       var sent = await notifier.RefundSent(r);
       if (sent.IsSuccess())
-        await refunds.MarkEmailSent(r.Id, this.Now);
+        await refunds.MarkEmailSent(r.Id, this.Now, until);
       else
         logger.LogWarning("PayNow refund email for {RefundId} not sent ({Type})", r.Id, sent.FailureOrDefault()?.GetType().Name);
     }

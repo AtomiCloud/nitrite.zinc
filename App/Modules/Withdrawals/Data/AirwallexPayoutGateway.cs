@@ -36,7 +36,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       },
     };
     return client
-      .CreateTransfer(req)
+      .CreateTransfer(req, request.NotAfter)
       .Then(res => new PayoutConfirmation { Id = res.Id }, Errors.MapNone);
   }
 

@@ -52,7 +52,8 @@ public partial class AirWallexClient(
       });
   }
 
-  public Task<Result<AirwallexTransferRes>> CreateTransfer(AirwallexCreateTransferReq req)
+  // notAfter: the transfer is never started after it (an authentication wait included) and is cancelled there
+  public Task<Result<AirwallexTransferRes>> CreateTransfer(AirwallexCreateTransferReq req, DateTime? notAfter = null)
   {
     return authenticator
       .GetToken()
@@ -67,10 +68,14 @@ public partial class AirWallexClient(
         };
         // every failure below is returned as a failed Result, never thrown:
         // Approve's compensation logic must be able to classify it
+        var left = notAfter is { } deadline ? deadline - DateTime.UtcNow : Timeout.InfiniteTimeSpan;
+        if (notAfter != null && left <= TimeSpan.Zero)
+          return (Result<AirwallexTransferRes>)new TimeoutException("Transfer not sent: its deadline passed before dispatch");
         try
         {
-          using var response = await this.HttpClient.SendAsync(request);
-          var body = await response.Content.ReadAsStringAsync();
+          using var cts = new CancellationTokenSource(left);
+          using var response = await this.HttpClient.SendAsync(request, cts.Token);
+          var body = await response.Content.ReadAsStringAsync(cts.Token);
           if (response.IsSuccessStatusCode)
             return body.ToObj<AirwallexTransferRes>().ToResult();
 
@@ -610,12 +615,16 @@ public partial class AirWallexClient(
               Errors.MapNone
             );
           var list = body.ToObj<AirwallexTransferListRes>();
-          // only a transfer carrying EXACTLY this request id answers the lookup; two of them is not an answer
-          var matches = (list.Items ?? []).Where(i => requestId == null || i.RequestId == requestId).ToArray();
-          if (matches.Length > 1)
+          var items = list.Items ?? [];
+          // fail closed: the gateway ignores unknown query params, so any item that is not EXACTLY this request id
+          // (another, or unnamed) means the filter did not apply; only an empty answer proves "not found"
+          if (items.Any(i => i.RequestId != requestId))
+            return (Result<AirwallexTransferRes?>)
+              new InvalidOperationException("Airwallex answered a request-id lookup with other or unnamed transfers");
+          if (items.Length > 1)
             return (Result<AirwallexTransferRes?>)
               new InvalidOperationException("Airwallex returned more than one transfer for one request id");
-          return (Result<AirwallexTransferRes?>)matches.FirstOrDefault();
+          return (Result<AirwallexTransferRes?>)items.FirstOrDefault();
         }
         catch (Exception e)
         {

@@ -436,7 +436,7 @@ public class PayNowPostgresTests
     (await repo.ListAttempted(later, later.AddDays(-25), 50)).Get().Should().Contain(x => x.Id == r.Id, "it is still monitored");
 
     // the email claim only works for a paid refund
-    (await repo.ClaimEmail(r.Id, now, now.AddMinutes(5))).Get().Should().BeFalse();
+    (await repo.ClaimEmail(r.Id, due.Version, now, now.AddMinutes(5))).Get().Should().BeFalse();
   }
 
   [Fact]

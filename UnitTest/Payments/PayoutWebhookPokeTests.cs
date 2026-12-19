@@ -434,6 +434,39 @@ public class PayoutLookupIdentityTests
     (await Gw(h).GetPayoutStatus("ssp_a", "trf_1")).IsFailure().Should().BeTrue();
   }
 
+  [Theory]
+  [InlineData("""{"items":[{"id":"trf_9","status":"PAID","request_id":"ssp_other"}]}""")]
+  [InlineData("""{"items":[{"id":"trf_9","status":"PAID"}]}""")]
+  [InlineData("""{"items":[{"id":"trf_8","status":"PAID","request_id":"ssp_a"},{"id":"trf_9","status":"PAID","request_id":"ssp_b"}]}""")]
+  public async Task A_request_id_lookup_answered_with_other_or_unnamed_transfers_is_an_error_not_NotFound(string body)
+  {
+    var h = new Routes(new() { ["api/v1/transfers?request_id=ssp_a"] = (HttpStatusCode.OK, body) });
+
+    (await Gw(h).GetPayoutStatus("ssp_a", null)).IsFailure().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task Only_an_empty_request_id_lookup_is_NotFound()
+  {
+    var h = new Routes(new() { ["api/v1/transfers?request_id=ssp_a"] = (HttpStatusCode.OK, """{"items":[]}""") });
+
+    (await Gw(h).GetPayoutStatus("ssp_a", null)).Get().Outcome.Should().Be(PayoutOutcome.NotFound);
+  }
+
+  [Fact]
+  public async Task A_create_past_its_deadline_is_never_dispatched()
+  {
+    var h = new Routes([]);
+
+    var r = await Gw(h).CreatePayout(new PayoutRequest
+    {
+      RequestId = "ssp_a", Amount = 5m, PayNowNumber = "91234567", NotAfter = DateTime.UtcNow.AddSeconds(-1),
+    });
+
+    r.IsFailure().Should().BeTrue();
+    h.Asked.Should().BeEmpty();
+  }
+
   [Fact]
   public async Task A_transfer_id_the_gateway_does_not_know_falls_back_to_the_request_id()
   {

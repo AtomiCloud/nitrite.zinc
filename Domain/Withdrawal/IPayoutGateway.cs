@@ -13,6 +13,9 @@ public record PayoutRequest
 
   public required string PayNowNumber { get; init; }
 
+  // never start the create after this instant (token wait included), and cancel it there; null = no deadline
+  public DateTime? NotAfter { get; init; }
+
   // the payee's legal name (the gateway requires an account name); null = a neutral placeholder
   public string? LegalName { get; init; }
 

@@ -87,9 +87,13 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       var parked = (byte)PayNowRefundStatus.RequireManualIntervention;
       var reserved = (byte)PayNowRefundStatus.ManualPending;
       var byHand = (byte)PayNowRefundStatus.ManuallyPaid;
+      var settled = (byte)PayNowRefundStatus.Settled;
       var rows = await db.PayNowRefunds.AsNoTracking()
-        .Where(r => (r.Status == due || r.Status == failed || r.Status == parked || r.Status == reserved || r.Status == byHand)
-          && r.SendingSince != null && r.SendingSince > since && r.UpdatedAt < before)
+        .Where(r => (r.Status == due || r.Status == failed || r.Status == parked || r.Status == reserved
+            || r.Status == byHand || r.Status == settled)
+          && r.UpdatedAt < before
+          && ((r.SendingSince != null && (r.SendingSince > since || r.Status == due))
+            || (r.Generation > 0 && r.CreatedAt > since)))
         .OrderBy(r => r.UpdatedAt)
         .Take(limit)
         .ToListAsync();
@@ -162,24 +166,24 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       return n == 1;
     });
 
-  public Task<Result<bool>> ClaimEmail(Guid id, DateTime now, DateTime until) =>
+  public Task<Result<bool>> ClaimEmail(Guid id, int version, DateTime now, DateTime until) =>
     this.Run<bool>("claim email", async () =>
     {
       var settled = (byte)PayNowRefundStatus.Settled;
       var manual = (byte)PayNowRefundStatus.ManuallyPaid;
       var n = await db.PayNowRefunds
-        .Where(r => r.Id == id && (r.Status == settled || r.Status == manual) && r.EmailSentAt == null
+        .Where(r => r.Id == id && r.Version == version && (r.Status == settled || r.Status == manual) && r.EmailSentAt == null
           && (r.EmailClaimUntil == null || r.EmailClaimUntil < now))
         .ExecuteUpdateAsync(u => u.SetProperty(r => r.EmailClaimUntil, until));
       return n == 1;
     });
 
-  public Task<Result<Unit>> MarkEmailSent(Guid id, DateTime at) =>
-    this.Run<Unit>("mark email sent", async () =>
+  public Task<Result<bool>> MarkEmailSent(Guid id, DateTime at, DateTime until) =>
+    this.Run<bool>("mark email sent", async () =>
     {
-      await db.PayNowRefunds.Where(r => r.Id == id && r.EmailSentAt == null)
+      var n = await db.PayNowRefunds.Where(r => r.Id == id && r.EmailSentAt == null && r.EmailClaimUntil == until)
         .ExecuteUpdateAsync(u => u.SetProperty(r => r.EmailSentAt, at));
-      return new Unit();
+      return n == 1;
     });
 
   public Task<Result<PayNowRefund?>> MakePayable(Guid bookingId, DateTime at) =>
