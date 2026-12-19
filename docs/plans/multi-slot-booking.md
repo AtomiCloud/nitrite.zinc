@@ -36,14 +36,16 @@ Remaining double-buy risks, and why each is covered. Today, a second purchase on
 KTMB ("duplicated passport for onward trip"); a multi-slot booking can be re-bought on a **different** train, where KTMB
 does not stop us. So the plan adds one new fence (the pay fence, §4.4) and never relies on KTMB for safety.
 
-| Risk                                                                    | Why it cannot buy a second ticket                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| KTMB result unknown (timeout, crash after Pay, before zinc recorded it) | Before KTMB Pay, tin records the pay start **in zinc** (`POST machine/paying/{id}?attemptId=`, §4.4). From then on zinc refuses every automatic revert of that attempt, so the booking cannot go back to `Pending`. Only two exits: complete (ticket proven), or the recoverer's recycle, which today already waits out the uncertain grace and needs a **definitive** "not on our KTMB account" scan of the attempted train (`tin lib/recoverer/process.go:143-184`). Admin force-revert of a pay-started attempt needs an explicit "I checked KTMB: no ticket" confirmation. |
-| Stuck-Buying reverter cron (helium, 5 min)                              | Today it can revert a `Buying` booking whose Pay is still in flight at KTMB (zinc does not know about tin's Redis pay intent). With the pay fence, zinc refuses a non-force revert once pay started; before pay started no money was asked of KTMB, so reverting is safe.                                                                                                                                                                                                                                                                                                      |
-| Queue redelivery of the same hold                                       | Unchanged: `SETNX buyer:hold:{holdId}` (24 h) drops duplicates before any zinc or KTMB call; and the zinc guard would refuse a second `buying` anyway.                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| A hold on 08:30 still open while 09:00 is processed                     | Holds are seats, not bookings. Whichever `buying` wins owns the booking; the other hold's `buying` is refused and the seat is handed to the next booking or released (§5). A failed 08:30 buy that never reached Pay releases its hold, then reverts; only then can 09:00 claim the booking.                                                                                                                                                                                                                                                                                   |
-| Old tin + new zinc during rollout                                       | A multi-slot or party booking is **invisible** to `GET reserve` without `slotAware=true`, and `buying` **without** `time` is refused (409 `slot_required`) for such a booking. So old tin can never claim one, even if a party pin moves a member between its reserve and buying calls.                                                                                                                                                                                                                                                                                        |
-| Same passenger, overlapping times, in two bookings or two cart lines    | Refused (`already_booked` / `duplicate_line`) when the time sets overlap, checked pairwise inside the cart and against stored bookings, in submit, PayNow orders and the legacy purchase, under the same slot locks (§4.1).                                                                                                                                                                                                                                                                                                                                                    |
+| Risk                                                                    | Why it cannot buy a second ticket                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| KTMB result unknown (timeout, crash after Pay, before zinc recorded it) | Before KTMB Pay, tin records the pay start **in zinc** (`POST machine/paying/{id}?attemptId=`, §4.4). From then on zinc only lets that attempt end three ways: a ticket for that attempt, KTMB's own explicit Pay refusal, or a human who checked the KTMB account for that passenger and train. A ticket-list miss is **not** proof (Pay and Complete are separate KTMB calls), so for a multi-slot or party booking the recoverer parks a fenced, unproven attempt in `RequireManualIntervention` instead of recycling it. |
+| Stuck-Buying reverter cron (helium, 5 min)                              | Today it can revert a `Buying` booking whose Pay is still in flight at KTMB (zinc does not know about tin's Redis pay intent). With the pay fence, zinc refuses a non-force revert once pay started; before pay started no money was asked of KTMB, so reverting is safe.                                                                                                                                                                                                                                                    |
+| Queue redelivery of the same hold                                       | Unchanged: `SETNX buyer:hold:{holdId}` (24 h) drops duplicates before any zinc or KTMB call; and the zinc guard would refuse a second `buying` anyway.                                                                                                                                                                                                                                                                                                                                                                       |
+| A hold on 08:30 still open while 09:00 is processed                     | Holds are seats, not bookings. Whichever `buying` wins owns the booking; the other hold's `buying` is refused and the seat is handed to the next booking or released (§5). A failed 08:30 buy that never reached Pay releases its hold, then reverts; only then can 09:00 claim the booking.                                                                                                                                                                                                                                 |
+| Old tin + new zinc during rollout                                       | A multi-slot or party booking is **invisible** to `GET reserve` without `slotAware=true`, and `buying` **without** `time` is refused (409 `slot_required`) for such a booking. So old tin can never claim one, even if a party pin moves a member between its reserve and buying calls.                                                                                                                                                                                                                                      |
+| New tin + old zinc (zinc rolled back)                                   | Tin turns slot-aware mode on only while zinc's `GET Booking/machine/capabilities` reports `multiSlot` and `payFence`; otherwise it behaves exactly like old tin and refuses to buy any booking that carries `slotOptions` or `partyId`. Rolling zinc back below this release after the flag was ever on is forbidden by runbook (flag off and zero active multi-slot/party bookings first); the migration is forward-only.                                                                                                   |
+| Late ticket from an older attempt                                       | Every transition of a multi-slot or party booking must carry the current attempt id (`BuyAttemptId`). A `complete` for another attempt does not complete it and does not void the current charge: the booking is parked in `RequireManualIntervention` with the proof for a human.                                                                                                                                                                                                                                           |
+| Same passenger, overlapping times, in two bookings or two cart lines    | Refused (`already_booked` / `duplicate_line`) when the **requested** time sets overlap (immutable, never the party pin), checked pairwise inside the cart and against stored bookings, in submit, PayNow orders and the legacy purchase, under the same slot locks (§4.1).                                                                                                                                                                                                                                                   |
 
 ## 3. Data model
 
@@ -53,14 +55,17 @@ guard, and every money rule (one charge, one refund row, one termination) stays 
 
 New nullable columns on `Bookings`:
 
-| Column         | Type                       | Meaning                                                                                                                                       |
-| -------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SlotOptions`  | `time without time zone[]` | All accepted times in the customer's order (first = first choice). NULL for a normal booking. Immutable after submit.                         |
-| `LastSlotTime` | `time without time zone`   | `max(SlotOptions)`, stored at submit so SQL can find the booking's eligibility deadline. NULL for a normal booking.                           |
-| `PartyId`      | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                                          |
-| `PayStartedAt` | `timestamptz`              | Set by `machine/paying` for the current buy attempt (§4.4); cleared when an attempt ends ticketless (revert / recycle). NULL = Pay not begun. |
+| Column         | Type                       | Meaning                                                                                                                       |
+| -------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `SlotOptions`  | `time without time zone[]` | All accepted times in the customer's order (first = first choice). NULL for a normal booking. Immutable after submit.         |
+| `LastSlotTime` | `time without time zone`   | `max(SlotOptions)`, stored at submit so SQL can find the booking's eligibility deadline. NULL for a normal booking.           |
+| `PartyId`      | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                          |
+| `BuyAttemptId` | `uuid`                     | New id for every Pending → Buying of a multi-slot/party booking (card: equals the charge id). Returned as `paymentAttemptId`. |
+| `PayStartedAt` | `timestamptz`              | Set by `machine/paying` for the current attempt (§4.4); cleared only by a proven-ticketless exit. NULL = Pay not begun.       |
 
 New table `BookingParties(Id uuid PK, UserId, PinnedTime time NULL, PinnedByBookingId uuid NULL, CreatedAt)`.
+
+"Feature row" below = a booking with `SlotOptions` or `PartyId`. v1 feature rows are card bookings only (decision 5).
 
 Words used below:
 
@@ -73,7 +78,9 @@ Words used below:
 - **Deadline time** = `party.PinnedTime` when pinned, else `LastSlotTime`, else `Time`. Used for "ended unfulfilled"
   (refund) and recovery's departure rule.
 
-Migration `AddMultiSlotBookings`: the four columns, the table, a GIN index on `SlotOptions`. Additive; forward-only
+- **Requested times** = `SlotOptions`, else `{Time}` as submitted. Immutable. Used only for duplicate admission (§4.1).
+
+Migration `AddMultiSlotBookings`: the new columns, the table, a GIN index on `SlotOptions`. Additive; forward-only
 like `AddBookingSubmissions` (party rows anchor live bookings).
 
 ## 4. Zinc changes
@@ -84,8 +91,10 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 `Booking:MaxSlotsPerLine`, default 3) and optional `together: bool` (default **false** in the API; argon pre-ticks it,
 §8). Validation, all in the existing submit transaction:
 
-1. Flag `Booking:MultiSlotEnabled` on (else a line with alternatives is 422 `line_problems` reason
-   `multi_slot_unavailable`); `together: true` needs `Booking:PartyTogetherEnabled` (else `party_unavailable`).
+1. Gate (the same function as `Payment/features`, §4.6): a line with alternatives needs `multiSlot` (else 422
+   `line_problems` reason `multi_slot_unavailable`); `together: true` needs `partyTogether` (else `party_unavailable`).
+   Feature lines need card payment in v1 (else `payment_method_unavailable`). With every flag off the request and
+   response shapes are today's (the new fields are optional and omitted when null).
 2. Every time runs (timetable + schedule exclusions) and is before its cutoff at submit → else `not_running` /
    `past_cutoff`.
 3. Duplicate times inside a line → `duplicate_line`.
@@ -94,9 +103,10 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 5. Priority on a multi-slot line → `priority_unavailable`; `POST {id}/prioritize` also refuses a multi-slot or party
    booking (`priority_unavailable`) (decision 4).
 6. **One-ticket scope:** for one passport, date and direction, two active requests may not share any time. Checked
-   pairwise between the cart's lines (`duplicate_line`) and against this account's active bookings' effective options
-   (`already_booked`). Disjoint requests (08:30–09:30 and 18:00) stay allowed, as today. The legacy `POST purchase`
-   applies the same check (its single time against stored effective options).
+   pairwise between the cart's lines (`duplicate_line`) and against this account's active bookings' **requested
+   times** (`already_booked`) — never the party pin, so the check cannot shrink or grow while a pin comes and goes.
+   Disjoint requests (08:30–09:30 and 18:00) stay allowed, as today. The legacy `POST purchase` applies the same check
+   (its single time against stored requested times).
 7. `together: true` lines must share date, direction and the same time set, else `party_mismatch`.
 8. Locks: the existing sorted train-slot advisory locks are taken for **every** time of every line (one sorted list),
    user row first — the same single lock order as today. The legacy purchase and `prioritize` keep taking their slot
@@ -113,6 +123,10 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t)`. Ordering unchanged (priority,
   boost time, created, id) — a multi-slot booking queues in each of its times by its own age (decision 6).
 - `GET {id}/queue`: adds `slots: [{time, position, total}]`, one per effective option, using `Accepts` + `AheadOf`.
+- Booking reads (`reserve`, machine reads) add `acceptedTimes` (= effective options, so a pinned party member with no
+  `SlotOptions` still reports the pin) and `paymentAttemptId` (= `BuyAttemptId` while Buying).
+- `GET machine/capabilities` → `{multiSlot: true, payFence: true}` for tin's mode switch (§5).
+- Every pin change and every revert emits a CDC event, so tin's demand counts follow (today revert emits none).
 
 ### 4.3 `POST buying/{id}?time=HH:mm:ss`
 
@@ -127,20 +141,36 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   (`Domain/Card/Buyer.cs:126-150`).
 - Pin (party only, same transaction): if the party is not pinned, set `PinnedTime = time`,
   `PinnedByBookingId = id` (§7.1).
+- Feature rows: a new `BuyAttemptId` is written with the status change (card: the charge id) and returned; every
+  later machine transition (`paying`, `complete`, `revert`, `recovering`, `recover-revert`, `manual-intervention`,
+  `pay-rejected`, `pay-not-sent`) must carry it (`attemptRequired = true`), else 409 `stale`.
 
 ### 4.4 Pay fence: `POST machine/paying/{id}?attemptId=`
 
-The one new safety step. Tin calls it right before KTMB Pay (after its Redis pay intent, before Pay):
+The one new safety step. Rule: **once Pay may have reached KTMB, automation never re-opens a feature row without
+proof.**
 
-- Accepts only `Buying`, no booking number, and the current attempt (card: the charge id; wallet: the `Buying` stamp).
-  Sets `PayStartedAt`. Idempotent for the same attempt. Any failure → tin does not Pay and releases the seat.
-- `revert` (non-force, the helium cron) is refused 409 `pay_started` when `PayStartedAt` is set.
-- `revert?force=true` (admin) with `PayStartedAt` set additionally needs `ticketlessConfirmed=true`; the admin dialog
-  shows the attempt time and asks the human to check KTMB first.
-- `recover-revert` (recycle) and `revert` clear `PayStartedAt` (the attempt ended ticketless) and, for a party, lift
-  the pin when no member is `Buying`, `Recovering`, `RequireManualIntervention` or `Completed` (§7.1).
-- Applies to every booking, but only slot-aware tin calls it. Old tin never buys multi-slot or party bookings (§4.3),
-  so the rule is a pure addition for ordinary rows.
+- Tin calls `paying` after writing its Redis pay intent and **before** KTMB Pay. Zinc accepts only `Buying`, no booking
+  number, current `BuyAttemptId`; it sets `PayStartedAt` under the booking row lock (the same
+  lock every other transition of the row takes, so it is serialized with revert and recovery). Idempotent for the same
+  attempt. Tin Pays only after a 2xx.
+- Ordinary rows: tin may call it too; the same rules then apply to them (a pure tightening). Old tin never calls it.
+
+Exits from a fenced attempt (all attempt-bound, all under the row lock):
+
+| Exit                                         | Who                                                                                           | Result                                                                                                                                                                                                                                 |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete?attemptId=` with the ticket        | buyer / recoverer                                                                             | `Completed` on the attempt time.                                                                                                                                                                                                       |
+| `pay-rejected?attemptId=`                    | buyer, only when KTMB answered Pay with a known refusal (`revertPatterns`, e.g. wallet empty) | Clears the fence, Buying → Pending (KTMB itself said no money moved).                                                                                                                                                                  |
+| `pay-not-sent?attemptId=`                    | buyer, when `paying` failed or its answer was lost, so tin never called Pay                   | Clears the fence, Buying → Pending. Safe because tin Pays only after a 2xx from `paying`.                                                                                                                                              |
+| `manual-intervention?attemptId=`             | buyer (uncertain Pay) / recoverer (anything unproven)                                         | `RequireManualIntervention`; fence kept.                                                                                                                                                                                               |
+| `revert?force=true&ticketlessConfirmed=true` | admin only                                                                                    | Clears the fence, → Pending. The dialog shows the passenger, attempt time and pay start and asks for a check of the KTMB account (KTMB has no reservation number before Complete; the hold token is a credential and is never stored). |
+
+Refused while fenced: non-force `revert` (helium cron) → 409 `pay_started`; `recover-revert` of a feature row → 409
+`pay_started` (the recoverer then parks it, §5); force `revert` without `ticketlessConfirmed`.
+
+Late proof: `complete` with an older `attemptId` on a feature row never completes or voids anything; it stores the
+evidence (booking and ticket numbers) on the booking's audit and moves the booking to `RequireManualIntervention`.
 
 ### 4.5 Ending unfulfilled bookings
 
@@ -153,37 +183,49 @@ The one new safety step. Tin calls it right before KTMB Pay (after its Redis pay
 
 ### 4.6 Flags (`Booking` options; exposed on `GET Payment/features`)
 
-| Setting                        | Default | Staging | Prod  |
-| ------------------------------ | ------- | ------- | ----- |
-| `Booking:MultiSlotEnabled`     | false   | true    | false |
-| `Booking:MaxSlotsPerLine`      | 3       | 3       | 3     |
-| `Booking:PartyTogetherEnabled` | false   | true    | false |
+| Setting                           | Default | Staging | Prod  |
+| --------------------------------- | ------- | ------- | ----- |
+| `Booking:MultiSlotEnabled`        | false   | true    | false |
+| `Booking:MaxSlotsPerLine`         | 3       | 3       | 3     |
+| `Booking:PartyTogetherEnabled`    | false   | true    | false |
+| `Booking:SlotAwareBuyerConfirmed` | false   | true    | false |
 
-`Payment/features` adds `multiSlot` (= `MultiSlotEnabled` AND the `multiTripSubmit` gate), `maxSlotsPerLine` (0 while
-off) and `partyTogether` (= `PartyTogetherEnabled` AND `multiSlot`). Turning a flag off stops **new** submits only;
-existing multi-slot bookings and pinned parties keep their rules until they end.
+One gate function, used by submit, quote, `Payment/features` and startup:
 
-Activation guard: zinc refuses to start with `MultiSlotEnabled=true` unless `Booking:SlotAwareBuyerConfirmed=true`,
-which infra sets only once the tin release with `buyer.slotAware` is deployed in that landscape. Rolling tin back
-while multi-slot bookings are still waiting is a runbook step: first turn the flag off, let the waiting ones end.
+- `multiSlot` = `MultiSlotEnabled` AND `SlotAwareBuyerConfirmed` AND the existing `multiTripSubmit` gate (card on,
+  card bookings on, multi-trip submit on).
+- `partyTogether` = `PartyTogetherEnabled` AND `multiSlot`.
+- Startup fails if `MultiSlotEnabled` or `PartyTogetherEnabled` is true while `SlotAwareBuyerConfirmed` is false (a
+  config mistake should stop the deploy, not run half on).
+
+`Payment/features` adds `multiSlot`, `partyTogether` and `maxSlotsPerLine` (0 while off). Turning a flag off stops
+**new** submits only; existing feature rows keep their rules (reserve, pin, fence) until they end.
+
+Runbook (in the zinc PR's docs):
+
+1. Deploy zinc with all flags off; wait until every zinc replica runs it (old and new pods may overlap only while no
+   feature row can exist).
+2. Deploy tin; `buyer.slotAware: true`; confirm tin logs "slot-aware mode on" (capabilities seen).
+3. Set `SlotAwareBuyerConfirmed`, then the two flags.
+4. Rolling back tin or zinc: flags off, wait until no feature row is active (`GET Booking?multiSlot=true&active=true`
+   is empty), then roll back.
 
 ## 5. Tin changes
 
-| Where                           | Change                                                                                                                                                                                                                                    |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| config `buyer.slotAware` (bool) | Default false; staging true. Off = byte-for-byte today's calls.                                                                                                                                                                           |
-| `offer.go` `GET reserve`        | Adds `slotAware=true`.                                                                                                                                                                                                                    |
-| `offer.go` `POST buying`        | Adds `time=<hold's time>`. Before calling, asserts the returned booking accepts the hold's time; a mismatch is logged and the seat handed on.                                                                                             |
-| buyer, before KTMB Pay          | Calls `machine/paying/{id}?attemptId=` after `beginPayIntent`; on any failure withdraws the intent, does not Pay, releases the seat and reverts as for "failed before payment".                                                           |
-| `offer.go` hand-off codes       | 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases. |
-| CDC / reserver / differ         | No change: zinc's counts already merge every effective option into one row per slot.                                                                                                                                                      |
-| Recover DTO, park, complete     | No change: they carry the attempt time, which zinc wrote to `Time` at `buying`.                                                                                                                                                           |
-| SDK                             | `BookingPrincipalRes` gains `slotOptions`, `partyId`; new `paying` call (hand-edit + `pls sdk:gen` when a zinc is up).                                                                                                                    |
+| Where                           | Change                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| config `buyer.slotAware` (bool) | Default false; staging true. Off = byte-for-byte today's calls.                                                                                                                                                                                                                                                              |
+| mode switch                     | With `slotAware` on, tin reads `GET Booking/machine/capabilities` at start and every 5 min; slot-aware mode is on only while it reports `multiSlot` and `payFence`. Otherwise tin acts as old tin and releases the seat for any booking that carries `slotOptions`/`partyId`/`acceptedTimes` (fail closed). No 404 fallback. |
+| `offer.go` `GET reserve`        | Adds `slotAware=true` (slot-aware mode only).                                                                                                                                                                                                                                                                                |
+| `offer.go` `POST buying`        | Adds `time=<hold's time>`. Before calling, asserts `acceptedTimes` contains the hold's time; a mismatch is logged and the seat handed on. Reads `paymentAttemptId` for card **and** non-card feature rows and carries it on every later call.                                                                                |
+| buyer, before KTMB Pay          | Calls `machine/paying/{id}?attemptId=` after `beginPayIntent`. 2xx → Pay. Anything else (or no answer) → withdraw the intent, do **not** Pay, release the seat, `pay-not-sent`.                                                                                                                                              |
+| buyer, Pay refused by KTMB      | Known refusal (`revertPatterns`) → release the hold, `pay-rejected` (instead of today's force revert). Uncertain → park as today (`manual-intervention` for feature rows).                                                                                                                                                   |
+| recoverer                       | For a feature row with `PayStartedAt`: a definitive ticket-list miss is not enough; it parks the item (`manual-intervention`) instead of `recover-revert`. A found ticket completes it with the item's own `attemptId`.                                                                                                      |
+| `offer.go` hand-off codes       | 409 `booking_not_pending`, `slot_not_acceptable`, `party_pinned`, `slot_required` join the card codes as "offer the seat to the next booking" (exclude list + existing budget: 3 offers / 30 s / seat age 120 s). Anything else releases.                                                                                    |
+| CDC / reserver / differ         | No change: zinc's counts already merge every effective option into one row per slot.                                                                                                                                                                                                                                         |
+| SDK                             | `BookingPrincipalRes` gains `slotOptions`, `partyId`, `acceptedTimes`; new `paying`, `pay-rejected`, `pay-not-sent`, `capabilities` calls (hand-edit + `pls sdk:gen` when a zinc is up).                                                                                                                                     |
 
-Rollout order: zinc (flags off) → tin with `slotAware` (staging) → infra sets `SlotAwareBuyerConfirmed` and the flags
-(staging) → argon. New tin on old zinc: the extra params are ignored, `paying` 404s → tin treats 404 on `paying` as
-"fence not available" **only** when the booking has no `slotOptions`/`partyId` (old zinc has neither), and Pays as
-today.
+Rollout: see the runbook in §4.6.
 
 ## 6. Pricing
 
@@ -206,11 +248,11 @@ passenger is still its own booking (KTMB sells one passenger per hold today), li
   that same transaction under user → party → booking locks (§4.3). Other members' rows are not rewritten; their
   effective options become `{T}` through the shared `Accepts` predicate, so reserve, counts, queue position and
   `buying` all see the pin at once.
-- **Held while** any member is `Buying`, `Recovering`, `RequireManualIntervention` or `Completed` (a seat may exist or
-  does exist on T). `Terminated`, `Cancelled`, `Refunded` and `Duplicate` members do not hold it.
-- **Lifted** (`PinnedTime = NULL`) only inside a transition that ends an attempt ticketless (`revert`,
-  `recover-revert`, refund/cancel/duplicate of the pinning member) **and** leaves no member in a holding state —
-  checked under the party lock. Members then match all times again.
+- **Recomputed after every transition of any member** (not only the pinner), in the same transaction, under user →
+  party → booking locks: the pin stays while **any** member is `Buying`, `Recovering`, `RequireManualIntervention`,
+  `Completed`, or `Terminated` with its KTMB cancellation not yet confirmed (an open `BookingCancellations` row) — a
+  seat may exist on T. Otherwise it is lifted (`PinnedTime = NULL`) and members match all their times again.
+- A pin change emits a CDC event so tin's demand counts follow.
 - A `buying` for a member on another time while pinned → 409 `party_pinned`; tin hands the seat on. The card path
   re-checks the pin when adopting the authorisation and voids it on a lost race.
 - Honest limit: everyone who gets a seat is **on the same train**, but it is **not all-or-nothing**: if T sells out
@@ -277,7 +319,7 @@ What it needs, and why it is not in this build:
 **Zinc (unit + `ZINC_TEST_PG`):**
 
 - submit: alternatives accepted; `slots_price_differs`; `priority_unavailable` (submit and `prioritize`);
-  `duplicate_line` for overlapping cart lines (pairwise); `already_booked` against stored effective options, also
+  `duplicate_line` for overlapping cart lines (pairwise); `already_booked` against stored requested times (a pin never changes it), also
   from the legacy purchase; disjoint times allowed; flag off → `multi_slot_unavailable` / `party_unavailable`; max 3;
   `party_mismatch`; Idempotency-Key replay.
 - reserve: without `slotAware` multi-slot and party rows are invisible; with it `Accepts` matches; queue order mirrors
@@ -287,16 +329,24 @@ What it needs, and why it is not in this build:
 - **race:** two connections `buying` the same multi-slot booking on 08:30 and 09:00 at once → exactly one Buying, the
   other 409 `booking_not_pending`; card path: exactly one live charge, the loser's authorisation voided. 200 runs.
 - `buying` without `time` on a multi-slot/party row → `slot_required`; unaccepted `time` → `slot_not_acceptable`.
-- **pay fence:** `paying` then non-force `revert` → 409 `pay_started`, booking stays Buying; force revert without
-  `ticketlessConfirmed` refused; `recover-revert` clears `PayStartedAt`; `paying` for a stale attempt refused.
+- **pay fence:** `paying` then non-force `revert` → 409 `pay_started`, booking stays Buying; `recover-revert` of a
+  fenced feature row → 409; force revert without `ticketlessConfirmed` refused; `pay-rejected` / `pay-not-sent` need
+  the current attempt and clear the fence; `paying` for a stale attempt refused; `paying` racing a non-force revert
+  (two connections) → never both succeed.
+- **late proof:** `complete` with an older attempt id on a feature row → no completion, no void of the current charge,
+  booking parked `RequireManualIntervention` with the evidence.
+- attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
+- CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
 - party: pin on first buy; concurrent buys of two members on different times → one wins, other `party_pinned`
-  (wallet and card paths); pin held through Recovering / RMI / Completed; lifted only when no member holds it.
-- Payment/features gate matrix; activation guard refuses `MultiSlotEnabled` without `SlotAwareBuyerConfirmed`.
+  (card path, incl. the re-check at authorisation adoption); pin held through Recovering / RMI / Completed / Terminated-unconfirmed, recomputed after a non-pinner member changes; lifted only when no member holds it.
+- Payment/features gate matrix; startup refuses either flag without `SlotAwareBuyerConfirmed`; `PartyTogetherEnabled` alone never opens submit; with all flags off the submit/quote/booking JSON is byte-identical to today (snapshot).
 
-**Tin (`go test`):** offer loop with `slotAware` on/off (exact query params, byte-identical when off); accepted-time
-guard; `paying` called after the pay intent and before Pay, Pay skipped and seat released when it fails; new
-hand-off codes use the exclude list and offer budget.
+**Tin (`go test`):** offer loop with `slotAware` on/off (exact query params, byte-identical when off); capabilities
+mode switch (zinc without capabilities → old behaviour, feature rows released); accepted-time guard; `paying` called
+after the pay intent and before Pay, Pay skipped + `pay-not-sent` when it fails or times out; `pay-rejected` on a known
+KTMB refusal; recoverer parks a fenced feature row on a ticket-list miss instead of recycling; attempt id carried for
+non-card feature rows; new hand-off codes use the exclude list and offer budget.
 
 **Argon (vitest + Playwright, mock zinc):** time-chip sheet (max, disabled different-price chips, hidden past cutoff),
 summary copy, party switch pre-ticked for 2+ passengers, booking detail watching/bought states, admin column, en/ms/zh
