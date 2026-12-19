@@ -69,7 +69,9 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     await PgMigrate.Once(db);
     await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s
       .SetProperty(x => x.PassportGuard, true)
-      .SetProperty(x => x.PassportKeyId, MultiSlotLifecyclePostgresTests.Keyer.Identity));
+      .SetProperty(x => x.PassportKeyId, MultiSlotLifecyclePostgresTests.Keyer.Identity)
+      .SetProperty(x => x.PassportBackfillAt, DateTime.UtcNow)
+      .SetProperty(x => x.TicketBackfillAt, DateTime.UtcNow));
     var id = "ms_" + Guid.NewGuid().ToString("N");
     db.Users.Add(new UserData { Id = id, Username = id });
     db.Wallets.Add(new WalletData { Id = Guid.NewGuid(), UserId = id, Usable = 25 });
@@ -433,7 +435,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       return result;
     }
     public Task<Result<Guid>> CreateParty(string userId) => inner.CreateParty(userId);
-    public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId, StoredBookingSubmission response) =>
+    public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid? cardId, StoredBookingSubmission response) =>
       inner.Create(id, userId, key, cardId, response);
     public Task<Result<Unit>> Attach(Guid bookingId, Guid submissionId, bool priority, decimal fee) =>
       inner.Attach(bookingId, submissionId, priority, fee);
@@ -449,7 +451,8 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
   }
 
   private static SubmitService Service(MainDbContext db, IBookingSubmissionRepository? submissions = null,
-    Func<IBookingCreateCore, IBookingCreateCore>? decorateCreator = null)
+    Func<IBookingCreateCore, IBookingCreateCore>? decorateCreator = null,
+    Domain.PayNow.IPayNowOrderRepository? payNowOrders = null)
   {
     var rig = new BookingSubmitTests.Rig();
     var events = new Events();
@@ -464,11 +467,75 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       NullLogger<BookingService>.Instance, rig.Time);
     return new SubmitService(submissions ?? new BookingSubmissionRepository(db), decorateCreator?.Invoke(legacy) ?? legacy, repository,
       new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance), users,
-      rig.Costs, rig.Timings, rig.Schedules, rig.Settings, transaction, events, rig.Time);
+      rig.Costs, rig.Timings, rig.Schedules, rig.Settings, transaction, events, rig.Time, payNowOrders);
   }
 
   private static string Hash(BookingSubmitRequest request) =>
     Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+
+  private static Task<Result<Domain.PayNow.PayNowPayee?>> Payee() =>
+    Task.FromResult(((Domain.PayNow.PayNowPayee?)new Domain.PayNow.PayNowPayee("Tan Wei Ming", "+6591234567")).ToResult());
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task AnUnpaidPayNowOrderBlocksOverlappingFeatureAdmissionUntilItIsCancelled(bool paid)
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    var orders = new App.Modules.PayNow.Data.PayNowOrderRepository(db, TimeProvider.System,
+      NullLogger<App.Modules.PayNow.Data.PayNowOrderRepository>.Instance);
+    var service = Service(db, payNowOrders: orders);
+    var ordinary = new BookingSubmitRequest([Submitted(date, "P1", T(8))], "10");
+    var created = (await service.SubmitPayNow(user, "unpaid", "paynow:" + Hash(ordinary), ordinary,
+      null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var feature = new BookingSubmitRequest([Submitted(date, "P1", T(9), false, T(8))], "10");
+    var refused = await service.Submit(user, "overlap", Hash(feature), feature, null, 10, new SlotAdmission(true, true));
+    refused.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Lines.Single().Problems.Should().Contain("already_booked");
+    await using (var tx = await db.Database.BeginTransactionAsync())
+    {
+      if (paid)
+      {
+        (await orders.SetStatus(created.OrderId, Domain.PayNow.PayNowOrderStatus.Paid, DateTime.UtcNow, 10m)).IsSuccess().Should().BeTrue();
+        (await orders.ActivateBookings(created.OrderId)).Get().Should().ContainSingle();
+      }
+      else
+      {
+        (await orders.SetStatus(created.OrderId, Domain.PayNow.PayNowOrderStatus.Expired, DateTime.UtcNow)).IsSuccess().Should().BeTrue();
+        (await orders.CancelBookings(created.OrderId, DateTime.UtcNow)).Get().Should().Be(1);
+      }
+      await tx.CommitAsync();
+    }
+    if (!paid)
+      (await service.Submit(user, "released", Hash(feature), feature, null, 10, new SlotAdmission(true, true)))
+        .IsSuccess().Should().BeTrue("expiry released the unpaid passenger reservation");
+    var pending = await db.Bookings.AsNoTracking().Where(x => x.UserId == user && x.Status == (byte)BookStatus.Pending).ToListAsync();
+    pending.Should().ContainSingle("payment promotion never creates overlapping Pending requests");
+    (pending.Single().SlotOptions != null).Should().Be(!paid);
+  }
+
+  [Fact]
+  public async Task AFeatureBookingFirstRefusesAnOverlappingPayNowOrderBeforeAnyOrderIsCreated()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    var orders = new App.Modules.PayNow.Data.PayNowOrderRepository(db, TimeProvider.System,
+      NullLogger<App.Modules.PayNow.Data.PayNowOrderRepository>.Instance);
+    var service = Service(db, payNowOrders: orders);
+    var feature = new BookingSubmitRequest([Submitted(date, "P1", T(9), false, T(8))], "10");
+    (await service.Submit(user, "feature", Hash(feature), feature, null, 10, new SlotAdmission(true, true)))
+      .IsSuccess().Should().BeTrue();
+    var ordinary = new BookingSubmitRequest([Submitted(date, "P1", T(8))], "10");
+    var refused = await service.SubmitPayNow(user, "paynow", "paynow:" + Hash(ordinary), ordinary,
+      null, 10, Payee, TimeSpan.FromMinutes(10), "SGD");
+    refused.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Lines.Single().Problems.Should().Contain("already_booked");
+    (await db.PayNowOrders.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
+    (await db.Bookings.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(1);
+  }
 
   private static BookingSubmitLine Submitted(DateOnly date, string passport, TimeOnly time, bool together = false, params TimeOnly[] alternatives) =>
     BookingSubmitTests.Line(passport) with

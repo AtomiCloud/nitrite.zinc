@@ -39,7 +39,9 @@ internal sealed class PiiHost : IAsyncDisposable
     this.http = host.GetTestClient();
   }
 
-  public static async Task<PiiHost> Start(params object[] services)
+  public static Task<PiiHost> Start(params object[] services) => StartWithConfiguration(null, services);
+
+  public static async Task<PiiHost> StartWithConfiguration(Action<IServiceCollection>? configure, params object[] services)
   {
     var yaml = new ConfigurationBuilder()
       .AddYamlFile(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", "settings.yaml"))
@@ -94,6 +96,7 @@ internal sealed class PiiHost : IAsyncDisposable
             if (services.OfType<Domain.Pii.IPiiScopedAccessService>().FirstOrDefault() is { } scopedAccess)
               s.AddSingleton(scopedAccess);
             s.AddSingleton<IControllerActivator>(sp => new StubActivator(sp, services));
+            configure?.Invoke(s);
           })
           .Configure(a =>
           {

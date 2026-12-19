@@ -70,6 +70,8 @@ An un-keyed booking cannot take a passport lock, so it takes the train day exclu
 
 Everything from "Guard off" down is `CheckPassengerProtection`, which has no status rule: the pay grant (`machine/paying`) runs it again right before granting, so stale proof or another claim committed between the claim and the grant is caught.
 
+Unpaid PayNow orders create ordinary `AwaitingPayment` bookings. They hold the passenger in the same-account duplicate admission check, including requested-time overlap with a feature row in either arrival order. Expiry or cancellation releases that reservation. They are outside buy-time passport protection, demand counts and reserve reads until payment puts them in `Pending`; PayNow quotes and orders carrying alternatives or together lines are refused with `422 payment_method_unavailable`.
+
 The cutoff is `BookingSlotRules.IsOpen` with `Booking:SlotClosingBufferMinutes` (default 120, keep equal to tin `buffers.closing`).
 
 **Same passenger busy** looks at every other booking of that passenger (any account) on the same date and direction whose **requested** times overlap the claim's requested times. It refuses only when either side is a feature row; ordinary against ordinary is never refused. The other booking is busy when it:

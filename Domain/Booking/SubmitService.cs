@@ -32,9 +32,18 @@ public class SubmitService(
       : new BookingSubmitException(400, "too_many_lines", "Submit between 1 and 10 separate bookings");
 
   public Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
-    string[]? callerTokenRoles, int maxLines, bool payNow = false, SlotAdmission? slots = null) =>
-    Task.FromResult(ValidateCount(lines.Count, maxLines))
+    string[]? callerTokenRoles, int maxLines, bool payNow = false, SlotAdmission? slots = null)
+  {
+    if (payNow && lines.Any(l => l.IsFeature))
+      return Task.FromResult((Result<BookingLinesQuote>)new BookingSubmitException(422, "payment_method_unavailable",
+        "Multi-slot and together bookings require the saved card"));
+    return Task.FromResult(ValidateCount(lines.Count, maxLines))
       .ThenAwait(_ => this.Evaluate(userId, lines, callerTokenRoles, payNow ? SlotAdmission.Off : slots ?? SlotAdmission.Off, null, payNow));
+  }
+
+  public Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
+    string[]? callerTokenRoles, int maxLines, SlotAdmission? slots) =>
+    this.Quote(userId, lines, callerTokenRoles, maxLines, false, slots);
 
   public async Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Func<Task<Result<Domain.PayNow.PayNowPayee?>>> payee,
@@ -59,6 +68,9 @@ public class SubmitService(
         return Replayed(stored, requestHash)
           .Then(r => new PayNowSubmitted(r.Deserialize<BookingSubmitResponse>()!.SubmissionId, false), Errors.MapNone);
 
+      if (request.Lines.Any(l => l.IsFeature))
+        return new BookingSubmitException(422, "payment_method_unavailable", "Multi-slot and together bookings require the saved card");
+
       // a NEW order needs somewhere to send refunds; read only now (a replay keeps the payee snapshotted on its
       // order, and never depends on the profile, nor on reading it)
       var profile = await payee();
@@ -75,7 +87,7 @@ public class SubmitService(
 
       var locked = await submissions.LockSlots(request.Lines);
       if (locked.IsFailure()) return locked.FailureOrDefault()!;
-      var quoted = await this.Evaluate(userId, request.Lines, callerTokenRoles, null, payNow: true);
+      var quoted = await this.Evaluate(userId, request.Lines, callerTokenRoles, SlotAdmission.Off, payNow: true);
       if (quoted.IsFailure()) return quoted.FailureOrDefault()!;
       var quote = quoted.Get();
       if (quote.Lines.Any(l => l.Problems.Count > 0))

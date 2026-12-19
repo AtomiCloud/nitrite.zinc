@@ -158,6 +158,61 @@ public class MultiSlotSafetyPostgresTests
   }
 
   [Fact]
+  public async Task AwaitingPayNowHoldsDuplicateAdmissionButNotAPassportClaimAndItsLedgerCanBeBackfilled()
+  {
+    if (Conn == null) return;
+    await using var db = MultiSlotLifecyclePostgresTests.NewDb();
+    await MultiSlotLifecyclePostgresTests.GuardOn(db);
+    try
+    {
+      var unpaid = await MultiSlotLifecyclePostgresTests.Seed(db, feature: false, status: BookStatus.AwaitingPayment);
+      unpaid.PaymentMethod = (byte)PaymentMethod.PayNow;
+      (await db.Transactions.SingleAsync(x => x.Id == unpaid.TransactionId)).TransactionType = 17;
+      await db.SaveChangesAsync();
+      var featureLine = unpaid.ToRecord() with { SlotOptions = [unpaid.Time, MultiSlotLifecyclePostgresTests.Late] };
+      (await BookingSlots.ActiveBookings(db, unpaid.UserId, unpaid.ToRecord())).Should().Be(1,
+        "ordinary PayNow duplicate reservations retain main's existing behavior");
+      (await BookingSlots.ActiveBookings(db, unpaid.UserId, featureLine)).Should().Be(1,
+        "the unpaid order holds the passenger against an overlapping multi-slot submission");
+      await db.Bookings.Where(x => x.Id == unpaid.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.Cancelled));
+      (await BookingSlots.ActiveBookings(db, unpaid.UserId, featureLine)).Should().Be(0,
+        "an expired or cancelled unpaid order no longer holds the passenger");
+      await db.Bookings.Where(x => x.Id == unpaid.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.AwaitingPayment));
+      var candidate = await MultiSlotLifecyclePostgresTests.Seed(db, unpaid.Passenger.PassportNumber, unpaid.Date);
+      var repo = MultiSlotLifecyclePostgresTests.Repo(db);
+      await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+      {
+        await BookingMultiSlotSafety.Lock(db, candidate.Id);
+        (await BookingMultiSlotSafety.CheckClaim(db, candidate, candidate.Time, DateTimeOffset.UtcNow)).IsSuccess().Should().BeTrue();
+        await tx.CommitAsync();
+      }
+      var safety = new MultiSlotSafetyService(db, MultiSlotLifecyclePostgresTests.Keyer, NullLogger<MultiSlotSafetyService>.Instance);
+      (await safety.Drain(DateTimeOffset.UtcNow, int.MaxValue)).Should().NotContain(x => x.Id == unpaid.Id);
+      await db.Bookings.Where(x => x.Id == unpaid.Id).ExecuteUpdateAsync(s => s
+        .SetProperty(x => x.Status, (byte)BookStatus.Buying).SetProperty(x => x.LastBuyingAt, DateTime.UtcNow));
+      (await BookingSlots.ActiveBookings(db, unpaid.UserId, featureLine)).Should().Be(1);
+      await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+      {
+        await BookingMultiSlotSafety.Lock(db, candidate.Id);
+        Code(await BookingMultiSlotSafety.CheckClaim(db, candidate, candidate.Time, DateTimeOffset.UtcNow))
+          .Should().Be("passenger_busy");
+        await tx.CommitAsync();
+      }
+      // Even an unexpected identifier-bearing AwaitingPayment row remains
+      // covered by the conservative legacy ownership backfill.
+      var bookingNo = "paynow-backfill-" + Guid.NewGuid().ToString("N");
+      await db.Bookings.Where(x => x.Id == unpaid.Id).ExecuteUpdateAsync(s => s
+        .SetProperty(x => x.Status, (byte)BookStatus.AwaitingPayment)
+        .SetProperty(x => x.BookingNo, bookingNo).SetProperty(x => x.TicketNo, "ticket"));
+      await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportGuard, false));
+      (await safety.BackfillTickets(DateTimeOffset.UtcNow)).IsSuccess().Should().BeTrue();
+      (await db.KtmbTickets.AsNoTracking().AnyAsync(x => x.BookingId == unpaid.Id
+        && x.BookingNumber == bookingNo && x.TicketNumber == "ticket")).Should().BeTrue();
+    }
+    finally { await SetGuard(false); }
+  }
+
+  [Fact]
   public async Task AGrantRechecksTheClockAfterThePassengerProtectionQueries()
   {
     if (Conn == null) return;

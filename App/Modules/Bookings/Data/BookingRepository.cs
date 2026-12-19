@@ -494,7 +494,7 @@ public partial class BookingRepository(
         if (!guard.On || BookingMultiSlotSafety.EffectiveKey(data, guard) == null
           || readiness.PassportBackfillAt == null || readiness.TicketBackfillAt == null)
           return new BookingSubmitException(422, "multi_slot_unavailable", "The passenger protection gate changed; quote again");
-        if (paymentMethod != PaymentMethod.Card)
+        if (paymentMethod != PaymentMethod.Card || initialStatus == BookStatus.AwaitingPayment)
           return new BookingSubmitException(422, "payment_method_unavailable", "Feature bookings require the saved card");
         var timing = BookingPurchaseTiming.Validate(record, (safetyClock ?? TimeProvider.System).GetUtcNow());
         if (timing.IsFailure()) return timing.FailureOrDefault()!;

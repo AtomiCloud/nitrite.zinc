@@ -193,6 +193,30 @@ public class BookingMultiSlotReadsPostgresTests
   // ---- reserve ----
 
   [Fact]
+  public async Task AnUnpaidPayNowBookingHasNoFeatureFieldsDemandOrReserveUntilPaid()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = await UniqueDate(db);
+    var id = await NewBooking(db, user, date, T0830, status: BookStatus.AwaitingPayment, method: PaymentMethod.PayNow);
+    var row = await db.Bookings.SingleAsync(x => x.Id == id);
+    row.SlotOptions.Should().BeNull();
+    row.PartyId.Should().BeNull();
+    row.ToPrincipal().AcceptedTimes.Should().BeNull();
+    (await Counts(date, null)).Should().BeEmpty();
+    (await Reserve(date, T0830, false)).Should().BeNull();
+    (await Reserve(date, T0830, true)).Should().BeNull();
+    var queue = (await Repo(db).QueuePosition(user.UserId, id)).Get()!;
+    queue.Status.Should().Be(BookStatus.AwaitingPayment);
+    queue.Position.Should().BeNull();
+    queue.Slots.Should().BeNull();
+    await db.Bookings.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.Pending));
+    (await Counts(date, null)).Should().ContainSingle().Which.TicketsNeeded.Should().Be(1);
+    (await Reserve(date, T0830, true)).Should().Be(id);
+  }
+
+  [Fact]
   public async Task Reserve_without_slot_aware_never_offers_a_multi_slot_or_party_booking()
   {
     if (Conn == null)
