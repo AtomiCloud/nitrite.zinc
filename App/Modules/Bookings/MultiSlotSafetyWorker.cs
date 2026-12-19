@@ -16,6 +16,8 @@ public class MultiSlotSafetyWorker(
 {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
+    if (stoppingToken.IsCancellationRequested)
+      return;
     await Task.Yield();
     using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.Value.SafetySweepMinutes));
     do

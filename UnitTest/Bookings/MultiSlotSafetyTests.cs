@@ -39,7 +39,8 @@ public class MultiSlotSafetyTests
     using var worker = new MultiSlotSafetyWorker(scopes, Options.Create(new BookingOption()), TimeProvider.System,
       NullLogger<MultiSlotSafetyWorker>.Instance);
     await worker.StartAsync(cancelled.Token);
-    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+    worker.ExecuteTask.Should().NotBeNull();
+    worker.ExecuteTask!.IsCompletedSuccessfully.Should().BeTrue();
     scopes.Calls.Should().Be(0);
   }
 
