@@ -6,6 +6,7 @@ using App.Modules.Invoices.Data;
 using App.Modules.Milestones.Data;
 using App.Modules.Passengers.Data;
 using App.Modules.Payments.Data;
+using App.Modules.PayNow.Data;
 using App.Modules.Pii.Data;
 using App.Modules.Schedules.Data;
 using App.Modules.Timings.Data;
@@ -81,6 +82,8 @@ public class MainDbContext(
   public DbSet<TransactionData> Transactions { get; set; }
 
   public DbSet<UserData> Users { get; set; }
+
+  public DbSet<PayNowProfileData> PayNowProfiles { get; set; }
 
   public DbSet<PassengerData> Passengers { get; set; }
 
@@ -170,6 +173,10 @@ public class MainDbContext(
     user.Property(x => x.EmailNotifications).HasDefaultValue(true);
     // existing users have NOT opted in to marketing
     user.Property(x => x.MarketingConsent).HasDefaultValue(false);
+
+    // one PayNow payout profile per user; it goes with the user row
+    var payNowProfile = modelBuilder.Entity<PayNowProfileData>();
+    payNowProfile.HasOne<UserData>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
 
     var passenger = modelBuilder.Entity<PassengerData>();
     passenger.HasIndex(x => new { x.UserId, x.PassportNumber }).IsUnique();

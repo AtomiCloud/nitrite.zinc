@@ -61,3 +61,10 @@ public record SetEmailNotificationsReq(bool Enabled);
 public record SetMarketingConsentReq(bool Enabled);
 
 public record UserRes(UserPrincipalRes Principal, WalletPrincipalRes Wallet);
+
+// PayNow payout profile — the PINNED wire contract argon builds against.
+// PUT body: { legalName, phone }. Response: { legalName, phone, updatedAt, masked }.
+// The owner gets the real values (masked=false); staff only a masked view (masked=true).
+public record SetPayNowProfileReq(string LegalName, string Phone);
+
+public record PayNowProfileRes(string LegalName, string Phone, DateTime UpdatedAt, bool Masked);

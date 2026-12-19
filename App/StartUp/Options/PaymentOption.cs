@@ -12,6 +12,9 @@ public class PaymentOption
 
   public WalletOption Wallet { get; set; } = new();
 
+  // PayNow at buy: the user's payout profile now, PayNow bookings and auto-refunds in later steps
+  public PayNowOption PayNow { get; set; } = new();
+
   public const string CardTokenKeyMessage =
     "Payment:Card:EmailTokenKey must be at least 16 characters when Payment:Card:Enabled is true";
 
@@ -23,6 +26,11 @@ public class PaymentOption
     "Payment:Card:Enabled requires Payment:Airwallex:Enabled (cards are saved and charged through Airwallex)";
 
   public static bool CardHasProvider(PaymentOption o) => !o.Card.Enabled || o.Airwallex.Enabled;
+
+  public const string PayNowNeedsAirwallexMessage =
+    "Payment:PayNow:Enabled requires Payment:Airwallex:Enabled (PayNow is collected and refunded through Airwallex)";
+
+  public static bool PayNowHasProvider(PaymentOption o) => !o.PayNow.Enabled || o.Airwallex.Enabled;
 }
 
 public class AirwallexOption : IValidatableObject
@@ -135,4 +143,22 @@ public class WalletOption
 
   // paying for a booking from the wallet, for non-admins
   public bool PurchaseEnabled { get; set; } = false;
+}
+
+// PayNow-at-buy settings. Everything defaults OFF: a disabled flag makes its endpoints answer 404
+// "Feature disabled" even for direct API calls.
+public class PayNowOption
+{
+  // PayNow payout profile (GET/PUT/DELETE User/{id}/paynow); requires Payment:Airwallex:Enabled
+  public bool Enabled { get; set; } = false;
+
+  // ROLLOUT GATE for PAYING A BOOKING with PayNow, separate from Enabled
+  public bool BookingsEnabled { get; set; } = false;
+
+  // refunds of PayNow-paid bookings are sent automatically to the payout profile
+  public bool AutoRefundEnabled { get; set; } = false;
+
+  // minutes a PayNow order stays payable
+  [Range(1, 120)]
+  public int OrderTtlMinutes { get; set; } = 10;
 }

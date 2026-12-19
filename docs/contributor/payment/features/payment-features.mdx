@@ -1,6 +1,6 @@
 ---
 title: 'Payment features'
-description: 'Settings that switch wallet top-up, withdrawal and purchase, and the card feature'
+description: 'Settings that switch wallet top-up, withdrawal and purchase, and the card and PayNow features'
 date: 2026-12-14
 status: stable
 tags: [payment, settings, feature-flags]
@@ -10,7 +10,7 @@ surfaces:
   - ../surfaces/payment-endpoints.mdx
 ---
 
-`GET Payment/features` is anonymous and returns four booleans the site uses to show or hide screens: `CardEnabled`, `WalletTopUp`, `WalletWithdrawal`, `WalletPurchase`. Code: `App/Modules/Payments/PaymentFeatures.cs`.
+`GET Payment/features` is anonymous and returns booleans the site uses to show or hide screens: `CardEnabled`, `WalletTopUp`, `WalletWithdrawal`, `WalletPurchase`, `CardBookings`, `PayNowEnabled` (= `Payment:PayNow:Enabled`) and `PayNowBookings` (= `PayNow:Enabled` and `PayNow:BookingsEnabled`). Code: `App/Modules/Payments/PaymentFeatures.cs`.
 
 | Switch                             | Guards                                                                                  |
 | ---------------------------------- | --------------------------------------------------------------------------------------- |
@@ -18,5 +18,7 @@ surfaces:
 | `Payment:Wallet:WithdrawalEnabled` | `POST Withdrawal/{userId}`                                                              |
 | `Payment:Wallet:PurchaseEnabled`   | Paying a [booking](../../booking/features/purchase.mdx) or a paid boost from the wallet |
 | `Payment:Card:Enabled`             | Card setup and checkout (card work, not described here)                                 |
+| `Payment:PayNow:Enabled`           | The [PayNow payout profile](./paynow-profile.mdx) endpoints                             |
+| `Payment:PayNow:BookingsEnabled`   | Paying a booking with PayNow (also needs `PayNow:Enabled`)                              |
 
 A switched-off feature is a 404 `EntityNotFound` ("Feature disabled"), the same as a route that does not exist. Wallet purchase is the one exception: admins may still make assisted purchases whatever the switch says.

@@ -1,6 +1,8 @@
 using App.Modules.Common;
 using App.Modules.Wallets.API.V1;
 using App.Utility;
+using Domain.PayNow;
+using Domain.Pii;
 using Domain.User;
 
 namespace App.Modules.Users.API.V1;
@@ -18,6 +20,12 @@ public static class UserMapper
 
   public static PartnerUserRes ToRes(this PartnerUser user) =>
     new(user.Id, user.Username, user.Email);
+
+  // the owner sees the stored (normalised) values; staff a masked view that says so
+  public static PayNowProfileRes ToRes(this PayNowProfile p, bool masked) =>
+    masked
+      ? new(PiiMask.PayNowName(p.LegalName), PiiMask.PayNowPhone(p.Phone), p.UpdatedAt, true)
+      : new(p.LegalName, p.Phone, p.UpdatedAt, false);
 
   public static UserWipeRes ToRes(this UserWipe wipe) => new(wipe.Id, wipe.WipedAt);
 

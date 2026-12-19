@@ -34,7 +34,8 @@ public static class PiiMapper
           ticketLinks.GetValueOrDefault(b.BookingId)
         ))
         .ToArray(),
-      r.BookingsTruncated
+      r.BookingsTruncated,
+      r.PayNow == null ? null : new RevealedPayNowRes(r.PayNow.LegalName, r.PayNow.Phone, r.PayNow.UpdatedAt)
     );
 
   public static PiiAuditRowRes ToRes(this PiiRevealAudit a) =>

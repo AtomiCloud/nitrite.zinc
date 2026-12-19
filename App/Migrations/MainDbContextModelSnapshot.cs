@@ -1148,6 +1148,32 @@ namespace App.Migrations
                     b.ToTable("Passengers");
                 });
 
+            modelBuilder.Entity("App.Modules.PayNow.Data.PayNowProfileData", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("LegalName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("legal_name");
+
+                    b.Property<string>("Phone")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("phone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("user_paynow_profiles");
+                });
+
             modelBuilder.Entity("App.Modules.Payments.Data.GatewayFeeData", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2205,6 +2231,15 @@ namespace App.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("App.Modules.PayNow.Data.PayNowProfileData", b =>
+                {
+                    b.HasOne("App.Modules.Users.Data.UserData", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("App.Modules.Payments.Data.PaymentData", b =>

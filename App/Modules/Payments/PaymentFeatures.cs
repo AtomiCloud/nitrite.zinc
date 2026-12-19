@@ -12,7 +12,9 @@ public record PaymentFeaturesRes(
   bool WalletTopUp,
   bool WalletWithdrawal,
   bool WalletPurchase,
-  bool CardBookings = false
+  bool CardBookings = false,
+  bool PayNowEnabled = false,
+  bool PayNowBookings = false
 );
 
 public static class PaymentFeatures
@@ -22,6 +24,8 @@ public static class PaymentFeatures
   public const string Purchase = "wallet.purchase";
   public const string Card = "card";
   public const string CardBookings = "card.bookings";
+  public const string PayNow = "paynow";
+  public const string PayNowBookings = "paynow.bookings";
 
   public static PaymentFeaturesRes ToRes(this PaymentOption o) =>
     new(
@@ -29,7 +33,9 @@ public static class PaymentFeatures
       o.Wallet.TopUpEnabled,
       o.Wallet.WithdrawalEnabled,
       o.Wallet.PurchaseEnabled,
-      o.Card.Enabled && o.Card.BookingsEnabled
+      o.Card.Enabled && o.Card.BookingsEnabled,
+      o.PayNow.Enabled,
+      o.PayNow.Enabled && o.PayNow.BookingsEnabled
     );
 
   // A switched-off feature is a 404 "Feature disabled" (EntityNotFound maps to
@@ -46,6 +52,9 @@ public static class PaymentFeatures
 
   public static Result<Unit> RequireWithdrawal(PaymentOption o) =>
     Require(o.Wallet.WithdrawalEnabled, Withdrawal);
+
+  // the PayNow payout profile (GET/PUT/DELETE User/{id}/paynow)
+  public static Result<Unit> RequirePayNow(PaymentOption o) => Require(o.PayNow.Enabled, PayNow);
 
   // wallet purchase is for admins (assisted purchases) whatever the flag says
   public static Result<Unit> RequireWalletPurchase(PaymentOption o, bool isAdmin) =>

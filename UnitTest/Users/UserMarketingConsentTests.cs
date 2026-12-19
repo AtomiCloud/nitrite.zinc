@@ -344,7 +344,7 @@ public class UserMarketingConsentTests
     string[] roles,
     IUserService service
   ) =>
-    new(service, null!, null!, null!, null!, null!, null!, new FakeAuthHelper(roles))
+    new(service, null!, null!, null!, null!, null!, null!, null!, null!, new FakeAuthHelper(roles))
     {
       ControllerContext = new ControllerContext
       {

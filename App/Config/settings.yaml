@@ -228,6 +228,13 @@ Payment:
     BookingsEnabled: false # card BOOKINGS rollout gate (separate from Enabled = saving cards); keep off until WP6/WP7/WP8
     DeclineEmailWindowHours: 6 # at most one card-declined email per user per this many hours
     # EmailTokenKey: secret HMAC key of that link (16+ chars), required when Card.Enabled. Never commit a real one.
+  # PayNow at buy: payout profile (legal name + SG mobile) first, PayNow bookings + auto-refund later.
+  # Everything is OFF by default; Enabled requires Airwallex.Enabled.
+  PayNow:
+    Enabled: false # GET/PUT/DELETE User/{id}/paynow (the payout profile)
+    BookingsEnabled: false # PayNow BOOKINGS rollout gate (separate from Enabled)
+    AutoRefundEnabled: false # refund PayNow-paid bookings automatically to the profile
+    OrderTtlMinutes: 10 # minutes a PayNow order stays payable
   # SnatcherSeal is CARD-ONLY: the wallet paths default OFF (404 even for direct calls; admin wallet
   # tools are unaffected) and card stays OFF until an environment turns it on (see settings.local.yaml).
   Wallet:

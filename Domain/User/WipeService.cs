@@ -28,7 +28,8 @@ public class UserWipeService(
   Domain.Card.ICardWipeGuard? cardGuard = null,
   ITicketDeletionJobs? ticketJobs = null,
   ILogtoUserDeletionJobs? logtoJobs = null,
-  TimeSpan? logtoDrainBudget = null
+  TimeSpan? logtoDrainBudget = null,
+  Domain.PayNow.IPayNowProfileRepository? payNowProfiles = null
 ) : IUserWipeService
 {
   public static readonly TimeSpan DefaultLogtoDrainBudget = TimeSpan.FromSeconds(10);
@@ -111,6 +112,8 @@ public class UserWipeService(
           // iff the erasure commits (always queued; nothing calls Logto while the feature flag is off)
           .ThenAwait(_ => logtoJobs?.Enqueue(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => passengerRepo.DeleteByUser(userId))
+          // the PayNow payout target (legal name + phone) is personal data: gone with the erasure
+          .ThenAwait(_ => payNowProfiles?.Delete(userId) ?? Task.FromResult(new Result<Unit>(new Unit())))
           .ThenAwait(_ => bookingRepo.WipePersonalData(userId))
           .ThenAwait(_ => userRepo.Wipe(userId, wipedById))
           // the row was read above; vanishing mid-transaction is a hard fault

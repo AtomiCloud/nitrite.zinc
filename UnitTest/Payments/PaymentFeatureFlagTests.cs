@@ -271,7 +271,7 @@ public class PaymentFeatureFlagTests
     );
     json.Should()
       .Be(
-        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":false}"
+        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":false,\"payNowEnabled\":false,\"payNowBookings\":false}"
       );
   }
 

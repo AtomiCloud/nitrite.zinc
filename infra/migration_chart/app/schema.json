@@ -1340,6 +1340,9 @@
         },
         "Wallet": {
           "$ref": "#/definitions/Payment/definitions/WalletOption"
+        },
+        "PayNow": {
+          "$ref": "#/definitions/Payment/definitions/PayNowOption"
         }
       },
       "definitions": {
@@ -1412,6 +1415,27 @@
             },
             "PurchaseEnabled": {
               "type": "boolean"
+            }
+          }
+        },
+        "PayNowOption": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "Enabled": {
+              "type": "boolean"
+            },
+            "BookingsEnabled": {
+              "type": "boolean"
+            },
+            "AutoRefundEnabled": {
+              "type": "boolean"
+            },
+            "OrderTtlMinutes": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 120,
+              "minimum": 1
             }
           }
         },

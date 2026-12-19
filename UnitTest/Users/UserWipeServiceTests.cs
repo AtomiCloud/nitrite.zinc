@@ -71,7 +71,8 @@ public class UserWipeServiceTests
     List<string>? sharedCalls = null,
     ILogtoUserDeletionJobs? logtoJobs = null,
     ITransactionManager? tx = null,
-    bool passengersFail = false
+    bool passengersFail = false,
+    Domain.PayNow.IPayNowProfileRepository? payNow = null
   )
   {
     var calls = sharedCalls ?? new List<string>();
@@ -89,7 +90,9 @@ public class UserWipeServiceTests
       tx ?? new PassThroughTransactionManager(),
       guard,
       jobs,
-      logtoJobs
+      logtoJobs,
+      null,
+      payNow
     );
     return (service, users, passengers, bookings, storage, withdrawals, calls);
   }
@@ -141,6 +144,49 @@ public class UserWipeServiceTests
     result.IsSuccess().Should().BeTrue();
     guard.Calls.Should().Be(1);
     bookings.WipedUsers.Should().ContainSingle();
+  }
+
+  // the PayNow payout target (legal name + phone) is erased with the rest of the personal data, inside
+  // the erasure transaction, before the user row is anonymized
+  [Fact]
+  public async Task Wipe_deletes_the_paynow_profile_inside_the_erasure()
+  {
+    var calls = new List<string>();
+    var profiles = new FakePayNowProfiles(calls);
+    var (service, _, _, _, _, _, _) = Make(UserWith(), sharedCalls: calls, payNow: profiles);
+
+    var result = await service.Wipe(UserId, AdminId);
+
+    result.IsSuccess().Should().BeTrue();
+    profiles.DeletedUsers.Should().Equal(UserId);
+    calls.Should().ContainInOrder(
+      $"passengers.DeleteByUser:{UserId}",
+      $"paynow.Delete:{UserId}",
+      $"bookings.WipePersonalData:{UserId}",
+      $"users.Wipe:{UserId}"
+    );
+  }
+
+  [Fact]
+  public async Task A_failed_paynow_delete_fails_the_wipe_and_the_user_is_not_anonymized()
+  {
+    var calls = new List<string>();
+    var profiles = new FakePayNowProfiles(calls, fails: true);
+    var (service, users, _, bookings, _, _, _) = Make(UserWith(), sharedCalls: calls, payNow: profiles);
+
+    var result = await service.Wipe(UserId, AdminId);
+
+    result.IsFailure().Should().BeTrue();
+    users.WipeCalls.Should().BeEmpty();
+    bookings.WipedUsers.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task Wipe_without_a_paynow_repository_still_works()
+  {
+    var (service, _, _, _, _, _, _) = Make(UserWith());
+
+    (await service.Wipe(UserId, AdminId)).IsSuccess().Should().BeTrue();
   }
 
   [Fact]
@@ -692,6 +738,25 @@ public class UserWipeServiceTests
       throw new NotImplementedException();
 
     public Task<Result<Unit?>> Delete(string id) => throw new NotImplementedException();
+  }
+
+  private sealed class FakePayNowProfiles(List<string> calls, bool fails = false) : Domain.PayNow.IPayNowProfileRepository
+  {
+    public List<string> DeletedUsers { get; } = [];
+
+    public Task<Result<Unit>> Delete(string userId)
+    {
+      calls.Add($"paynow.Delete:{userId}");
+      if (fails)
+        return Task.FromResult((Result<Unit>)new ApplicationException("db down"));
+      this.DeletedUsers.Add(userId);
+      return Task.FromResult((Result<Unit>)new Unit());
+    }
+
+    public Task<Result<Domain.PayNow.PayNowProfile?>> Get(string userId) => throw new NotImplementedException();
+
+    public Task<Result<Domain.PayNow.PayNowProfile>> Upsert(string userId, string legalName, string phone) =>
+      throw new NotImplementedException();
   }
 
   private sealed class FakePassengerRepository(List<string> calls, bool fails = false) : IPassengerRepository

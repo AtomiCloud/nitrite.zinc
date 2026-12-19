@@ -125,6 +125,22 @@ public static class PiiMask
       + string.Concat(chars.Skip(chars.Length - keepTail));
   }
 
+  // A PayNow payout profile name for staff: every word keeps its first character and then two
+  // stars, whatever its length (so the length is not leaked): 'Tan Wei Ming' -> 'T** W** M**'.
+  public static string PayNowName(string? value)
+  {
+    var words = Words(value);
+    return string.Join(' ', words.Select(w => Elements(w)[0] + "**"));
+  }
+
+  // A PayNow payout profile phone for staff: only the last four digits stay:
+  // '+6591234567' -> '+65 ****4567'. Fewer than four digits show none.
+  public static string PayNowPhone(string? value)
+  {
+    var digits = new string((value ?? string.Empty).Where(char.IsAsciiDigit).ToArray());
+    return "+65 ****" + (digits.Length >= 4 ? digits[^4..] : string.Empty);
+  }
+
   private static string Stars(int count) => new(Star, Math.Max(count, 0));
 
   private static string[] Words(string? value) =>

@@ -38,6 +38,9 @@ internal static class ReviewedMembers
     "WithdrawalExportRow.ReceiptUrl",
     "WithdrawalExportRow.UserEmail",
     "WithdrawalRecordRes.PayNowNumber",
+    // the owner reads their own; staff get PiiMask.PayNowName / PayNowPhone with masked=true (the controller decides)
+    "PayNowProfileRes.LegalName",
+    "PayNowProfileRes.Phone",
     "WithdrawalRefundRes.AcquirerReferenceNumber",
     "WithdrawalRefundRes.GatewayStatus",
     "WithdrawalRefundRes.LastError",
@@ -62,6 +65,8 @@ internal static class ReviewedMembers
     // delivered only through an audited reveal door (deliberately raw)
     "BookingPiiAccessRes.TicketLink",
     "PayoutDetailsRes.PayNowNumber",
+    "RevealedPayNowRes.LegalName",
+    "RevealedPayNowRes.Phone",
     "PiiRevealRes.Email",
     "RevealedBookingPassengerRes.FullName",
     "RevealedBookingPassengerRes.PassportNumber",

@@ -1,0 +1,35 @@
+---
+title: 'PayNow profile endpoints'
+description: 'GET, PUT and DELETE api/v1/User/{id}/paynow'
+date: 2026-12-19
+status: stable
+type: api
+method: PUT
+path: /api/v1/User/{id}/paynow
+tags: [payment, paynow, users]
+related:
+  - ../features/paynow-profile.mdx
+---
+
+All three need `Payment:PayNow:Enabled` (404 "Feature disabled" otherwise) and an authenticated caller. Code: `App/Modules/Users/API/V1/UserController.cs`.
+
+| Route                      | Who                       | Result                                                  |
+| -------------------------- | ------------------------- | ------------------------------------------------------- |
+| `GET /User/{id}/paynow`    | The owner, or admin staff | 200 profile, 404 when none, 403 for anyone else         |
+| `PUT /User/{id}/paynow`    | The owner only            | 200 profile (unmasked), 400 field errors, 403 otherwise |
+| `DELETE /User/{id}/paynow` | The owner only            | 204 (also when there was none), 403 otherwise           |
+
+`PUT` body and every 200 response:
+
+```json
+{ "legalName": "Tan Wei Ming", "phone": "+6591234567", "updatedAt": "2026-12-19T06:00:00Z", "masked": false }
+```
+
+The body has only `legalName` and `phone`. A 400 carries field errors:
+
+- `phone`: "Enter a Singapore mobile number (8 digits, starts with 8 or 9)"
+- `legalName`: "Enter your full legal name as shown on your bank account"
+
+Staff reads return `masked: true` with `T** W** M**` and `+65 ****4567` style values. Rules and normalisation: [PayNow payout profile](../features/paynow-profile.mdx).
+
+`GET Payment/features` gains `payNowEnabled` and `payNowBookings` (see [payment features](../features/payment-features.mdx)).

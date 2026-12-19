@@ -181,7 +181,8 @@ public static class OptionsExtensions
         "Payment:Airwallex endpoint must match HttpClient:Airwallex and be sandbox/local (see AirwallexEndpointPolicy)"
       )
       .Validate(PaymentOption.CardTokenKeyIsSet, PaymentOption.CardTokenKeyMessage)
-      .Validate(PaymentOption.CardHasProvider, PaymentOption.CardNeedsAirwallexMessage);
+      .Validate(PaymentOption.CardHasProvider, PaymentOption.CardNeedsAirwallexMessage)
+      .Validate(PaymentOption.PayNowHasProvider, PaymentOption.PayNowNeedsAirwallexMessage);
 
     // Register Terminator Options
     services.RegisterOption<TerminatorOption>(TerminatorOption.Key);

@@ -1,4 +1,5 @@
 using App.Utility;
+using Domain.PayNow;
 using FluentValidation;
 
 namespace App.Modules.Users.API.V1;
@@ -36,5 +37,18 @@ public class PartnerPnlQueryReqValidator : AbstractValidator<PartnerPnlQueryReq>
   {
     this.RuleFor(x => x.After).NullableDateValid();
     this.RuleFor(x => x.Before).NullableDateValid();
+  }
+}
+
+public class SetPayNowProfileReqValidator : AbstractValidator<SetPayNowProfileReq>
+{
+  public SetPayNowProfileReqValidator()
+  {
+    this.RuleFor(x => x.LegalName)
+      .Must(x => PayNowLegalName.Normalize(x) != null)
+      .WithMessage(PayNowLegalName.Message);
+    this.RuleFor(x => x.Phone)
+      .Must(x => PayNowPhone.Normalize(x) != null)
+      .WithMessage(PayNowPhone.Message);
   }
 }
