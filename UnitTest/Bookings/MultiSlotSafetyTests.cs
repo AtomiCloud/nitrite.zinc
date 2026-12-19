@@ -236,7 +236,7 @@ public class MultiSlotSafetyTests
     var res = new PaymentFeaturesRes(true, true, false, false, true);
     JsonSerializer.Serialize(res.WithSlots(SlotAdmission.Off), Web)
       .Should().Be(
-        "{\"cardEnabled\":true,\"walletTopUp\":true,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":true,\"payNowEnabled\":false,\"payNowBookings\":false}");
+        "{\"cardEnabled\":true,\"walletTopUp\":true,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":true,\"payNowEnabled\":false,\"payNowBookings\":false,\"multiTripSubmit\":false,\"maxLinesPerSubmit\":0}");
   }
 
   [Fact]

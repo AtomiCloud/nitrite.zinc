@@ -474,6 +474,30 @@ public class PaymentFeatureFlagTests
       .Which.Should().Match<PaymentFeaturesRes>(r => r.MultiTripSubmit && r.MaxLinesPerSubmit == 6);
   }
 
+  private sealed class SlotGate(bool enabled) : App.Modules.Bookings.IMultiSlotGate
+  {
+    public Task<Domain.Booking.SlotAdmission> Current() => Task.FromResult(enabled
+      ? new Domain.Booking.SlotAdmission(true, true, 3)
+      : Domain.Booking.SlotAdmission.Off);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task Features_endpoint_preserves_the_cart_gate_while_adding_the_slot_gate(bool slots)
+  {
+    var response = await PaymentCtl(Opt(card: true)).Features(
+      Options.Create(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 6 }),
+      new SlotGate(slots));
+    var result = response.Result.Should().BeOfType<OkObjectResult>().Which.Value
+      .Should().BeOfType<PaymentFeaturesRes>().Subject;
+    result.MultiTripSubmit.Should().BeTrue();
+    result.MaxLinesPerSubmit.Should().Be(6);
+    result.MultiSlot.Should().Be(slots ? true : null);
+    result.PartyTogether.Should().Be(slots ? true : null);
+    result.MaxSlotsPerLine.Should().Be(slots ? 3 : null);
+  }
+
   [Fact]
   public async Task Card_purchase_is_404_when_the_card_flag_is_off()
   {

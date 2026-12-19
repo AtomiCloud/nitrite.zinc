@@ -54,6 +54,7 @@ public static class PaymentFeatures
     var multi = booking is { MultiTripSubmitEnabled: true } && res.CardBookings;
     return res with { MultiTripSubmit = multi, MaxLinesPerSubmit = multi ? Math.Min(10, booking!.MaxLinesPerSubmit) : 0 };
   }
+
   // the shared multi-slot gate's answer folded in: fields only when on
   public static PaymentFeaturesRes WithSlots(this PaymentFeaturesRes res, Domain.Booking.SlotAdmission slots) =>
     slots.MultiSlot
