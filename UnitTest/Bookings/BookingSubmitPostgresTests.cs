@@ -625,7 +625,7 @@ public class BookingSubmitPostgresTests
   }
 
   [Fact]
-  public async Task AFlatPriorityFeeWithMoreThanEightDecimalsIsStoredAndChargedAsQuoted()
+  public async Task ALegacySubCentFlatPriorityFeeIsQuotedStoredAndChargedInWholeCents()
   {
     if (Conn == null) return;
     await using var db = NewDb();
@@ -634,7 +634,7 @@ public class BookingSubmitPostgresTests
     var events = new Events();
     var service = Service(db, events, fee: 0.123456785m);
     var quote = (await service.Quote(user, [Line(date, "FEE123", true)], null, 10)).Get();
-    quote.Lines[0].PriorityFee.Should().Be(0.12345679m, "rounded away from zero to the stored precision, like PostgreSQL");
+    quote.Lines[0].PriorityFee.Should().Be(0.12m, "a fee is whole cents (banker's rounding, like the final price)");
 
     var request = new BookingSubmitRequest([Line(date, "FEE123", true) with { ExpectedCost = quote.Lines[0].Cost }], quote.Total);
     var submitted = await Submit(service, user, request);

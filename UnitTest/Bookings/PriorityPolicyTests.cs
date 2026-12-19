@@ -128,6 +128,18 @@ public class PriorityPolicyTests
     PriorityRules.Fee(Rule(allow: true, fee: 12.5m), 100m).Should().Be(12.5m);
   }
 
+  // a legacy sub-cent flat value (new ones are validated to whole cents) is charged in whole cents
+  [Theory]
+  [InlineData("0.005", "0.00")]
+  [InlineData("0.015", "0.02")]
+  [InlineData("2.12345678", "2.12")]
+  [InlineData("2.00000000", "2.00")]
+  public void Flat_fee_is_whole_cents(string stored, string charged)
+  {
+    var inv = System.Globalization.CultureInfo.InvariantCulture;
+    PriorityRules.Fee(Rule(allow: true, fee: decimal.Parse(stored, inv)), 45m).Should().Be(decimal.Parse(charged, inv));
+  }
+
   [Fact]
   public void Percent_fee_is_a_share_of_the_ticket_rounded_to_cents()
   {

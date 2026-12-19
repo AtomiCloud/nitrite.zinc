@@ -34,7 +34,7 @@ public class CostCalculator(ICostService service) : ICostCalculator
 // resolved against the SUBTOTAL (not the running total) — percentage =
 // Amount × Subtotal, flat = Amount — and stored negative. The stored lines
 // therefore satisfy BaseCost + Σpolicy = Subtotal and Subtotal + Σdiscount ≈
-// Final (Final additionally floors at 0 and rounds to numeric(16,8)).
+// Final (Final additionally floors at 0 and rounds to whole cents, banker's rounding).
 public static class PriceBreakdownFactory
 {
   public static BookingPriceBreakdown ToBreakdown(this MaterializedCost cost) =>
