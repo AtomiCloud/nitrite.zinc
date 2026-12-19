@@ -65,6 +65,9 @@ public class SesIdentityArnTests
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/snatcherseal.com", "ap-southeast-1")]
   [InlineData("arn:aws-us-gov:ses:us-gov-west-1:123456789012:identity/mail.example.test", "us-gov-west-1")]
   [InlineData("arn:aws-cn:ses:cn-north-1:123456789012:identity/a_b+c@example.test", "cn-north-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/alerts=ops@example.test", "ap-southeast-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.b-c@mail.example.test", "ap-southeast-1")]
+  [InlineData("arn:aws-iso:ses:us-iso-east-1:123456789012:identity/example.test", "us-iso-east-1")]
   public void A_well_formed_arn_in_the_configured_region_is_accepted(string arn, string region)
   {
     SmtpTransportPolicy.Shape("T", Ses(arn, region)).Should().BeNull();
@@ -87,6 +90,13 @@ public class SesIdentityArnTests
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/x y")] // space in identity
   [InlineData("arn:evil:ses:ap-southeast-1:123456789012:identity/x@y.test")] // not an aws partition
   [InlineData("ARN:aws:ses:ap-southeast-1:123456789012:identity/x@y.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a@@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/example..test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/-example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/example.test.")]
+  [InlineData("arn:aws-bogus:ses:ap-southeast-1:123456789012:identity/example.test")] // invented partition
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a/b")]
   public void A_malformed_arn_fails_closed_without_echoing_it(string arn)
   {
     var problem = SmtpTransportPolicy.Shape("T", Ses(arn));
@@ -102,6 +112,17 @@ public class SesIdentityArnTests
     var problem = SmtpTransportPolicy.Shape("T", Ses(Arn, region));
     problem.Should().NotBeNull().And.Contain("region must equal");
     problem.Should().NotContain("123456789012");
+  }
+
+  // partition and region must be a pair AWS defines (the region itself is already equal to Region)
+  [Theory]
+  [InlineData("arn:aws-cn:ses:us-east-1:123456789012:identity/example.test", "us-east-1")]
+  [InlineData("arn:aws:ses:cn-north-1:123456789012:identity/example.test", "cn-north-1")]
+  [InlineData("arn:aws:ses:us-gov-west-1:123456789012:identity/example.test", "us-gov-west-1")]
+  [InlineData("arn:aws-us-gov:ses:ap-southeast-1:123456789012:identity/example.test", "ap-southeast-1")]
+  public void An_impossible_partition_and_region_pair_is_rejected(string arn, string region)
+  {
+    SmtpTransportPolicy.Shape("T", Ses(arn, region)).Should().Contain("partition does not match");
   }
 
   [Fact]
@@ -169,6 +190,9 @@ public class SesIdentityArnTests
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/snatcherseal.com", true)]
   [InlineData("garbage", false)]
   [InlineData("arn:aws:ses:ap-southeast-1:12345:identity/snatcherseal.com", false)]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/alerts=ops@example.test", true)]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a@@example.test", false)]
+  [InlineData("arn:aws-bogus:ses:ap-southeast-1:123456789012:identity/example.test", false)]
   public async Task The_schema_validates_the_arn_shape(string? arn, bool valid)
   {
     var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", "schema.json");
@@ -176,6 +200,23 @@ public class SesIdentityArnTests
     var field = arn is null ? "" : $", \"FromEmailAddressIdentityArn\": {JToken.FromObject(arn).ToString(Newtonsoft.Json.Formatting.None)}";
     var json =
       "{\"TRANSACTIONAL\": {\"Transport\": \"Ses\", \"Region\": \"ap-southeast-1\", \"FromEmail\": \"a@b.test\", \"FromName\": \"n\"" + field + "}}";
+    (schema.Validate(json).Count == 0).Should().Be(valid);
+    var option = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, SmtpOption>>(json)!["TRANSACTIONAL"];
+    (SmtpTransportPolicy.Shape("T", option) is null).Should().Be(valid);
+  }
+
+  // the key is Ses-only: an SMTP relay block that sets it fails in the schema AND at startup (unset/empty is fine)
+  [Theory]
+  [InlineData("", true)]
+  [InlineData(",\"FromEmailAddressIdentityArn\": \"\"", true)]
+  [InlineData(",\"FromEmailAddressIdentityArn\": null", true)]
+  [InlineData(",\"FromEmailAddressIdentityArn\": \"arn:aws:ses:ap-southeast-1:123456789012:identity/example.test\"", false)]
+  public async Task The_smtp_relay_branch_rejects_the_ses_only_arn_in_schema_and_validator(string extra, bool valid)
+  {
+    var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", "schema.json");
+    var schema = (await JsonSchema.FromJsonAsync(await File.ReadAllTextAsync(path))).Definitions["Smtp"];
+    var json =
+      "{\"TRANSACTIONAL\": {\"Host\": \"smtp.example.test\", \"Port\": 587, \"Username\": \"u\", \"Password\": \"p\", \"FromEmail\": \"a@b.test\", \"FromName\": \"n\"" + extra + "}}";
     (schema.Validate(json).Count == 0).Should().Be(valid);
     var option = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, SmtpOption>>(json)!["TRANSACTIONAL"];
     (SmtpTransportPolicy.Shape("T", option) is null).Should().Be(valid);

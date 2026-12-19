@@ -19,10 +19,22 @@ public static class SmtpTransportPolicy
 
   public const string RegionPattern = "^[a-z]{2}(-[a-z]+)+-[0-9]+$";
 
-  // arn:<partition>:ses:<region>:<12-digit account>:identity/<domain or address>; group 1 is the region.
-  // Non-capturing groups only, so the same pattern is valid in the generated JSON schema (ECMA).
+  // arn:<partition>:ses:<region>:<12-digit account>:identity/<domain or address>; group 1 is the partition,
+  // group 2 the region. The identity is a domain, or local@domain (RFC 5322 atext local part, no @@ or empty
+  // labels). Non-capturing groups otherwise, so the same pattern is valid in the generated JSON schema (ECMA).
   public const string IdentityArnPattern =
-    "^arn:aws(?:-[a-z]+)*:ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/[A-Za-z0-9][A-Za-z0-9._@+-]*$";
+    "^arn:(aws|aws-cn|aws-us-gov|aws-iso|aws-iso-b|aws-iso-e|aws-iso-f):ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/"
+    + "(?:[A-Za-z0-9.!#$%&'*+=?^_`{|}~-]+@)?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$";
+
+  // the partition a region belongs to (the pairs AWS defines); anything else is the commercial partition
+  private static string PartitionOf(string region) =>
+    region.StartsWith("cn-", StringComparison.Ordinal) ? "aws-cn"
+    : region.StartsWith("us-gov-", StringComparison.Ordinal) ? "aws-us-gov"
+    : region.StartsWith("us-isob-", StringComparison.Ordinal) ? "aws-iso-b"
+    : region.StartsWith("us-isof-", StringComparison.Ordinal) ? "aws-iso-f"
+    : region.StartsWith("us-iso-", StringComparison.Ordinal) ? "aws-iso"
+    : region.StartsWith("eu-isoe-", StringComparison.Ordinal) ? "aws-iso-e"
+    : "aws";
 
   private static bool IsAddress(string? v) =>
     !string.IsNullOrWhiteSpace(v)
@@ -38,9 +50,11 @@ public static class SmtpTransportPolicy
     var m = Regex.Match(arn, IdentityArnPattern);
     if (!m.Success || arn.Any(char.IsWhiteSpace))
       return $"Smtp:{mailbox}:FromEmailAddressIdentityArn must look like arn:<partition>:ses:<region>:<12-digit account>:identity/<identity>";
-    return string.Equals(m.Groups[1].Value, smtp.Region, StringComparison.Ordinal)
+    if (!string.Equals(m.Groups[2].Value, smtp.Region, StringComparison.Ordinal))
+      return $"Smtp:{mailbox}:FromEmailAddressIdentityArn region must equal Smtp:{mailbox}:Region";
+    return string.Equals(m.Groups[1].Value, PartitionOf(m.Groups[2].Value), StringComparison.Ordinal)
       ? null
-      : $"Smtp:{mailbox}:FromEmailAddressIdentityArn region must equal Smtp:{mailbox}:Region";
+      : $"Smtp:{mailbox}:FromEmailAddressIdentityArn partition does not match its region";
   }
 
   // Explicit per-mailbox validation (DataAnnotations never reach dictionary values, and Host/Username/
