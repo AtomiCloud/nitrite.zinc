@@ -125,13 +125,14 @@ public static class PriorityRules
     return null;
   }
 
-  // The fee an Allow rule charges: flat = the value itself; percent = that
-  // share of the booking's charged ticket amount (null when no booking is in
-  // scope yet), rounded to cents
+  // The fee an Allow rule charges, always whole cents: flat = the value itself (a legacy sub-cent value is
+  // rounded to cents, banker's rounding like the final price; new values are validated to whole cents);
+  // percent = that share of the booking's charged ticket amount (null when no booking is in scope yet),
+  // rounded to cents
   public static decimal? Fee(PriorityPolicyRecord rule, decimal? ticketAmount) =>
     rule.FeeKind switch
     {
-      PriorityFeeKind.Flat => rule.FeeValue,
+      PriorityFeeKind.Flat => Math.Round(rule.FeeValue, 2, MidpointRounding.ToEven),
       PriorityFeeKind.Percent => ticketAmount == null
         ? null
         : Math.Round(

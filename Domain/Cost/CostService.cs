@@ -182,14 +182,14 @@ public class CostService(
       baseCost
     );
 
-    // Monetary columns persist at numeric(16,8). Normalize here so the API
-    // quote, stale-price validation and wallet transaction all use exactly
-    // the same value PostgreSQL stores. PostgreSQL rounds numeric ties away
-    // from zero; costs are non-negative but use the matching mode explicitly.
+    // The ONE place a final price is made: whole cents, banker's rounding like the percentage policy
+    // lines above. A percentage discount would otherwise leave sub-cent prices (50% of 14.01 = 7.005) that
+    // a receipt, a refund and Airwallex (2 decimals on the wire) cannot represent. Rounding here keeps the
+    // quote shown == the quote token == what is reserved, charged and refunded, for card, wallet and PayNow.
     var f = Math.Round(
       discountCalculator.Calculate(subtotal, discountsApplicable.Select(x => x.Record)),
-      8,
-      MidpointRounding.AwayFromZero
+      2,
+      MidpointRounding.ToEven
     );
 
     return new MaterializedCost
