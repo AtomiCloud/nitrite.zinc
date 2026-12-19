@@ -26,5 +26,7 @@ jobs:
           fetch-depth: '1'
       - name: Render every landscape and check the stream cache guard
         run: nix develop .#ci -c ./scripts/ci/chart-stream-immutable.sh
+      - name: Config checksum annotation (off by default, rolls pods when on)
+        run: nix develop .#ci -c ./scripts/ci/chart-config-checksum-test.sh
       - name: Chart overrides win for every type (false, 0, empty)
         run: nix develop .#ci -c ./scripts/ci/chart-override-test.sh

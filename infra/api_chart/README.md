@@ -12,6 +12,7 @@ A Chart to deploy .NET Microservice
 | appSettings.App.Mode | string | `"Server"` |  |
 | aspNetEnv | string | `"Development"` |  |
 | autoscaling | object | `{}` |  |
+| configChecksum.enabled | bool | `false` | Adds a `checksum/config` pod-template annotation (sha256 of the rendered settings data). Off by default: the pod template stays byte-identical, so existing installs do not restart. |
 | configMountPath | string | `"/app/App/Config"` |  |
 | fullnameOverride | string | `""` |  |
 | image.pullPolicy | string | `"IfNotPresent"` |  |
