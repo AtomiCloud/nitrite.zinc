@@ -54,11 +54,17 @@ public interface ICardRepository
   // the user's newest Pending setup
   Task<Result<SavedCard?>> GetLatestPending(string userId);
 
-  Task<Result<int>> CountSetupsSince(string userId, DateTime since);
+  // every setup the user started since `since`, oldest first (any status): the daily limit counts only the ones whose
+  // card was really attempted, which the service decides
+  Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since);
 
-  // ATOMIC per user (advisory lock): refuses (null) once `max` setups were started
+  // ATOMIC per user (advisory lock): refuses (null) once `max` setups of ANY kind were started
   // since `since`, else retires older Pending rows and inserts the one live Pending
   Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId);
+
+  // the same atomic call, also naming the Pending setups it retired IN THAT TRANSACTION (their intents are still open
+  // at the gateway until the caller cancels them), so parallel starts each cancel exactly what they replaced
+  Task<Result<PendingSetup?>> TryReplacePending(string userId, DateTime since, int max, string setupRef, string intentId);
 
   // the live Pending setup that was started with this ref (null = none / already used)
   Task<Result<SavedCard?>> GetPendingBySetupRef(string setupRef);
@@ -114,6 +120,10 @@ public interface ICardGateway
   // null when the gateway has no such consent. read3ds: also read the 3DS outcome of the consent's initial payment
   // attempt (the consent itself carries none), so ConsentView.ThreeDsResult is filled for a VERIFIED consent
   Task<Result<ConsentView?>> GetConsent(string consentId, bool read3ds = true);
+
+  // cancel a setup intent nobody tried a card on, so a stale hosted-page tab cannot confirm it later. Success = the
+  // gateway says CANCELLED; any failure (already attempted, unknown, gateway down) = it may still be usable
+  Task<Result<Unit>> CancelSetupIntent(string intentId);
 
   Task<Result<Unit>> DisableConsent(string consentId, string requestId);
 }

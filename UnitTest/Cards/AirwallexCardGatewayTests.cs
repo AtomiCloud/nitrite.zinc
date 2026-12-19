@@ -199,6 +199,27 @@ public class AirwallexCardGatewayTests
   }
 
   [Fact]
+  public async Task CancelSetupIntentCallsTheCancelRouteAndNeedsTheIntentToSayCancelled()
+  {
+    // Arrange
+    var (ok, h) = Make(_ => Json("""{"id":"int_1","status":"CANCELLED","amount":0}"""));
+    var (stillOpen, _) = Make(_ => Json("""{"id":"int_1","status":"REQUIRES_PAYMENT_METHOD","amount":0}"""));
+    var (otherIntent, _) = Make(_ => Json("""{"id":"int_other","status":"CANCELLED","amount":0}"""));
+    var (refused, _) = Make(_ =>
+      Json("""{"code":"invalid_status_for_operation","message":"The PaymentIntent status SUCCEEDED is invalid for operation cancel."}""", HttpStatusCode.BadRequest)
+    );
+
+    // Act & Assert
+    (await ok.CancelSetupIntent("int_1")).IsSuccess().Should().BeTrue();
+    h.Calls.Should().Contain("POST /api/v1/pa/payment_intents/int_1/cancel");
+    // a 2xx that does not say CANCELLED for THIS intent is not a cancel
+    (await stillOpen.CancelSetupIntent("int_1")).IsFailure().Should().BeTrue();
+    (await otherIntent.CancelSetupIntent("int_1")).IsFailure().Should().BeTrue();
+    // an intent a card was already tried on cannot be cancelled
+    (await refused.CancelSetupIntent("int_1")).FailureOrDefault().Should().BeOfType<CardOperationException>();
+  }
+
+  [Fact]
   public async Task CustomerComesFromTheGateway()
   {
     // Arrange
@@ -241,6 +262,20 @@ public class AirwallexCardGatewayTests
   {
     var (g, _) = Make(_ => Json("""{"id":"int_9","amount":0,"status":"REQUIRES_PAYMENT_METHOD"}""", HttpStatusCode.Created));
     (await g.CreateSetupIntent("cus_9", "abc", "SGD")).FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Kind.Should().Be(CardFailureKind.Unavailable);
+  }
+
+  [Theory]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_PAYMENT_METHOD","customer_id":"cus_1"}""", false)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_PAYMENT_METHOD","customer_id":"cus_1","latest_payment_attempt":{"id":"att_1","status":"FAILED"}}""", true)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_CUSTOMER_ACTION","customer_id":"cus_1"}""", true)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1","payment_consent_id":"cst_a"}""", true)]
+  // cancelled before any card was typed is the one terminal state with no attempt; cancelled after one is an attempt
+  [InlineData("""{"id":"int_1","amount":0,"status":"CANCELLED","customer_id":"cus_1"}""", false)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"CANCELLED","customer_id":"cus_1","latest_payment_attempt":{"id":"att_1","status":"CANCELLED"}}""", true)]
+  public async Task ASetupIntentReportsWhetherACardWasEverTriedOnIt(string body, bool attempted)
+  {
+    var (g, _) = Make(_ => Json(body));
+    (await g.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.HasAttempt.Should().Be(attempted);
   }
 
   [Fact]

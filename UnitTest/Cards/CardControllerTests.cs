@@ -146,13 +146,29 @@ public class CardControllerTests
   public async Task SixthSetupOfTheDayIs429()
   {
     // Arrange
-    var (ctl, _, http) = Make("u1");
-    // Act & Assert
+    var (ctl, h, http) = Make("u1");
+    // Act & Assert: five setups that each reached the card network
     for (var i = 0; i < 5; i++)
-      Status(await ctl.Setup()).Should().Be(200);
+    {
+      var ok = (await ctl.Setup()).Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CardSetupRes>().Subject;
+      h.Gateway.Attempt(h.Repo.Cards.Single(x => x.Id == ok.SetupId).IntentId!);
+    }
     Status(await ctl.Setup()).Should().Be(429);
-    // Assert
-    Problem(http).Code.Should().Be(CardCodes.SetupLimit);
+    // Assert: the problem and the Retry-After header say when to come back (24 h after the oldest attempt)
+    var problem = Problem(http);
+    problem.Code.Should().Be(CardCodes.SetupLimit);
+    problem.RetryAfter.Should().Be(new DateTimeOffset(h.Repo.Cards.Min(x => x.CreatedAt).AddDays(1), TimeSpan.Zero));
+    int.Parse(http.Response.Headers.RetryAfter.ToString()).Should().BeInRange(1, 24 * 3600);
+  }
+
+  [Fact]
+  public async Task SetupsAbandonedBeforeAnyCardAttemptNeverReach429()
+  {
+    // Arrange
+    var (ctl, _, _) = Make("u1");
+    // Act & Assert: the hosted page opened and left, over and over
+    for (var i = 0; i < 8; i++)
+      Status(await ctl.Setup()).Should().Be(200);
   }
 
   [Fact]

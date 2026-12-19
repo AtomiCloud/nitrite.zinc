@@ -11,11 +11,12 @@ public class CardProblem : IDomainProblem
 {
   public CardProblem() { }
 
-  public CardProblem(string detail, CardFailureKind kind, string code)
+  public CardProblem(string detail, CardFailureKind kind, string code, DateTimeOffset? retryAfter = null)
   {
     this.Detail = detail;
     this.Kind = kind.ToString();
     this.Code = code;
+    this.RetryAfter = retryAfter;
   }
 
   [JsonIgnore]
@@ -34,4 +35,7 @@ public class CardProblem : IDomainProblem
 
   [Description("Stable machine code of the refusal")]
   public string Code { get; } = string.Empty;
+
+  [Description("setup_limit only: when the caller may start a card setup again (ISO 8601, UTC)")]
+  public DateTimeOffset? RetryAfter { get; }
 }

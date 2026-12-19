@@ -85,8 +85,21 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
         .ToResult()
     );
 
-  public Task<Result<int>> CountSetupsSince(string userId, DateTime since) =>
-    Task.FromResult(this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since).ToResult());
+  public int ListCalls;
+  // the Nth and later ListSetupsSince calls fail (a database outage half way through a refusal)
+  public int FailListFromCall = int.MaxValue;
+  // TryCreatePending refuses as if a parallel request took the last slot after the service's own check
+  public bool ForceCapRefusal;
+
+  public Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since)
+  {
+    if (++this.ListCalls >= this.FailListFromCall)
+      return Task.FromResult(
+        (Result<IReadOnlyList<SavedCard>>)new CardOperationException(CardFailureKind.Unavailable, CardCodes.GatewayUnavailable, "db down")
+      );
+    IReadOnlyList<SavedCard> window = [.. this.Cards.Where(x => x.UserId == userId && x.CreatedAt > since).OrderBy(x => x.CreatedAt)];
+    return Task.FromResult(window.ToResult());
+  }
 
   public readonly HashSet<string> UnregisteredUsers = [];
 
@@ -114,15 +127,22 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       this.Jobs.Add((Guid.NewGuid(), id, c.Id, false, 0));
   }
 
-  public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
+  public async Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
-    if (this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since) >= max)
-      return Task.FromResult(((SavedCard?)null).ToResult());
-    foreach (var p in this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList())
+    var r = await this.TryReplacePending(userId, since, max, setupRef, intentId);
+    return r.IsFailure() ? r.FailureOrDefault()! : ((SavedCard?)r.SuccessOrDefault()?.Created).ToResult();
+  }
+
+  public Task<Result<PendingSetup?>> TryReplacePending(string userId, DateTime since, int max, string setupRef, string intentId)
+  {
+    if (this.ForceCapRefusal || this.Cards.Count(x => x.UserId == userId && x.CreatedAt > since) >= max)
+      return Task.FromResult(((PendingSetup?)null).ToResult());
+    var replaced = this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList();
+    foreach (var p in replaced)
       this.Put(p with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });
     var made = this.Seed(userId, SavedCardStatus.Pending);
     this.Put(made with { SetupRef = setupRef, IntentId = intentId });
-    return Task.FromResult(((SavedCard?)this.Cards.First(x => x.Id == made.Id)).ToResult());
+    return Task.FromResult(((PendingSetup?)new PendingSetup(this.Cards.First(x => x.Id == made.Id), replaced)).ToResult());
   }
 
   // the consent ledger: every consent id seen per user, terminal verdicts sticky
@@ -357,12 +377,21 @@ public sealed class FakeCardGateway : ICardGateway
       return Task.FromResult(this.Unavailable<SetupIntent>());
     var id = $"int_{setupRef}";
     this.SetupIntentsCreated.Add((customerId, setupRef, id));
-    this.SetupIntents[id] = new SetupIntentView { Id = id, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = customerId, SetupRef = setupRef };
+    // a fresh intent: the hosted page has not been used yet, so no card was attempted
+    this.SetupIntents[id] = new SetupIntentView { Id = id, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = customerId, SetupRef = setupRef, HasAttempt = false };
     return Task.FromResult(new SetupIntent { Id = id, ClientSecret = $"secret_{id}" }.ToResult());
   }
 
-  public Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId) =>
-    Task.FromResult(this.Down ? this.Unavailable<SetupIntentView?>() : this.SetupIntents.GetValueOrDefault(intentId).ToResult());
+  // the customer typed a card on the hosted page (it was tried, whatever came of it)
+  public void Attempt(string intentId) => this.SetupIntents[intentId] = this.SetupIntents[intentId] with { HasAttempt = true };
+
+  public int SetupIntentReads { get; private set; }
+
+  public Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId)
+  {
+    this.SetupIntentReads++;
+    return Task.FromResult(this.Down ? this.Unavailable<SetupIntentView?>() : this.SetupIntents.GetValueOrDefault(intentId).ToResult());
+  }
 
   // the customer finished the hosted page: the intent succeeded and created this consent
   public void Succeed(string intentId, string? consentId) =>
@@ -382,6 +411,19 @@ public sealed class FakeCardGateway : ICardGateway
     );
 
   public bool DisableFails;
+
+  // setup intents cancelled at the gateway (a newer setup replaced them), and a switch to make the cancel fail
+  public readonly List<string> CancelledSetupIntents = [];
+  public bool CancelFails;
+
+  public Task<Result<Unit>> CancelSetupIntent(string intentId)
+  {
+    if (this.Down || this.CancelFails || !this.SetupIntents.TryGetValue(intentId, out var v) || v.HasAttempt || v.Cancelled)
+      return Task.FromResult(this.Unavailable<Unit>());
+    this.SetupIntents[intentId] = v with { Status = "CANCELLED" };
+    this.CancelledSetupIntents.Add(intentId);
+    return Task.FromResult(new Unit().ToResult());
+  }
 
   public Task<Result<Unit>> DisableConsent(string consentId, string requestId)
   {

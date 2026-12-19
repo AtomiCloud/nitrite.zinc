@@ -47,9 +47,14 @@ public class CardServiceSetupTests
   {
     // Arrange
     var h = new CardHarness();
-    // Act & Assert
-    for (var i = 0; i < 5; i++)
-      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    // Act & Assert: each one reaches the card network (a card was typed on the hosted page)
+    var first = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+    h.Gateway.Attempt(first.IntentId);
+    for (var i = 1; i < 5; i++)
+    {
+      var s = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+      h.Gateway.Attempt(s.IntentId);
+    }
 
     // Act
     var sixth = await h.Service.Setup("u1");
@@ -57,6 +62,8 @@ public class CardServiceSetupTests
     // Assert
     e.Kind.Should().Be(CardFailureKind.TooManyRequests);
     e.Code.Should().Be(CardCodes.SetupLimit);
+    // it says when the oldest attempt leaves the 24 h window
+    e.RetryAfter.Should().Be(h.Repo.Cards.Single(x => x.IntentId == first.IntentId).CreatedAt.AddDays(1));
 
     // Arrange
     // another user is unaffected; a day later the same user may try again
@@ -64,6 +71,175 @@ public class CardServiceSetupTests
     (await h.Service.Setup("u2")).IsSuccess().Should().BeTrue();
     h.Clock.Advance(TimeSpan.FromHours(24.1));
     (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task SetupsAbandonedBeforeAnyCardAttemptDoNotUseTheAllowance()
+  {
+    // Arrange
+    var h = new CardHarness();
+    // Act: the hosted page is opened and left, again and again (more than the allowance of 5)
+    for (var i = 0; i < 8; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+
+    // Assert: still free to start another
+    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task OnlyRealAttemptsCountAndTheRetryTimeIsWhenTheOldestOneLeavesTheWindow()
+  {
+    // Arrange
+    var h = new CardHarness();
+    var attempted = new List<(string Intent, DateTime At)>();
+    // Act: 5 real attempts an hour apart, each preceded by an abandoned setup
+    for (var i = 0; i < 5; i++)
+    {
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+      var real = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+      h.Gateway.Attempt(real.IntentId);
+      attempted.Add((real.IntentId, h.Clock.GetUtcNow().UtcDateTime));
+      h.Clock.Advance(TimeSpan.FromHours(1));
+    }
+
+    // Assert: the allowance is used up, and the answer names the 1st attempt's expiry
+    var refused = CardHarness.Err(await h.Service.Setup("u1"));
+    refused.Code.Should().Be(CardCodes.SetupLimit);
+    refused.RetryAfter.Should().Be(new DateTimeOffset(attempted[0].At.AddDays(1), TimeSpan.Zero));
+
+    // Act: a second before that moment it is still refused, AT that moment it is allowed (the boundary is exclusive)
+    h.Clock.Advance(refused.RetryAfter!.Value - h.Clock.GetUtcNow() - TimeSpan.FromSeconds(1));
+    CardHarness.Err(await h.Service.Setup("u1")).Code.Should().Be(CardCodes.SetupLimit);
+    h.Clock.Advance(TimeSpan.FromSeconds(1));
+    // Assert
+    h.Clock.GetUtcNow().Should().Be(refused.RetryAfter!.Value);
+    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task ASavedCardCountsWithoutAskingTheGateway()
+  {
+    // Arrange: 5 finished setups (a card was saved, then replaced)
+    var h = new CardHarness();
+    for (var i = 0; i < 5; i++)
+      h.Repo.Seed("u1", SavedCardStatus.Removed, consent: $"cst_{i}");
+    var reads = h.Gateway.SetupIntentReads;
+
+    // Act
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Code.Should().Be(CardCodes.SetupLimit);
+    e.RetryAfter.Should().NotBeNull();
+    h.Gateway.SetupIntentReads.Should().Be(reads);
+  }
+
+  [Fact]
+  public async Task AFullWindowOfUnjudgeableSetupsKeepsCounting()
+  {
+    // Arrange: 5 setups, the gateway cannot say whether a card was tried on any of them
+    var h = new CardHarness();
+    for (var i = 0; i < 5; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    h.Gateway.Down = true;
+
+    // Act
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert: refused, never loosened on a guess (and the outage is not reported as a throttle with no retry time)
+    e.Code.Should().Be(CardCodes.SetupLimit);
+    e.RetryAfter.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task ANewSetupCancelsTheUnattemptedIntentItReplacesButNotAnAttemptedOne()
+  {
+    // Arrange
+    var h = new CardHarness();
+    var abandoned = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+    var tried = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+    h.Gateway.CancelledSetupIntents.Should().Equal(abandoned.IntentId);
+    h.Gateway.SetupIntents[abandoned.IntentId].Cancelled.Should().BeTrue();
+    h.Gateway.Attempt(tried.IntentId);
+
+    // Act: the customer started a card on `tried`, then opens a third setup
+    var third = (await h.Service.Setup("u1")).SuccessOrDefault()!;
+
+    // Assert: the one with a card attempt is left alone (it may be finishing 3DS), and only the live one is open
+    h.Gateway.CancelledSetupIntents.Should().Equal(abandoned.IntentId);
+    h.Gateway.SetupIntents[tried.IntentId].Cancelled.Should().BeFalse();
+    h.Gateway.SetupIntents.Values.Count(v => !v.Cancelled && !v.HasAttempt).Should().Be(1);
+    h.Gateway.SetupIntents[third.IntentId].Cancelled.Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task AReplacedIntentThatCouldNotBeCancelledStillCounts()
+  {
+    // Arrange: the gateway refuses every cancel, so each replaced intent stays open (a stale tab could confirm it)
+    var h = new CardHarness();
+    h.Gateway.CancelFails = true;
+    for (var i = 0; i < 5; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    // 4 replaced-and-open + the live one = 4 counted: one allowance left
+    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+
+    // Act: now 5 replaced-and-open intents count
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Code.Should().Be(CardCodes.SetupLimit);
+    e.RetryAfter.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task AnIntentTheGatewayDoesNotKnowCountsBecauseNothingProvesItWasNeverTried()
+  {
+    // Arrange: 5 setups; the gateway answers "no such intent" (or a 404 from a bad URL) for each
+    var h = new CardHarness();
+    for (var i = 0; i < 5; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    h.Gateway.SetupIntents.Clear();
+
+    // Act & Assert
+    CardHarness.Err(await h.Service.Setup("u1")).Code.Should().Be(CardCodes.SetupLimit);
+  }
+
+  [Fact]
+  public async Task ALostRaceAtTheCapThenADatabaseOutageIsADependencyFailureNotARetrylessThrottle()
+  {
+    // Arrange: the first look at the window passes; the atomic insert refuses (a parallel request took the slot);
+    // the second look at the window fails
+    var h = new CardHarness();
+    h.Repo.ForceCapRefusal = true;
+    h.Repo.FailListFromCall = 2;
+
+    // Act
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Kind.Should().Be(CardFailureKind.Unavailable);
+    e.RetryAfter.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task UnattemptedSetupsAreCappedToo()
+  {
+    // Arrange: a loose safety valve on gateway calls: starts are capped at 2x the allowance
+    var h = new CardHarness(s => s with { MaxSetupsPerDay = 2 });
+    var started = new List<DateTime>();
+    for (var i = 0; i < 4; i++)
+    {
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+      started.Add(h.Clock.GetUtcNow().UtcDateTime);
+      h.Clock.Advance(TimeSpan.FromMinutes(10));
+    }
+
+    // Act
+    var e = CardHarness.Err(await h.Service.Setup("u1"));
+
+    // Assert
+    e.Kind.Should().Be(CardFailureKind.TooManyRequests);
+    e.RetryAfter.Should().Be(new DateTimeOffset(started[0].AddDays(1), TimeSpan.Zero));
   }
 
   [Fact]

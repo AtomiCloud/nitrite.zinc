@@ -26,18 +26,88 @@ public class CardService(
 
   // ---- setup ----
 
+  // A setup whose hosted page was opened and left never reached the card network, so it does not use up the daily
+  // allowance (MaxSetupsPerDay counts real card attempts: the card-testing guard). When a newer setup replaces an
+  // unattempted one, the old intent is CANCELLED at the gateway, so a stale hosted-page tab cannot confirm it later:
+  // at most one unattempted intent (the live one) is ever open. One that could not be cancelled still counts.
+  // Setups STARTED stay capped at StartCapFactor x the allowance as a loose safety valve (gateway calls per user).
+  private const int StartCapFactor = 2;
+
+  private async Task<Result<CardOperationException?>> SetupRefusal(string userId, DateTime now)
+  {
+    var max = settings.MaxSetupsPerDay;
+    var listed = await repo.ListSetupsSince(userId, now.AddDays(-1));
+    if (listed.IsFailure())
+      return listed.FailureOrDefault()!;
+    var started = listed.SuccessOrDefault()!.OrderBy(x => x.CreatedAt).ToList();
+    // fewer started than the allowance: nothing to decide, and no gateway call is made
+    if (started.Count < max)
+      return (CardOperationException?)null;
+
+    var customer = await repo.GetCustomerId(userId);
+    if (customer.IsFailure())
+      return customer.FailureOrDefault()!;
+    var customerId = customer.SuccessOrDefault() ?? "";
+    var verdicts = await Task.WhenAll(started.Select(x => this.CardWasAttempted(x, customerId)));
+    var attempted = started.Where((_, i) => verdicts[i]).ToList();
+
+    // a window that is full frees up when its (n - limit + 1)-th oldest member ages out
+    DateTime? until = null;
+    var cap = max * StartCapFactor;
+    if (attempted.Count >= max)
+      until = attempted[^max].CreatedAt.AddDays(1);
+    if (started.Count >= cap && started[^cap].CreatedAt.AddDays(1) is var capUntil && (until == null || capUntil > until))
+      until = capUntil;
+    if (until == null)
+      return (CardOperationException?)null;
+    return new CardOperationException(
+      CardFailureKind.TooManyRequests,
+      CardCodes.SetupLimit,
+      $"At most {max} card setups per day",
+      retryAfter: new DateTimeOffset(DateTime.SpecifyKind(until.Value, DateTimeKind.Utc))
+    );
+  }
+
+  // true when the setup used up allowance: it ended in a card, its intent saw a payment attempt, or it is a replaced
+  // setup whose intent is still open (the cancel failed or never ran: a stale tab could still confirm it). Free: the
+  // live setup nobody tried a card on yet, and an intent cancelled with no attempt. A setup we cannot judge (no intent
+  // on record, the gateway is down or does not know it) counts: the limit never loosens on a guess
+  private async Task<bool> CardWasAttempted(SavedCard setup, string customerId)
+  {
+    if (setup.Status is SavedCardStatus.Active or SavedCardStatus.Invalid || !string.IsNullOrWhiteSpace(setup.ConsentId))
+      return true;
+    if (string.IsNullOrWhiteSpace(setup.IntentId))
+      return true;
+    var view = await gateway.GetSetupIntent(setup.IntentId, customerId);
+    if (view.IsFailure() || view.SuccessOrDefault() is not { } v)
+      return true;
+    if (v.HasAttempt)
+      return true;
+    return !v.Cancelled && setup.Status != SavedCardStatus.Pending;
+  }
+
+  // a newer setup replaced `previous`: cancel its intent at the gateway if nobody tried a card on it. Best effort: when it
+  // cannot be cancelled it stays open, and CardWasAttempted counts it
+  private async Task RetireUnattempted(SavedCard previous, string customerId)
+  {
+    if (string.IsNullOrWhiteSpace(previous.IntentId))
+      return;
+    var view = await gateway.GetSetupIntent(previous.IntentId, customerId);
+    if (view.IsFailure() || view.SuccessOrDefault() is not { HasAttempt: false, Cancelled: false })
+      return;
+    var cancelled = await gateway.CancelSetupIntent(previous.IntentId);
+    if (cancelled.IsFailure())
+      logger.LogWarning("Could not cancel the replaced card setup intent of {UserId}", previous.UserId);
+  }
+
   public async Task<Result<CardSetup>> Setup(string userId)
   {
     var now = clock.GetUtcNow().UtcDateTime;
-    var count = await repo.CountSetupsSince(userId, now.AddDays(-1));
-    if (count.IsFailure())
-      return count.FailureOrDefault()!;
-    if (count.SuccessOrDefault() >= settings.MaxSetupsPerDay)
-      return Fail<CardSetup>(
-        CardFailureKind.TooManyRequests,
-        CardCodes.SetupLimit,
-        $"At most {settings.MaxSetupsPerDay} card setups per day"
-      );
+    var refusal = await this.SetupRefusal(userId, now);
+    if (refusal.IsFailure())
+      return refusal.FailureOrDefault()!;
+    if (refusal.SuccessOrDefault() is { } refused)
+      return refused;
 
     // a signed-in user with no row here (never registered): refused BEFORE any gateway call, so no customer is created
     var exists = await repo.UserExists(userId);
@@ -60,20 +130,33 @@ public class CardService(
     var made = intent.SuccessOrDefault()!;
 
     // the row is created after the gateway calls, so a gateway outage does not
-    // burn the daily allowance or leave stray Pending rows. Quota check + insert
-    // are ONE atomic repository call: parallel requests cannot bypass the limit
+    // burn the daily allowance or leave stray Pending rows. Start-cap check + insert
+    // are ONE atomic repository call: parallel requests cannot bypass the cap
     // or leave two live Pending rows.
-    var pending = await repo.TryCreatePending(userId, now.AddDays(-1), settings.MaxSetupsPerDay, setupRef, made.Id);
+    var pending = await repo.TryReplacePending(
+      userId,
+      now.AddDays(-1),
+      settings.MaxSetupsPerDay * StartCapFactor,
+      setupRef,
+      made.Id
+    );
     if (pending.IsFailure())
       return pending.FailureOrDefault()!;
-    if (pending.SuccessOrDefault() is not { } created)
-      return Fail<CardSetup>(
-        CardFailureKind.TooManyRequests,
-        CardCodes.SetupLimit,
-        $"At most {settings.MaxSetupsPerDay} card setups per day"
-      );
+    if (pending.SuccessOrDefault() is not { } made2)
+    {
+      // lost a race at the cap: say when it frees up (the same rule as above), else the plain refusal
+      var late = await this.SetupRefusal(userId, now);
+      if (late.IsFailure())
+        return late.FailureOrDefault()!;
+      return late.SuccessOrDefault()
+        ?? new CardOperationException(CardFailureKind.TooManyRequests, CardCodes.SetupLimit, $"At most {settings.MaxSetupsPerDay} card setups per day");
+    }
 
-    return template with { SetupId = created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
+    // cancel exactly what THIS start replaced (the repository named them under the per-user lock)
+    foreach (var replaced in made2.Replaced)
+      await this.RetireUnattempted(replaced, customerId);
+
+    return template with { SetupId = made2.Created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
   }
 
   private async Task<Result<string>> CustomerOf(string userId)

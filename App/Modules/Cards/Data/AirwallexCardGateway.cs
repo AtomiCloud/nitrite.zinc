@@ -90,6 +90,14 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
       CustomerId = i.CustomerId,
       SetupRef = i.Metadata != null && i.Metadata.TryGetValue("setup_ref", out var sr) ? sr : null,
       ConsentId = string.IsNullOrWhiteSpace(consent) ? null : consent,
+      // a payment attempt on the intent, or an intent that moved past "waiting for a card", means a card was tried.
+      // CANCELLED with no attempt is the one terminal state reachable without trying a card
+      HasAttempt =
+        i.LatestPaymentAttempt is not null
+        || !(
+          i.Status.Equals("REQUIRES_PAYMENT_METHOD", StringComparison.OrdinalIgnoreCase)
+          || i.Status.Equals("CANCELLED", StringComparison.OrdinalIgnoreCase)
+        ),
     };
   }
 
@@ -110,6 +118,18 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
       return Down(intent.FailureOrDefault());
     var outcome = intent.SuccessOrDefault()?.LatestPaymentAttempt?.AuthenticationData?.DsData?.Outcome();
     return view with { ThreeDsResult = outcome };
+  }
+
+  public async Task<Result<Unit>> CancelSetupIntent(string intentId)
+  {
+    var r = await client.CancelCardIntent(
+      intentId,
+      new AirwallexCancelCardIntentReq { RequestId = $"ssx_{intentId}", CancellationReason = "card setup replaced" }
+    );
+    if (r.IsFailure())
+      return Down(r.FailureOrDefault());
+    // a 2xx is not proof: the intent itself must say CANCELLED, and be the intent we asked about
+    return r.SuccessOrDefault() is { Status: "CANCELLED" } c && c.Id == intentId ? new Unit() : Down(null);
   }
 
   public async Task<Result<Unit>> DisableConsent(string consentId, string requestId)
