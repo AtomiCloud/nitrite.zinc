@@ -1,6 +1,8 @@
 using System.Text.Json;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Passenger;
+using Domain.Timings;
 using UnitTest.Cards;
 using UnitTest.Pii;
 
@@ -14,6 +16,46 @@ public class MultiSlotEvidenceHttpContractTests
   private const string TinPayload = """
     {"kind":"verified","ktmbBookingNo":"KTMB-BOOKING-1","ktmbTicketNo":"KTMB-TICKET-1","time":"08:30:00","source":"buyer-complete"}
     """;
+
+  [Fact]
+  public async Task PayingReturnsTheCommittedGrantWithTinsExactFieldNames()
+  {
+    var id = Guid.NewGuid();
+    var attempt = Guid.NewGuid();
+    var token = Guid.NewGuid();
+    var started = new DateTimeOffset(2026, 12, 19, 8, 0, 0, TimeSpan.Zero);
+    var grant = new BookingPrincipal
+    {
+      Id = id, UserId = "u1", CreatedAt = started,
+      Record = new BookingRecord
+      {
+        Date = new DateOnly(2026, 12, 20), Time = new TimeOnly(8, 30), Direction = TrainDirection.WToJ,
+        Passenger = new PassengerRecord
+        { FullName = "Pax", Gender = PassengerGender.M, PassportExpiry = new DateOnly(2030, 1, 1), PassportNumber = "P1" },
+      },
+      Status = new BookingStatus { Status = BookStatus.Buying, CompletedAt = null },
+      Complete = new BookingComplete { Ticket = null, BookingNumber = null, TicketNumber = null },
+      SlotOptions = [new TimeOnly(8, 30), new TimeOnly(9, 30)],
+      BuyAttemptId = attempt, PayToken = token, PayStartedAt = started,
+    };
+    var service = Stub<IBookingService>.Make(out var stub);
+    stub.Handlers[nameof(IBookingService.Paying)] = args =>
+    {
+      args[0].Should().Be(id);
+      args[1].Should().Be(attempt);
+      args[2].Should().Be(token);
+      return Task.FromResult(((BookingPrincipal?)grant).ToResult());
+    };
+    await using var host = await PiiHost.Start(service);
+    var (status, body, raw, response) = await host.Send(HttpMethod.Post,
+      $"/api/v1/Booking/machine/paying/{id}?attemptId={attempt}&payToken={token}", "tin-worker", "tin");
+    status.Should().Be(200, raw);
+    response.Headers.Location.Should().BeNull("the grant endpoint never redirects");
+    body.GetProperty("payStartedAt").GetDateTimeOffset().Should().Be(started);
+    body.GetProperty("attemptId").GetGuid().Should().Be(attempt);
+    body.GetProperty("payToken").GetGuid().Should().Be(token);
+    body.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("payStartedAt", "attemptId", "payToken");
+  }
 
   [Fact]
   public async Task TinPayloadBindsAndPostAndGetUseTheSameTicketFieldNames()

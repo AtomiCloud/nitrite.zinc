@@ -188,7 +188,7 @@ public record BookingPrincipal
   // the pay fence: set by machine/paying for the current attempt (multi-slot plan §4.4)
   public DateTimeOffset? PayStartedAt { get; init; }
 
-  // the pay grant token of the current attempt: domain only, never serialised to any API
+  // the pay grant token: returned only to its holder on the successful machine/paying response
   public Guid? PayToken { get; init; }
 
   // set only by the fence sweep, once the latest requested departure passed

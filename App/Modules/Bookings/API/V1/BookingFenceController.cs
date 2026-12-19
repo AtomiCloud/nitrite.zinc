@@ -22,10 +22,11 @@ public partial class BookingController
   }
 
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/paying/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Paying(Guid id,
+  public async Task<ActionResult<BookingPayGrantRes>> Paying(Guid id,
     [FromQuery, BindRequired] Guid attemptId, [FromQuery, BindRequired] Guid payToken)
   {
-    var result = await service.Paying(id, attemptId, payToken).Then(b => b?.ToRes(), Errors.MapAll);
+    var result = await service.Paying(id, attemptId, payToken).Then(b => b == null ? null
+      : new BookingPayGrantRes(b.PayStartedAt!.Value, b.BuyAttemptId!.Value, b.PayToken!.Value), Errors.MapAll);
     return this.ReturnNullableResult(result,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString()));
   }
