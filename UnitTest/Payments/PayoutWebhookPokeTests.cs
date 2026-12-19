@@ -445,6 +445,40 @@ public class PayoutLookupIdentityTests
     (await Gw(h).GetPayoutStatus("ssp_a", null)).IsFailure().Should().BeTrue();
   }
 
+  [Theory]
+  [InlineData(HttpStatusCode.NotFound, "{}")]
+  [InlineData(HttpStatusCode.OK, "{}")]
+  [InlineData(HttpStatusCode.OK, """{"items":null}""")]
+  [InlineData(HttpStatusCode.OK, """{"items":[],"has_more":true}""")]
+  public async Task An_incomplete_request_id_lookup_is_an_error_not_NotFound(HttpStatusCode code, string body)
+  {
+    var h = new Routes(new() { ["api/v1/transfers?request_id=ssp_a"] = (code, body) });
+
+    (await Gw(h).GetPayoutStatus("ssp_a", null)).IsFailure().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task A_transfer_naming_another_request_id_is_an_error()
+  {
+    var h = new Routes(new() { ["api/v1/transfers/trf_1"] = (HttpStatusCode.OK, """{"id":"trf_1","status":"PAID","request_id":"ssp_b"}""") });
+
+    (await Gw(h).GetPayoutStatus("ssp_a", "trf_1")).IsFailure().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task A_create_whose_claim_was_revoked_after_login_is_never_dispatched()
+  {
+    var h = new Routes([]);
+
+    var r = await Gw(h).CreatePayout(new PayoutRequest
+    {
+      RequestId = "ssp_a", Amount = 5m, PayNowNumber = "91234567", StillOwned = () => Task.FromResult(false),
+    });
+
+    r.IsFailure().Should().BeTrue();
+    h.Asked.Should().BeEmpty();
+  }
+
   [Fact]
   public async Task Only_an_empty_request_id_lookup_is_NotFound()
   {

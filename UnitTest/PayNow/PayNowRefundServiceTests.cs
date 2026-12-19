@@ -114,7 +114,7 @@ public sealed class FakeRefunds : IPayNowRefundRepository
       SendingSince = nextGeneration ? null : x.SendingSince,
       SendingUntil = nextGeneration ? null : x.SendingUntil,
       NextAttemptAt = nextAttemptAt ?? x.NextAttemptAt,
-      SettledAt = to is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid ? DateTime.UtcNow : x.SettledAt,
+      SettledAt = to is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid && from != to ? DateTime.UtcNow : x.SettledAt,
       ManualReference = manualReference ?? x.ManualReference,
       PayeeLegalName = payee?.LegalName ?? x.PayeeLegalName,
       PayeePhone = payee?.Phone ?? x.PayeePhone,
@@ -141,6 +141,13 @@ public sealed class FakeRefunds : IPayNowRefundRepository
     return Task.FromResult(true.ToResult());
   }
 
+  public Task<Result<bool>> EmailClaimHeld(Guid id, int version, DateTime until, DateTime now)
+  {
+    var r = this.Rows[id];
+    return Task.FromResult((r.Version == version && r.Status is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid
+      && r.EmailSentAt == null && this.EmailClaims.TryGetValue(id, out var held) && held == until && until > now).ToResult());
+  }
+
   public Task<Result<PayNowRefund?>> MakePayable(Guid bookingId, DateTime at)
   {
     var r = this.Rows.Values.SingleOrDefault(x => x.BookingId == bookingId);
@@ -163,11 +170,22 @@ public sealed class FakePayouts : IPayoutGateway
   public Func<string, string?, Result<PayoutStatus>> OnStatus = (req, c) =>
     new PayoutStatus { Outcome = PayoutOutcome.InFlight, ConfirmationNumber = c ?? "tr_x", RequestId = req };
   public Func<PayoutRequest, Task>? DuringCreate;
+  public Func<PayoutRequest, Task>? BeforeDispatch;
   public readonly List<PayoutRequest> Created = [];
   public readonly List<string> Reads = [];
 
+  public readonly List<PayoutRequest> Refused = [];
+
   public async Task<Result<PayoutConfirmation>> CreatePayout(PayoutRequest request)
   {
+    // like the real gateway: the claim is re-checked after the login, right before dispatch
+    if (this.BeforeDispatch != null)
+      await this.BeforeDispatch(request);
+    if (request.StillOwned != null && !await request.StillOwned())
+    {
+      this.Refused.Add(request);
+      return new InvalidOperationException("claim revoked");
+    }
     this.Created.Add(request);
     if (this.DuringCreate != null)
       await this.DuringCreate(request);
@@ -186,12 +204,18 @@ public sealed class FakeRefundMail : IPayNowRefundNotifier
   public readonly List<Guid> Sent = [];
   public bool Fail;
 
-  public Task<Result<Unit>> RefundSent(PayNowRefund refund)
+  public Func<Task>? BeforeTransport;
+
+  public async Task<Result<Unit>> RefundSent(PayNowRefund refund, Func<Task<bool>>? stillValid = null)
   {
+    if (this.BeforeTransport != null)
+      await this.BeforeTransport();
+    if (stillValid != null && !await stillValid())
+      return new InvalidOperationException("claim lost");
     if (this.Fail)
-      return Task.FromResult((Result<Unit>)new InvalidOperationException("smtp down"));
+      return new InvalidOperationException("smtp down");
     this.Sent.Add(refund.Id);
-    return Task.FromResult(new Unit().ToResult());
+    return new Unit();
   }
 }
 
@@ -718,6 +742,98 @@ public class PayNowRefundServiceTests
       failure: "paid_then_failed");
     (await this.refunds.ClaimEmail(r.Id, stale.Version, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeFalse();
     (await this.refunds.MarkEmailSent(r.Id, DateTime.UtcNow, DateTime.UtcNow)).Get().Should().BeFalse("no claim held");
+  }
+
+  [Fact]
+  public async Task A_later_generation_is_never_sent_while_an_earlier_one_is_alive_or_unknown()
+  {
+    var alive = this.refunds.Add(PayNowRefundStatus.Due, generation: 1);
+    var unknown = this.refunds.Add(PayNowRefundStatus.Due, generation: 1);
+    this.payouts.OnStatus = (req, _) => req == $"ssp_{alive.Id:N}" ? St(req, PayoutOutcome.InFlight, "tr_0")
+      : req == $"ssp_{unknown.Id:N}" ? St(req, PayoutOutcome.NotFound) : St(req, PayoutOutcome.InFlight);
+
+    await this.Service().Sweep(10);
+
+    this.payouts.Created.Should().BeEmpty();
+    this.refunds.Rows[alive.Id].FailureReason.Should().Be("earlier_payout_alive");
+    this.refunds.Rows[unknown.Id].FailureReason.Should().Be("earlier_payout_unknown");
+  }
+
+  [Fact]
+  public async Task An_in_flight_later_generation_still_watches_its_earlier_ones()
+  {
+    var r = this.refunds.Add(PayNowRefundStatus.InFlight, generation: 2, transferId: "tr_2", attempts: 1);
+    this.payouts.OnStatus = (req, _) => req == $"ssp_{r.Id:N}" ? new HttpRequestException("down")
+      : req == $"ssp_{r.Id:N}_1" ? St(req, PayoutOutcome.Settled, "tr_1") : St(req, PayoutOutcome.InFlight, "tr_2");
+
+    await this.Service().Sweep(10);
+
+    this.payouts.Reads.Should().Contain($"ssp_{r.Id:N}_1", "one failed read never hides the next generation");
+    this.refunds.Rows[r.Id].FailureReason.Should().Be("earlier_payout_alive");
+  }
+
+  [Fact]
+  public async Task A_claim_revoked_during_the_gateway_login_is_never_dispatched()
+  {
+    var r = this.refunds.Add();
+    this.payouts.BeforeDispatch = async _ =>
+    {
+      var x = this.refunds.Rows[r.Id];
+      await this.refunds.Move(r.Id, x.Status, x.Version, PayNowRefundStatus.RequireManualIntervention, failure: "earlier_payout_alive");
+    };
+
+    await this.Service().Sweep(10);
+
+    this.payouts.Created.Should().BeEmpty();
+    this.payouts.Refused.Should().ContainSingle();
+  }
+
+  [Fact]
+  public async Task A_payout_Airwallex_once_had_is_not_proven_dead_by_its_absence()
+  {
+    var known = this.refunds.Add(PayNowRefundStatus.Failed, attempts: 1, transferId: "tr_1");
+    var vanished = this.refunds.Add(PayNowRefundStatus.RequireManualIntervention, attempts: 1, transferId: "tr_2",
+      failure: "payout_vanished");
+    this.payouts.OnStatus = (req, _) => St(req, PayoutOutcome.NotFound);
+
+    Code(await this.Service().ReserveManual(known.Id)).Should().Be("outcome_unknown");
+    Code(await this.Service().ReserveManual(vanished.Id)).Should().Be("refund_escalated");
+    Code(await this.Service().Retry(vanished.Id)).Should().Be("refund_escalated");
+  }
+
+  [Fact]
+  public async Task A_refund_email_is_not_handed_to_the_transport_once_its_refund_changed()
+  {
+    var r = this.refunds.Add(PayNowRefundStatus.InFlight, transferId: "tr_1", attempts: 1);
+    this.payouts.OnStatus = (req, c) => St(req, PayoutOutcome.Settled, c);
+    this.mail.BeforeTransport = async () =>
+    {
+      this.mail.BeforeTransport = null;
+      var x = this.refunds.Rows[r.Id];
+      await this.refunds.Move(r.Id, x.Status, x.Version, PayNowRefundStatus.RequireManualIntervention, failure: "paid_then_failed");
+    };
+
+    await this.Service().Sweep(10);
+
+    this.mail.Sent.Should().BeEmpty();
+    this.refunds.Rows[r.Id].EmailSentAt.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task A_paid_refunds_date_is_kept_by_later_rechecks()
+  {
+    var r = this.refunds.Add(PayNowRefundStatus.InFlight, transferId: "tr_1", attempts: 1);
+    this.payouts.OnStatus = (req, c) => St(req, PayoutOutcome.Settled, c);
+    await this.Service().Sweep(10);
+    var paidAt = this.refunds.Rows[r.Id].SettledAt;
+    paidAt.Should().NotBeNull();
+
+    this.refunds.Rows[r.Id] = this.refunds.Rows[r.Id] with { UpdatedAt = DateTime.UtcNow.AddHours(-1) };
+    await Task.Delay(5);
+    await this.Service().Sweep(10);
+
+    this.payouts.Reads.Should().HaveCountGreaterThan(1, "the settled payout was re-checked");
+    this.refunds.Rows[r.Id].SettledAt.Should().Be(paidAt);
   }
 
   [Theory]

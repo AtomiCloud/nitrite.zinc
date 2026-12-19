@@ -99,6 +99,9 @@ public interface IPayNowRefundRepository
   // only by the holder of the claim `until`
   Task<Result<bool>> MarkEmailSent(Guid id, DateTime at, DateTime until);
 
+  // the email claim `until` is still held, unexpired, and the refund is still paid at `version`
+  Task<Result<bool>> EmailClaimHeld(Guid id, int version, DateTime until, DateTime now);
+
   // a Terminated booking's refund becomes payable once KTMB confirmed the cancellation
   Task<Result<PayNowRefund?>> MakePayable(Guid bookingId, DateTime at);
 
@@ -107,7 +110,8 @@ public interface IPayNowRefundRepository
 
 public interface IPayNowRefundNotifier
 {
-  Task<Result<Unit>> RefundSent(PayNowRefund refund);
+  // stillValid is asked right before the mail is handed to the transport; false = not sent (an error)
+  Task<Result<Unit>> RefundSent(PayNowRefund refund, Func<Task<bool>>? stillValid = null);
 }
 
 public interface IPayNowRefundService
@@ -144,7 +148,11 @@ public class PayNowRefundService(
 ) : IPayNowRefundService
 {
   // escalations a human must clear outside the app: nothing is retried or reserved while one stands
-  public static readonly string[] Escalations = ["earlier_payout_alive", "paid_then_failed", "double_paid", "payout_alive_while_reserved"];
+  public static readonly string[] Escalations =
+  [
+    "earlier_payout_alive", "earlier_payout_unknown", "paid_then_failed", "double_paid", "payout_alive_while_reserved",
+    "payout_vanished",
+  ];
 
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
 
@@ -244,6 +252,17 @@ public class PayNowRefundService(
     // never re-POST a request id the gateway may no longer de-duplicate
     if (this.PastDedupe(r))
       return await this.Park(r, "outcome_unknown");
+    // a later generation is only ever sent while every earlier one reads failed at the gateway
+    if (r.Generation > 0)
+    {
+      var earlier = await this.EarlierGenerationsDead(r);
+      if (earlier.IsFailure())
+      {
+        if (earlier.FailureOrDefault() is BookingSubmitException { Code: "outcome_unknown" })
+          await this.Escalate(r.Id, "earlier_payout_unknown");
+        return earlier.FailureOrDefault()!;
+      }
+    }
     var now = this.Now;
     var lease = now + settings.Lease;
     var claimed = await refunds.Claim(r.Id, r.Version, now, lease, now + this.Backoff(r.Attempts), now - settings.DedupeWindow);
@@ -273,6 +292,9 @@ public class PayNowRefundService(
         LegalName = sending.PayeeLegalName,
         Reference = Reference,
         NotAfter = lease - settings.DispatchMargin,
+        // asked again after the gateway login, right before the HTTP dispatch
+        StillOwned = async () =>
+          (await refunds.Get(r.Id)).SuccessOrDefault() is { Status: PayNowRefundStatus.Sending } x && x.Version == sending.Version,
       }
     );
     if (created.IsSuccess())
@@ -340,6 +362,13 @@ public class PayNowRefundService(
   {
     if (r.Status != PayNowRefundStatus.InFlight)
       return r;
+    if (r.Generation > 0)
+    {
+      await this.CheckOldGenerations(r);
+      var again = await this.Reread(r.Id);
+      if (again.IsFailure() || again.Get().Status != PayNowRefundStatus.InFlight || again.Get().Version != r.Version)
+        return again;
+    }
     var status = await this.Read(r.RequestId, r.TransferId);
     if (status.IsFailure())
     {
@@ -365,9 +394,7 @@ public class PayNowRefundService(
   {
     if (r.Generation > 0)
     {
-      for (var g = 0; g < r.Generation; g++)
-        if ((await this.CheckOldGeneration(r, RequestIdOf(r.Id, g))).IsFailure())
-          break;
+      await this.CheckOldGenerations(r);
       var now = await this.Reread(r.Id);
       if (now.IsFailure())
         return;
@@ -456,6 +483,13 @@ public class PayNowRefundService(
       return r;
     }
     return await this.Escalate(r.Id, r.Status == PayNowRefundStatus.ManuallyPaid ? "double_paid" : "payout_alive_while_reserved");
+  }
+
+  // every earlier generation, each read on its own (one failed read never hides the others)
+  private async Task CheckOldGenerations(PayNowRefund r)
+  {
+    for (var g = 0; g < r.Generation; g++)
+      await this.CheckOldGeneration(r, RequestIdOf(r.Id, g));
   }
 
   private async Task<Result<Unit>> CheckOldGeneration(PayNowRefund r, string oldRequestId)
@@ -655,6 +689,10 @@ public class PayNowRefundService(
       if (status.Get().Outcome is PayoutOutcome.InFlight or PayoutOutcome.Settled)
         return new BookingSubmitException(409, "payout_alive",
           "A payout for this refund exists at the gateway: follow it (retry) instead of paying by hand");
+      // Airwallex once confirmed this transfer: its absence now proves nothing
+      if (status.Get().Outcome == PayoutOutcome.NotFound && r.TransferId != null)
+        return new BookingSubmitException(409, "outcome_unknown",
+          "Airwallex once had this payout and cannot find it now: check it in Airwallex before paying by hand");
       if (status.Get().Outcome == PayoutOutcome.NotFound && r.SendingSince is { } since
         && this.Now - since >= settings.LookupWindow)
         return new BookingSubmitException(409, "outcome_unknown",
@@ -727,7 +765,8 @@ public class PayNowRefundService(
       var claimed = await refunds.ClaimEmail(r.Id, r.Version, this.Now, until);
       if (claimed.IsFailure() || !claimed.Get())
         return;
-      var sent = await notifier.RefundSent(r);
+      var sent = await notifier.RefundSent(r, async () =>
+        (await refunds.EmailClaimHeld(r.Id, r.Version, until, this.Now)).SuccessOrDefault());
       if (sent.IsSuccess())
         await refunds.MarkEmailSent(r.Id, this.Now, until);
       else

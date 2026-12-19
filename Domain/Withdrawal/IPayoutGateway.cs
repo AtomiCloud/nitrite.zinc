@@ -16,6 +16,9 @@ public record PayoutRequest
   // never start the create after this instant (token wait included), and cancel it there; null = no deadline
   public DateTime? NotAfter { get; init; }
 
+  // asked after the gateway login, right before the HTTP dispatch: false = not sent; null = no check
+  public Func<Task<bool>>? StillOwned { get; init; }
+
   // the payee's legal name (the gateway requires an account name); null = a neutral placeholder
   public string? LegalName { get; init; }
 

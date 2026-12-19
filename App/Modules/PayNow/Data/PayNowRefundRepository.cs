@@ -142,7 +142,8 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
     this.Run<bool>("move", async () =>
     {
       var now = this.Now;
-      var settled = to is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid;
+      // stamped on ENTRY into a paid state only (a touch of a paid row keeps its date)
+      var settled = to is PayNowRefundStatus.Settled or PayNowRefundStatus.ManuallyPaid && from != to;
       var name = payee?.LegalName;
       var phone = payee?.Phone;
       var n = await db.PayNowRefunds
@@ -184,6 +185,16 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       var n = await db.PayNowRefunds.Where(r => r.Id == id && r.EmailSentAt == null && r.EmailClaimUntil == until)
         .ExecuteUpdateAsync(u => u.SetProperty(r => r.EmailSentAt, at));
       return n == 1;
+    });
+
+  public Task<Result<bool>> EmailClaimHeld(Guid id, int version, DateTime until, DateTime now) =>
+    this.Run<bool>("email claim held", async () =>
+    {
+      var settled = (byte)PayNowRefundStatus.Settled;
+      var manual = (byte)PayNowRefundStatus.ManuallyPaid;
+      return await db.PayNowRefunds.AsNoTracking().AnyAsync(r => r.Id == id && r.Version == version
+        && (r.Status == settled || r.Status == manual) && r.EmailSentAt == null && r.EmailClaimUntil == until
+        && until > now);
     });
 
   public Task<Result<PayNowRefund?>> MakePayable(Guid bookingId, DateTime at) =>

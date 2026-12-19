@@ -36,7 +36,7 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       },
     };
     return client
-      .CreateTransfer(req, request.NotAfter)
+      .CreateTransfer(req, request.NotAfter, request.StillOwned)
       .Then(res => new PayoutConfirmation { Id = res.Id }, Errors.MapNone);
   }
 
@@ -56,6 +56,9 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
       else if (lookup.Get()!.Id != confirmationNumber)
         return new InvalidOperationException("The gateway answered a transfer lookup with another transfer");
     }
+    // a transfer naming another request id is never an answer about ours (one with none is left to the caller)
+    if (lookup.IsSuccess() && lookup.Get() is { RequestId: { } named } && named != requestId)
+      return new InvalidOperationException("The gateway answered a payout lookup with another transfer");
     return lookup.Then(
       transfer =>
       {

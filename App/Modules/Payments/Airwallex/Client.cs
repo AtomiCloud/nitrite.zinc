@@ -53,7 +53,9 @@ public partial class AirWallexClient(
   }
 
   // notAfter: the transfer is never started after it (an authentication wait included) and is cancelled there
-  public Task<Result<AirwallexTransferRes>> CreateTransfer(AirwallexCreateTransferReq req, DateTime? notAfter = null)
+  // stillOwned: asked after the login, right before dispatch; false = not sent
+  public Task<Result<AirwallexTransferRes>> CreateTransfer(AirwallexCreateTransferReq req, DateTime? notAfter = null,
+    Func<Task<bool>>? stillOwned = null)
   {
     return authenticator
       .GetToken()
@@ -68,6 +70,8 @@ public partial class AirWallexClient(
         };
         // every failure below is returned as a failed Result, never thrown:
         // Approve's compensation logic must be able to classify it
+        if (stillOwned != null && !await stillOwned())
+          return (Result<AirwallexTransferRes>)new InvalidOperationException("Transfer not sent: its claim was revoked before dispatch");
         var left = notAfter is { } deadline ? deadline - DateTime.UtcNow : Timeout.InfiniteTimeSpan;
         if (notAfter != null && left <= TimeSpan.Zero)
           return (Result<AirwallexTransferRes>)new TimeoutException("Transfer not sent: its deadline passed before dispatch");
@@ -595,7 +599,8 @@ public partial class AirWallexClient(
         {
           using var response = await this.HttpClient.SendAsync(request);
           var body = await response.Content.ReadAsStringAsync();
-          if ((int)response.StatusCode == 404)
+          // a transfer id the gateway does not know is "none"; the LIST route answering 404 proves nothing
+          if ((int)response.StatusCode == 404 && !isList)
             return (Result<AirwallexTransferRes?>)(AirwallexTransferRes?)null;
           if (!response.IsSuccessStatusCode)
           {
@@ -615,7 +620,10 @@ public partial class AirWallexClient(
               Errors.MapNone
             );
           var list = body.ToObj<AirwallexTransferListRes>();
-          var items = list.Items ?? [];
+          // only a complete, well-formed list can certify "none": no items array, or more pages, is not an answer
+          if (list.Items is not { } items || list.HasMore == true)
+            return (Result<AirwallexTransferRes?>)
+              new InvalidOperationException("Airwallex answered a request-id lookup with an incomplete list");
           // fail closed: the gateway ignores unknown query params, so any item that is not EXACTLY this request id
           // (another, or unnamed) means the filter did not apply; only an empty answer proves "not found"
           if (items.Any(i => i.RequestId != requestId))
