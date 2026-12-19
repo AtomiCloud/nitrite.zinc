@@ -108,6 +108,7 @@ public record AirwallexCreateCardIntentReq
   public required string RequestId { get; init; }
 
   [JsonPropertyName("amount")]
+  [JsonConverter(typeof(AirwallexMoneyJsonConverter))]
   public required decimal Amount { get; init; }
 
   [JsonPropertyName("currency")]
@@ -184,6 +185,7 @@ public record AirwallexCaptureCardIntentReq
   public required string RequestId { get; init; }
 
   [JsonPropertyName("amount")]
+  [JsonConverter(typeof(AirwallexNullableMoneyJsonConverter))]
   public decimal? Amount { get; init; }
 }
 

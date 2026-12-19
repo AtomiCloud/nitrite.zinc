@@ -8,6 +8,7 @@ public record AirwallexCreateIntentReq
   public Guid RequestId { get; set; }
 
   [JsonPropertyName("amount")]
+  [JsonConverter(typeof(AirwallexMoneyJsonConverter))]
   public decimal Amount { get; set; }
 
   [JsonPropertyName("currency")]
@@ -32,6 +33,7 @@ public record AirwallexCreateTransferReq
   public string TransferCurrency { get; set; } = null!;
 
   [JsonPropertyName("transfer_amount")]
+  [JsonConverter(typeof(AirwallexMoneyJsonConverter))]
   public decimal TransferAmount { get; set; }
 
   [JsonPropertyName("transfer_method")]
@@ -58,6 +60,7 @@ public record AirwallexCreateRefundReq
   public string PaymentIntentId { get; set; } = null!;
 
   [JsonPropertyName("amount")]
+  [JsonConverter(typeof(AirwallexMoneyJsonConverter))]
   public decimal Amount { get; set; }
 
   [JsonPropertyName("reason")]

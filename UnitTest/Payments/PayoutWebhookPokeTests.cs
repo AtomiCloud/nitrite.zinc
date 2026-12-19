@@ -356,9 +356,11 @@ public class PayNowPhoneRoutingTests
   private sealed class Handler : HttpMessageHandler
   {
     public string? Body;
+    public int Called;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken c)
     {
+      Called++;
       Body = r.Content == null ? null : await r.Content.ReadAsStringAsync(c);
       return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("""{"id":"trf_1","status":"SCHEDULED"}""", Encoding.UTF8, "application/json") };
     }
@@ -371,7 +373,13 @@ public class PayNowPhoneRoutingTests
 
   private sealed class Auth : IGatewayAuthenticator
   {
-    public Task<Result<string>> GetToken() => Task.FromResult("tok".ToResult());
+    public int Calls;
+
+    public Task<Result<string>> GetToken()
+    {
+      this.Calls++;
+      return Task.FromResult("tok".ToResult());
+    }
   }
 
   [Theory]
@@ -396,6 +404,90 @@ public class PayNowPhoneRoutingTests
     h.Body.Should().NotContain("paynow_id");
   }
 
+  // money columns load with scale 8; transfers/create rejects anything but 2 decimals (400 validation_failed,
+  // SS staging 19 Dec 2026). Every amount we send to Airwallex goes out with exactly two.
+  [Theory]
+  [InlineData("14.00000000", "14.00")]
+  [InlineData("0.01000000", "0.01")]
+  [InlineData("5", "5.00")]
+  [InlineData("9.6", "9.60")]
+  [InlineData("12176.89", "12176.89")]
+  public async Task TheTransferAmountIsSentWithExactlyTwoDecimals(string stored, string sent)
+  {
+    var h = new Handler();
+    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreatePayout(new PayoutRequest { RequestId = "req-1", Amount = amount, PayNowNumber = "91234567", LegalName = "Tan Mei Ling" });
+    r.IsSuccess().Should().BeTrue();
+    var field = JsonDocument.Parse(h.Body!).RootElement.GetProperty("transfer_amount");
+    field.GetRawText().Should().Be(sent);
+    field.GetDecimal().Should().Be(amount);
+  }
+
+  [Theory]
+  [InlineData("14.00000000", "14.00")]
+  [InlineData("1", "1.00")]
+  [InlineData("9.60000000", "9.60")]
+  public void EveryRequestAmountIsWrittenWithExactlyTwoDecimals(string stored, string sent)
+  {
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    static string Of(object o, string name) => JsonDocument.Parse(JsonSerializer.Serialize(o, o.GetType())).RootElement.GetProperty(name).GetRawText();
+    Of(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount, Reason = "R" }, "amount").Should().Be(sent);
+    Of(new AirwallexCreateIntentReq { RequestId = Guid.NewGuid(), Amount = amount, Currency = "SGD", MerchantOrderId = Guid.NewGuid() }, "amount").Should().Be(sent);
+    Of(new AirwallexCreateCardIntentReq { RequestId = "ssk_1", Amount = amount, Currency = "SGD", CustomerId = "cus_1", MerchantOrderId = "m" }, "amount").Should().Be(sent);
+    Of(new AirwallexPayNowCreateReq { RequestId = "ssn_1", Amount = amount, Currency = "SGD", MerchantOrderId = "ssn_1" }, "amount").Should().Be(sent);
+    Of(new AirwallexCaptureCardIntentReq { RequestId = "ssk_1", Amount = amount }, "amount").Should().Be(sent);
+    Of(new AirwallexCaptureCardIntentReq { RequestId = "ssk_1", Amount = null }, "amount").Should().Be("null");
+  }
+
+  // never rounded and never a throw inside the send (that would read as an unknown outcome): written as it is,
+  // so the gateway refuses it with a 4xx as it always did
+  [Theory]
+  [InlineData("1.005", "1.005")]
+  [InlineData("14.00500000", "14.00500000")]
+  [InlineData("-1.00000000", "-1.00")]
+  public void ASubCentAmountIsWrittenUnroundedAndNeverThrows(string stored, string sent)
+  {
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var json = JsonSerializer.Serialize(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount, Reason = "R" });
+    JsonDocument.Parse(json).RootElement.GetProperty("amount").GetRawText().Should().Be(sent);
+  }
+
+  [Theory]
+  [InlineData("14.005")]
+  [InlineData("0.001")]
+  [InlineData("0")]
+  [InlineData("-1.00")]
+  public async Task ASubCentOrNonPositivePayoutIsRefusedAndNeverSent(string stored)
+  {
+    var h = new Handler();
+    var auth = new Auth();
+    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), auth, NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreatePayout(new PayoutRequest { RequestId = "req-1", Amount = amount, PayNowNumber = "91234567", LegalName = "Tan Mei Ling" });
+    r.FailureOrDefault().Should().BeOfType<PayoutRejectedException>();
+    h.Called.Should().Be(0);
+    auth.Calls.Should().Be(0);
+  }
+
+  [Theory]
+  [InlineData("14.005")]
+  [InlineData("0")]
+  public async Task ASubCentOrNonPositiveCardRefundIsRefusedAndNeverSent(string stored)
+  {
+    var h = new Handler();
+    var auth = new Auth();
+    var gw = new AirwallexRefundGateway(new AirWallexClient(new Factory(h), auth, NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreateRefund(new RefundRequest { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount });
+    r.FailureOrDefault().Should().BeOfType<RefundCreateFailedException>()
+      .Which.Diagnostic.Should().Be(App.Modules.Pii.RefundDiagnostic.NotWholeCents);
+    // staff see the fixed refusal, not "details hidden"
+    App.Modules.Pii.RefundDiagnostic.Safe(((RefundCreateFailedException)r.FailureOrDefault()!).Diagnostic)
+      .Should().Be(App.Modules.Pii.RefundDiagnostic.NotWholeCents);
+    h.Called.Should().Be(0);
+    auth.Calls.Should().Be(0);
+  }
 }
 
 public class PayoutLookupIdentityTests

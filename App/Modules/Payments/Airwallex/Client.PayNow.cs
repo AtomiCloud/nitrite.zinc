@@ -31,6 +31,7 @@ public record AirwallexPayNowCreateReq
   public required string RequestId { get; init; }
 
   [JsonPropertyName("amount")]
+  [JsonConverter(typeof(AirwallexMoneyJsonConverter))]
   public required decimal Amount { get; init; }
 
   [JsonPropertyName("currency")]

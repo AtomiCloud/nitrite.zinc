@@ -69,6 +69,7 @@ public partial class AirWallexClient
     "duplicate_request", "invalid_status_for_operation", "capture_declined", "issuer_declined", "do_not_honor",
     "card_declined", "insufficient_funds", "resource_not_found", "amount_above_limit", "validation_error",
     "unauthorized", "forbidden", "too_many_requests", "internal_error", "auth_failed", "resource_already_exists",
+    "validation_failed",
   ];
 
   // only network / timeout causes travel with the exception: a parse error carries the provider's own values
