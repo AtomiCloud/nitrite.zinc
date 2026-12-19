@@ -1,0 +1,37 @@
+---
+title: 'Multi-slot reads'
+description: 'How reserve, counts, queue position, refunds and the booking JSON treat a booking that accepts several times'
+---
+
+Code: `Domain/Booking/BookingSlotRules.cs`, `App/Modules/Bookings/Data/BookingAccepts.cs`, the read methods of `BookingRepository.cs`, `BookingMapper.cs` (API).
+
+A **feature row** is a booking with `SlotOptions` (several accepted times) or a `PartyId`. Everything else is **ordinary** and keeps today's queries and JSON exactly.
+
+## One rule: what a booking accepts
+
+**Effective options** = the party's pinned time when the party is pinned, else `SlotOptions`, else `Time`. `BookingSlotRules.EffectiveOptions` is the pure form; `BookingAccepts.Accepts(t)` is the same rule as an EF expression. Reserve, counts, queue position and `buying` all use it, so they cannot disagree.
+
+## Cutoff
+
+`BookingSlotRules.ClosingBuffer` (default 120 minutes, tin's `buffers.closing`; `Booking:SlotClosingBufferMinutes`). A time is open only while its departure is **strictly after** now + buffer (Singapore wall clock). Reads apply it **per option** and **only to feature rows**; an ordinary booking is never hidden by it.
+
+## Reads
+
+| Read                               | Behaviour                                                                                                                                                                                                                                       |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET reserve/{dir}/{date}/{time}`  | Without `slotAware=true`: today's query plus "not a feature row" (an old tin never sees one). With it: every booking that accepts `time`, feature rows only while `time` is before its cutoff. Order unchanged (priority, boost time, age, id). |
+| `GET machine/counts`, `counts/...` | Ordinary rows: today's query. Pending feature rows (same `Pickable`): +1 on each open effective option. Both are merged into **one row per (direction, date, time)**, because tin's CDC overwrites a repeated key.                              |
+| `GET {id}/queue`                   | Unchanged fields, plus `slots: [{time, position, total}]` (feature rows only), one per effective option, counting everything that accepts that time. The top-level numbers follow the first option.                                             |
+| `GET machine/capabilities`         | `{multiSlot: true, payFence: true}`: tin's slot-aware mode switch.                                                                                                                                                                              |
+| `GET ?multiSlot=&partyId=`         | Admin filters. `multiSlot=true` = `SlotOptions` set, `false` = not set (a party-only row is `false`; list its party with `partyId`).                                                                                                            |
+| `RefundList` (`machine/refund`)    | Pending rows whose deadline time has passed: `coalesce(LastSlotTime, Time)`. The deadline is the latest **requested** time, never the party pin.                                                                                                |
+
+## JSON
+
+Feature rows only; every field below is omitted (not `null`) on an ordinary booking:
+`slotOptions`, `partyId`, `acceptedTimes` (the effective options), `payStartedAt`, `partyPinnedTime`, `deadlineTime`, `fenceResolvedAt`.
+`paymentAttemptId` of a feature row is its `BuyAttemptId` on every status and every machine read; an ordinary card booking keeps today's value.
+
+## Tests
+
+`UnitTest/Bookings/BookingMultiSlotReadsTests.cs` (rules, EF twin, service hand-off, JSON snapshot of an ordinary booking) and `BookingMultiSlotReadsPostgresTests.cs` (opt in with `ZINC_TEST_PG`: reserve, merged counts, per-option cutoff, `Pickable`, queue slots, refund deadline, admin filters).
