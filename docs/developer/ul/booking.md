@@ -40,20 +40,20 @@ A user's request to hold one KTMB ticket for a Timeslot, bought by the robot and
 
 ## Multi-slot terms
 
-| Term                   | Definition                                                                                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Multi-slot booking** | One booking that accepts up to three departure times of one date and direction (`SlotOptions`). It becomes Completed on the one time that was bought.            |
-| **Feature row**        | A booking with `SlotOptions` or a `PartyId`. Every other booking is **ordinary**.                                                                                |
-| **Requested times**    | `SlotOptions`, else the single `Time`, as submitted. Immutable; the only set used to refuse a duplicate.                                                         |
-| **Attempt time**       | `Time`: the first choice at submit, then the train of the latest buy attempt, then the train actually bought.                                                    |
-| **Effective options**  | The party's pinned time when pinned, else `SlotOptions`, else `Time`. What reserve, counts, queue position and `buying` accept.                                  |
-| **Deadline time**      | `LastSlotTime`, else `Time`: the latest requested departure. An unfilled booking ends after it.                                                                  |
-| **Party**              | The `together` lines of one submit (`BookingParties`); every member who gets a seat is on the same train. Not all-or-nothing.                                    |
-| **Pin**                | The time of the first party member that started buying; the other members then accept only that time. Lifted when no member holds a seat or an unresolved fence. |
-| **Buy attempt**        | One Pending to Buying move of a feature row, identified by `BuyAttemptId` (returned as `paymentAttemptId`).                                                      |
-| **Pay fence**          | `PayStartedAt` + `PayToken`, written by `machine/paying` before KTMB Pay. From then on the row is never reopened for another train.                              |
-| **Fence sweep**        | The only writer of `FenceResolvedAt`, once the latest requested departure has passed.                                                                            |
-| **Passport key**       | A keyed hash of the normalized passport number, kept after erasure until protection ends; what the cross-account `passenger_busy` guard uses.                    |
+| Term                   | Definition                                                                                                                                                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Multi-slot booking** | One booking that accepts up to three departure times of one date and direction (`SlotOptions`). It becomes Completed on the one time that was bought.                                                                       |
+| **Feature row**        | A booking with `SlotOptions` or a `PartyId`. Every other booking is **ordinary**.                                                                                                                                           |
+| **Requested times**    | `SlotOptions`, else the single `Time`, as submitted. Immutable; the only set used to refuse a duplicate.                                                                                                                    |
+| **Attempt time**       | `Time`: the first choice at submit, then the train of the latest buy attempt, then the train actually bought.                                                                                                               |
+| **Effective options**  | The party's pinned time when pinned, else `SlotOptions`, else `Time`. What reserve, counts, queue position and `buying` accept.                                                                                             |
+| **Deadline time**      | `LastSlotTime`, else `Time`: the latest requested departure. An unfilled booking ends after it.                                                                                                                             |
+| **Party**              | The `together` lines of one submit (`BookingParties`); every member who gets a seat is on the same train. Not all-or-nothing.                                                                                               |
+| **Pin**                | The time of the first party member that started buying; the other members then accept only that time. Lifted when no member holds a seat or an unresolved fence.                                                            |
+| **Buy attempt**        | One Pending to Buying move of a feature row, identified by `BuyAttemptId` (returned as `paymentAttemptId`).                                                                                                                 |
+| **Pay fence**          | `PayStartedAt` + `PayToken`, written by `machine/paying` before KTMB Pay. The grant holder can reopen it with `pay-not-sent` only while uncaptured, for the same attempt/token, with no verified evidence for that attempt. |
+| **Fence sweep**        | The only writer of `FenceResolvedAt`, once the latest requested departure has passed.                                                                                                                                       |
+| **Passport key**       | A keyed hash of the normalized passport number, kept after erasure until protection ends; what the cross-account `passenger_busy` guard uses.                                                                               |
 
 ## Anti-terms
 

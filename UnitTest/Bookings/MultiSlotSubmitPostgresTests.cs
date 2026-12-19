@@ -100,7 +100,8 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     bool EverBuying = false,
     bool PayStarted = false,
     bool FenceResolved = false,
-    Cancel Cancellation = Cancel.None);
+    Cancel Cancellation = Cancel.None,
+    PaymentMethod Method = PaymentMethod.Card);
 
   private static async Task<Guid> Insert(MainDbContext db, string user, string passport, DateOnly date, Seed s)
   {
@@ -111,7 +112,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       CreatedAt = DateTime.UtcNow,
       Name = "t",
       Description = "t",
-      TransactionType = 16,
+      TransactionType = (short)(s.Method == PaymentMethod.Card ? 16 : 0),
       Amount = 10m,
       From = "a",
       To = "b",
@@ -129,7 +130,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       Id = Guid.NewGuid(),
       CreatedAt = DateTime.UtcNow,
       Status = (byte)s.Status,
-      PaymentMethod = 1,
+      PaymentMethod = (byte)s.Method,
       Date = date,
       Time = s.Time,
       Direction = TrainDirection.WToJ.ToData(),
@@ -344,7 +345,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     await using var db = NewDb();
     var user = await NewUser(db);
     var date = Day();
-    await Insert(db, user, "WALLET", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B"));
+    await Insert(db, user, "WALLET", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Method: PaymentMethod.Wallet));
     await Insert(db, user, "OPEN", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Cancellation: Cancel.Open));
     await Insert(db, user, "DONE", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Cancellation: Cancel.Confirmed));
     foreach (var p in new[] { "WALLET", "OPEN" })
@@ -447,7 +448,8 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     public Task<Result<Unit>> Add(string action) => Task.FromResult(new Unit().ToResult());
   }
 
-  private static SubmitService Service(MainDbContext db, IBookingSubmissionRepository? submissions = null)
+  private static SubmitService Service(MainDbContext db, IBookingSubmissionRepository? submissions = null,
+    Func<IBookingCreateCore, IBookingCreateCore>? decorateCreator = null)
   {
     var rig = new BookingSubmitTests.Rig();
     var events = new Events();
@@ -460,7 +462,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       new TransactionRepository(db, NullLogger<TransactionRepository>.Instance), transaction,
       new TransactionGenerator(), null!, null!, events, null!, rig.Settings, null!, users,
       NullLogger<BookingService>.Instance, rig.Time);
-    return new SubmitService(submissions ?? new BookingSubmissionRepository(db), legacy, repository,
+    return new SubmitService(submissions ?? new BookingSubmissionRepository(db), decorateCreator?.Invoke(legacy) ?? legacy, repository,
       new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance), users,
       rig.Costs, rig.Timings, rig.Schedules, rig.Settings, transaction, events, rig.Time);
   }
@@ -507,7 +509,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
       var accepted = (await submit).Get();
       ((BookingSubmitException)(await toggle).FailureOrDefault()!).Code.Should().Be("drain_not_empty");
       (await safety.State()).PassportGuard.Should().BeTrue();
-      (await safety.Drain(DateTimeOffset.UtcNow)).Should().Contain(x => x.Id == accepted.BookingIds.Single());
+      (await safety.Drain(DateTimeOffset.UtcNow, int.MaxValue)).Should().Contain(x => x.Id == accepted.BookingIds.Single());
     }
     finally
     {
@@ -644,13 +646,34 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     await using var db = NewDb();
     var user = await NewUser(db);
     var date = Day();
-    var service = Service(db);
-    // the second line collides with the first on 09:00, so nothing is created, party row included
+    FailSecondCreate? failure = null;
+    var service = Service(db, decorateCreator: inner => failure = new FailSecondCreate(inner, db));
+    // Both lines pass evaluation. The injected failure happens only after the
+    // real first create has written a booking inside the cart transaction.
     var request = new BookingSubmitRequest(
-      [Submitted(date, "ONE", T(8), true, T(9)), Submitted(date, "ONE", T(9), true, T(8))], "20");
+      [Submitted(date, "ONE", T(8), true, T(9)), Submitted(date, "TWO", T(9), true, T(8))], "20");
     (await service.Submit(user, "k1", Hash(request), request, null, 10, new SlotAdmission(true, true))).IsFailure().Should().BeTrue();
+    failure!.Calls.Should().Be(2);
+    failure.FirstWritten.Should().BeTrue();
     await using var check = NewDb();
     (await check.Bookings.CountAsync(b => b.UserId == user)).Should().Be(0);
     (await check.BookingParties.CountAsync(p => p.UserId == user)).Should().Be(0);
+    (await check.BookingSubmissions.CountAsync(s => s.UserId == user)).Should().Be(0);
+  }
+
+  private sealed class FailSecondCreate(IBookingCreateCore inner, MainDbContext db) : IBookingCreateCore
+  {
+    public int Calls;
+    public bool FirstWritten;
+    public async Task<Result<BookingPrincipal>> CreateCore(string userId, decimal cost, BookingRecord record,
+      BookingPriceBreakdown? breakdown, PaymentMethod paymentMethod)
+    {
+      if (++this.Calls == 2)
+        return new InvalidOperationException("Injected second-line create failure");
+      var created = await inner.CreateCore(userId, cost, record, breakdown, paymentMethod);
+      created.IsSuccess().Should().BeTrue(created.FailureOrDefault()?.ToString());
+      this.FirstWritten = await db.Bookings.AnyAsync(b => b.Id == created.Get().Id);
+      return created;
+    }
   }
 }

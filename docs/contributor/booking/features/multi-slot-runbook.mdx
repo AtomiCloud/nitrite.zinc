@@ -26,6 +26,8 @@ The `AddMultiSlotBookings` migration is forward-only (`Down` throws). It also ba
 
 KTMB ownership keys stay case-sensitive and trim the same explicit Unicode whitespace set in C# and PostgreSQL, including tabs and non-breaking spaces. The rerunnable ticket backfill first reconciles older ownership keys, merging aliases for the same booking while retaining every distinct owner. Activation refuses non-canonical ownership rows until that repair completes.
 
+`NormalizeKtmbTicketIdentifiers` installs or updates the normalization function under the migration role. The API backfill only repairs data; the runtime role needs table access and function execution, never ownership of the migration function or permission to replace it.
+
 ## The one lock order
 
 Every final Pending → Buying claim (ordinary and feature, wallet and card) and every transition of a feature row runs `BookingMultiSlotSafety.Lock` inside a **read committed** transaction. It refuses any other isolation level.
@@ -54,10 +56,10 @@ An un-keyed booking cannot take a passport lock, so it takes the train day exclu
 
 | Case                                                            | Ordinary row                                    | Feature row               |
 | --------------------------------------------------------------- | ----------------------------------------------- | ------------------------- |
-| Not `Pending`, or has a booking number                          | today's generic 409                             | 409 `booking_not_pending` |
+| Not `Pending`, or has a booking number                          | today's generic 400                             | 409 `booking_not_pending` |
 | No `time`                                                       | allowed                                         | 409 `slot_required`       |
 | Party pinned to another time                                    | —                                               | 409 `party_pinned`        |
-| Time not in the effective options, or past cutoff               | generic 409 if `time ≠ Time`                    | 409 `slot_not_acceptable` |
+| Time not in the effective options, or past cutoff               | generic 400 if `time ≠ Time`                    | 409 `slot_not_acceptable` |
 | Guard off                                                       | allowed                                         | 409 `passenger_busy`      |
 | Row has no passport key                                         | compared by passport                            | 409 `passenger_busy`      |
 | Its own unreconciled stale proof                                | —                                               | 409 `passenger_busy`      |
@@ -137,6 +139,8 @@ All are admin only, under `/api/v1/Booking/admin`:
 
 Do every step on staging first. Prod needs the owner's OK.
 
+Before activation, verify `Payment:Card:Enabled`, `Payment:Card:BookingsEnabled` and `Booking:MultiTripSubmitEnabled` are enabled. The multi-slot gate requires all three before `GET Payment/features` can advertise it.
+
 1. Deploy zinc with all flags off. Wait until every zinc replica runs the new release (`kubectl rollout status`). Old and new pods may overlap only while no feature row can exist.
 2. Set `Booking:PassportKeySecret` from the secret store (`Atomi_Booking__PassportKeySecret`, at least 32 characters). Never put it in a config file. Roll the pods so every writer keys new bookings.
 3. Deploy tin with `buyer.slotAware: true`. Confirm tin logs "slot-aware mode on".
@@ -149,7 +153,7 @@ Do every step on staging first. Prod needs the owner's OK.
 ## Rollback
 
 1. Set `Booking:MultiSlotEnabled` and `Booking:PartyTogetherEnabled` to false and deploy. New feature submits stop; existing feature rows keep their rules.
-2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time.
+2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time. A `termination_unconfirmed` row never clears through the sweep: keep zinc's cancellation publisher and tin's terminator running until KTMB positively confirms cancellation through [the cancellation-confirmation endpoint](../surfaces/robot-endpoints.mdx). Departure alone cannot clear that drain row.
 3. `POST multi-slot-guard/off` (refused while the drain list is not empty).
 4. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list is not empty. The migration cannot be reverted.
 

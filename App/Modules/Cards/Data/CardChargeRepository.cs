@@ -264,7 +264,22 @@ public class CardChargeRepository(
       await tx.CommitAsync();
       db.ChangeTracker.Clear();
       if (pinChanged && bookingCdc != null)
-        await bookingCdc.Add("pin");
+      {
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+          try
+          {
+            var notified = await bookingCdc.Add("pin");
+            if (notified.IsSuccess())
+              break;
+            logger.LogError(notified.FailureOrDefault(), "Failed to publish the committed pin change for booking {BookingId} (attempt {Attempt})", bookingId, attempt);
+          }
+          catch (Exception e)
+          {
+            logger.LogError(e, "Failed to publish the committed pin change for booking {BookingId} (attempt {Attempt})", bookingId, attempt);
+          }
+        }
+      }
       return true;
     }
     catch (Exception e)

@@ -83,6 +83,8 @@ public record BookingKtmbRefundRes(Guid Id, decimal RefundAmount, string RefundC
 // kept as the audit proof of which confirmation made a card refund payable
 public record KtmbCancellationConfirmedReq(string AttemptId);
 
+public record RecoveryExpireReq(IReadOnlyList<Guid>? Exclude);
+
 // Returned only to the caller that just acquired the single-use pay grant.
 public record BookingPayGrantRes(
   [property: JsonPropertyName("payStartedAt")] DateTimeOffset PayStartedAt,

@@ -201,6 +201,14 @@ public class SubmitService(
       {
         var line = request.Lines[i];
         var price = quote.Lines[i];
+        // Pricing or an earlier cart write may cross an alternative's cutoff.
+        // Recheck every requested train at the final create boundary.
+        if (line.RequestedTimes.Any(t => !BookingPurchaseTiming.CanPurchase(line.Booking.Date, t, this.Clock.GetUtcNow())))
+        {
+          var changed = quote.Lines.Select(q => q.Index == i
+            ? q with { Problems = [.. q.Problems, "past_cutoff"] } : q).ToArray();
+          return new BookingSubmitException(422, "line_problems", "A requested departure passed its cutoff; quote again", changed);
+        }
         // The ledger holds the ticket price; the card buyer adds PriorityFee once. The record carries the requested
         // set and the party, so CreateCore's slot guard applies the same duplicate rule as the quote did.
         var booking = await creator.CreateCore(userId, price.Price.Final, FeatureRecord(line, partyId),
@@ -354,6 +362,7 @@ public class SubmitService(
     var nowSgt = TimeOnly.FromDateTime(now.UtcDateTime.AddHours(8));
     var result = new List<BookingLineQuote>();
     var partyMismatch = PartyMismatch(lines);
+    var effectiveTimes = lines.Select(l => EvaluationTimes(l, slots)).ToArray();
     for (var i = 0; i < lines.Count; i++)
     {
       var line = lines[i];
@@ -367,7 +376,7 @@ public class SubmitService(
       if (line.Together && !slots.PartyTogether) { problems.Add("party_unavailable"); featureOk = false; }
       var tooMany = featureOk && line.HasAlternatives
         && (line.AlternativeTimes!.Count > MaxAlternatives || line.RequestedTimes.Count > Math.Min(slots.MaxSlotsPerLine, MaxSlotsHardLimit));
-      var times = featureOk && !tooMany ? line.RequestedTimes.Distinct().ToArray() : [rec.Time];
+      var times = effectiveTimes[i];
 
       var pastCutoff = times.Any(t => !BookingPurchaseTiming.CanPurchase(rec.Date, t, now));
       if (pastCutoff) problems.Add("past_cutoff");
@@ -387,8 +396,8 @@ public class SubmitService(
       }
       // two lines of one passenger and day may not share ANY requested time (pairwise inside the cart); two ordinary
       // lines still collide only on the same time, which is the same rule
-      if (lines.Where((_, j) => j != i).Any(o => SamePassengerDay(o, line)
-        && o.RequestedTimes.Intersect(line.RequestedTimes).Any()) && !problems.Contains("duplicate_line"))
+      if (Enumerable.Range(0, lines.Count).Any(j => j != i && SamePassengerDay(lines[j], line)
+        && effectiveTimes[j].Intersect(times).Any()) && !problems.Contains("duplicate_line"))
         problems.Add("duplicate_line");
       // The account's OWN active booking of this passport on this train. Another account's is never looked at, so a
       // quote can reveal nothing about who else booked a passenger (KTMB rejects a duplicate passport at buy time and
@@ -484,6 +493,14 @@ public class SubmitService(
         LastSlotTime = line.HasAlternatives ? line.RequestedTimes.Max() : null,
         PartyId = line.Together ? partyId : null,
       };
+
+  private static TimeOnly[] EvaluationTimes(BookingSubmitLine line, SlotAdmission slots)
+  {
+    var allowed = (!line.HasAlternatives || slots.MultiSlot) && (!line.Together || slots.PartyTogether);
+    var tooMany = line.HasAlternatives && (line.AlternativeTimes!.Count > MaxAlternatives
+      || line.RequestedTimes.Count > Math.Min(slots.MaxSlotsPerLine, MaxSlotsHardLimit));
+    return allowed && !tooMany ? line.RequestedTimes.Distinct().ToArray() : [line.Booking.Time];
+  }
 
   // plan 4.1.7: together lines must share date, direction and the same SET of times; when they do not, every together
   // line is refused (the customer cannot tell which one is the odd one out).

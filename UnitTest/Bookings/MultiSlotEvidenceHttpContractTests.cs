@@ -52,9 +52,44 @@ public class MultiSlotEvidenceHttpContractTests
     var service = Stub<IBookingService>.Make(out _);
     await using var host = await PiiHost.Start(service);
     if (query == "over-limit")
-      query = "?exclude=" + string.Join(',', Enumerable.Range(0, 501).Select(_ => Guid.NewGuid()));
+      query = "?exclude=" + string.Join(',', Enumerable.Range(0, 151).Select(_ => Guid.NewGuid()));
     var (status, _, raw, _) = await host.Send(HttpMethod.Post,
       "/api/v1/Booking/recovery-expire" + query, "tin-worker", "tin");
+    status.Should().Be(400, raw);
+  }
+
+  [Theory]
+  [InlineData(150, false, 200)]
+  [InlineData(151, false, 400)]
+  [InlineData(500, true, 200)]
+  [InlineData(501, true, 400)]
+  public async Task RecoveryExpiryAcceptsTheWholeProtectedSetWithoutExceedingTheRequestLineLimit(int count, bool json, int expected)
+  {
+    var ids = Enumerable.Range(0, count).Select(_ => Guid.NewGuid()).ToArray();
+    var service = Stub<IBookingService>.Make(out var stub);
+    stub.Handlers[nameof(IBookingService.ExpireRecovery)] = args =>
+    {
+      ((IReadOnlySet<Guid>)args[1]!).Should().BeEquivalentTo(ids);
+      return Task.FromResult(((IEnumerable<BookingPrincipal>)[]).ToResult());
+    };
+    await using var host = await PiiHost.Start(service);
+    var route = "/api/v1/Booking/recovery-expire" + (json ? "" : "?exclude=" + string.Join(',', ids));
+    ("POST " + route + " HTTP/1.1").Length.Should().BeLessThan(8192);
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin",
+      json ? new { exclude = ids } : null);
+    status.Should().Be(expected, raw);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RecoveryExpiryRejectsMalformedBodyIdsOrMixedExclusionForms(bool mixed)
+  {
+    var service = Stub<IBookingService>.Make(out _);
+    await using var host = await PiiHost.Start(service);
+    var route = "/api/v1/Booking/recovery-expire" + (mixed ? "?exclude=" + Guid.NewGuid() : "");
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post, route, "tin-worker", "tin",
+      new { exclude = new[] { mixed ? Guid.NewGuid().ToString() : "not-a-guid" } });
     status.Should().Be(400, raw);
   }
 

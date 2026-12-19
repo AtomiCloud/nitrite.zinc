@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace App.Modules.Bookings.API.V1;
 
-// Admin operations of the multi-slot safety foundation (runbook: docs/contributor/booking/features/multi-slot-safety.mdx).
+// Admin operations of the multi-slot safety foundation (runbook: docs/contributor/booking/features/multi-slot-runbook.mdx).
 // Admin only. The guard is never changed by configuration, only here.
 [ApiVersion(1.0)]
 [ApiController]

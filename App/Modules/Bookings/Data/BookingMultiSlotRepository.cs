@@ -83,10 +83,11 @@ public partial class BookingRepository
       var protectedPassenger = await BookingMultiSlotSafety.CheckPassengerProtection(db, row, lockedNow);
       if (protectedPassenger.IsFailure())
         return protectedPassenger.FailureOrDefault()!;
-      if (!BookingSlotRules.IsOpen(row.Date, row.Time, lockedNow)
+      var grantNow = (safetyClock ?? TimeProvider.System).GetUtcNow();
+      if (!BookingSlotRules.IsOpen(row.Date, row.Time, grantNow)
         || !BookingSlotRules.EffectiveOptions(row.Time, row.SlotOptions, row.Party?.PinnedTime).Contains(row.Time))
         return MultiSlotBooking.Refuse("slot_not_acceptable", "The attempt time is no longer open");
-      row.PayStartedAt = lockedNow.UtcDateTime;
+      row.PayStartedAt = grantNow.UtcDateTime;
       row.PayToken = payToken;
       await db.SaveChangesAsync();
       return row.ToPrincipal();

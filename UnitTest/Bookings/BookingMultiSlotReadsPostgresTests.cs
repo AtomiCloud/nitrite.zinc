@@ -72,14 +72,15 @@ public class BookingMultiSlotReadsPostgresTests
   private static readonly Random Rng = new();
 
   // every test owns a date, so slots never collide across tests or runs
-  private static async Task<DateOnly> UniqueDate(MainDbContext db)
+  private static async Task<DateOnly> UniqueDate(MainDbContext db, int days = 1)
   {
     // A reused local test database can contain dates from earlier runs.
     // Reserve an empty date so queue totals never depend on those fixtures.
     while (true)
     {
       var date = new DateOnly(2100, 1, 1).AddDays(Rng.Next(0, 2_500_000));
-      if (!await db.Bookings.AsNoTracking().AnyAsync(b => b.Date == date))
+      var end = date.AddDays(days);
+      if (!await db.Bookings.AsNoTracking().AnyAsync(b => b.Date >= date && b.Date < end))
         return date;
     }
   }
@@ -411,7 +412,7 @@ public class BookingMultiSlotReadsPostgresTests
       return;
     await using var db = NewDb();
     var f = await NewUser(db);
-    var date = await UniqueDate(db);
+    var date = await UniqueDate(db, days: 2);
     await NewBooking(db, f, date, T0830, [T0830, T0900], status: BookStatus.Buying);
     await NewBooking(db, f, date, T0830, [T0830, T0900], direction: TrainDirection.JToW);
 

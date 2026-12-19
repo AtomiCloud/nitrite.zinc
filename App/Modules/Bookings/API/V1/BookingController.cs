@@ -20,6 +20,7 @@ using Domain.Timings;
 using Domain.User;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
 using Utils = App.Utility.Utils;
 
@@ -398,13 +399,21 @@ public partial class BookingController(
   // this on every drain tick; idempotent, returns the bookings it ended.
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovery-expire")]
-  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery([FromQuery] string? exclude = null)
+  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery([FromQuery] string? exclude = null,
+    [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RecoveryExpireReq? request = null)
   {
     HashSet<Guid>? excluded = null;
-    if (this.Request.Query.ContainsKey("exclude"))
+    if (request != null)
     {
-      const int maxExcluded = 500;
-      const string invalid = "exclude must contain at most 500 comma-separated booking GUIDs";
+      if (this.Request.Query.ContainsKey("exclude") || request.Exclude == null || request.Exclude.Count > 500)
+        return this.BadRequest(new { reason = "invalid_exclude", message = "Send one JSON exclude array of at most 500 booking GUIDs" });
+      excluded = [.. request.Exclude];
+    }
+    else if (this.Request.Query.ContainsKey("exclude"))
+    {
+      // Legacy query form stays below Kestrel's default 8 KB request-line cap.
+      const int maxExcluded = 150;
+      const string invalid = "The legacy exclude query accepts at most 150 comma-separated booking GUIDs; use a JSON body for more";
       if (this.Request.Query["exclude"].Count != 1 || string.IsNullOrEmpty(exclude)
         || exclude.Length > maxExcluded * 37)
         return this.BadRequest(new { reason = "invalid_exclude", message = invalid });

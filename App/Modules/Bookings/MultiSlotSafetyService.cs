@@ -109,14 +109,14 @@ public sealed class MultiSlotSafetyService(
   // ---------------------------------------------------------------- the guard toggle
 
   // protected bookings (departure ahead) whose key does not count for this secret identity: none, or another secret's
-  private async Task<(int Unkeyed, int Erased)> UnkeyedProtected(DateTimeOffset now, byte[]? identity)
+  private async Task<(int Unkeyed, int Erased)> UnkeyedProtected(DateTimeOffset now, byte[]? identity, CancellationToken ct = default)
   {
     var horizon = Horizon(now);
     var rows = await db
       .Bookings.AsNoTracking()
       .Where(x => x.Date >= horizon && (x.PassportKey == null || x.PassportKeyId == null || identity == null || x.PassportKeyId != identity))
       .Select(x => new { x.Date, Deadline = x.LastSlotTime ?? x.Time, Blank = x.Passenger.PassportNumber == "" })
-      .ToListAsync();
+      .ToListAsync(ct);
     var live = rows.Where(r => !Passed(r.Date, r.Deadline, now)).ToList();
     return (live.Count(r => !r.Blank), live.Count(r => r.Blank));
   }
@@ -133,8 +133,8 @@ public sealed class MultiSlotSafetyService(
       )
       .SingleAsync();
 
-  private async Task<MultiSlotSafetyData> Row() =>
-    await db.MultiSlotSafety.FirstOrDefaultAsync(x => x.Id == MultiSlotSafetyData.SingletonId)
+  private async Task<MultiSlotSafetyData> Row(CancellationToken ct = default) =>
+    await db.MultiSlotSafety.FirstOrDefaultAsync(x => x.Id == MultiSlotSafetyData.SingletonId, ct)
     ?? throw new InvalidOperationException("The MultiSlotSafety singleton row is missing (migration AddMultiSlotBookings)");
 
   // Turn the passport guard ON: only with the passport-key secret configured, zero un-keyed protected rows (erased
@@ -199,7 +199,7 @@ public sealed class MultiSlotSafetyService(
   // Keys un-keyed (or other-secret keyed) bookings whose departure has not passed. Every batch is its own READ
   // COMMITTED transaction holding the SHARED guard lock, and re-checks this pod's identity against the guard AFTER
   // the lock: a guard/on (EXCLUSIVE) with another identity can never interleave with a batch that rewrites keys.
-  private async Task<int> KeyBatches(DateTimeOffset now, int maxBatches)
+  private async Task<int> KeyBatches(DateTimeOffset now, int maxBatches, CancellationToken ct = default)
   {
     if (!keyer.Configured)
       return 0;
@@ -208,9 +208,10 @@ public sealed class MultiSlotSafetyService(
     var keyed = 0;
     for (var i = 0; i < maxBatches; i++)
     {
+      ct.ThrowIfCancellationRequested();
       db.ChangeTracker.Clear();
-      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-      if (!MayKey(await BookingMultiSlotSafety.LockGuardState(db), identity))
+      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+      if (!MayKey(await BookingMultiSlotSafety.LockGuardState(db, ct), identity))
         break;
       var rows = await db
         .Bookings.Where(x =>
@@ -220,13 +221,16 @@ public sealed class MultiSlotSafetyService(
         )
         .OrderBy(x => x.Id)
         .Take(Batch)
-        .ToListAsync();
+        .ToListAsync(ct);
       if (rows.Count == 0)
         break;
       foreach (var r in rows)
+      {
+        ct.ThrowIfCancellationRequested();
         keyer.Stamp(r);
-      await db.SaveChangesAsync();
-      await tx.CommitAsync();
+      }
+      await db.SaveChangesAsync(ct);
+      await tx.CommitAsync(ct);
       keyed += rows.Count;
       if (rows.Count < Batch)
         break;
@@ -278,7 +282,6 @@ public sealed class MultiSlotSafetyService(
     await BookingMultiSlotSafety.LockGuardExclusive(db);
     if (await BookingMultiSlotSafety.ReadGuard(db))
       return BookingMultiSlotSafety.Refuse("guard_on", "The ticket backfill runs only while the passport guard is off");
-    await db.Database.ExecuteSqlRawAsync(KtmbTicketIdentifier.FunctionSql);
     // Reconcile owners written by an older backfill, including proof-only owners
     // whose numbers no longer appear on the booking. Preserve one row per owner
     // and any ambiguity marker before normalizing keys that may collide.
@@ -318,19 +321,20 @@ public sealed class MultiSlotSafetyService(
   // ONLY writer of FenceResolvedAt), clears unreconciled markers at the same moment, recomputes the party pin and
   // emits CDC for pin changes. Then clears PassportKey of erased rows whose protection ended, and keys any new
   // un-keyed protected rows (if some cannot be keyed, the passport backfill stamp is cleared: the gate fails closed).
-  public async Task<MultiSlotSweepResult> Sweep(DateTimeOffset now)
+  public async Task<MultiSlotSweepResult> Sweep(DateTimeOffset now, CancellationToken ct = default)
   {
+    ct.ThrowIfCancellationRequested();
     var fenced = await db
       .Bookings.AsNoTracking()
       .Where(x => x.PayStartedAt != null && x.FenceResolvedAt == null)
       .Select(x => new { x.Id, x.Date, Deadline = x.LastSlotTime ?? x.Time })
-      .ToListAsync();
+      .ToListAsync(ct);
     var stale = await db
       .BookingAttemptEvidence.AsNoTracking()
       .Where(e => e.Unreconciled)
       .Join(db.Bookings, e => e.BookingId, b => b.Id, (e, b) => new { b.Id, b.Date, Deadline = b.LastSlotTime ?? b.Time })
       .Distinct()
-      .ToListAsync();
+      .ToListAsync(ct);
     var due = fenced
       .Concat(stale)
       .Where(x => Passed(x.Date, x.Deadline, now))
@@ -341,14 +345,15 @@ public sealed class MultiSlotSafetyService(
     int resolved = 0, reconciled = 0, pins = 0;
     foreach (var id in due)
     {
+      ct.ThrowIfCancellationRequested();
       try
       {
-        var (f, r, p) = await this.SweepOne(id, now);
+        var (f, r, p) = await this.SweepOne(id, now, ct);
         resolved += f;
         reconciled += r;
         pins += p ? 1 : 0;
       }
-      catch (Exception e)
+      catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
       {
         logger.LogError(e, "Multi-slot sweep failed for Booking '{Id}'; retrying next run", id);
       }
@@ -358,48 +363,62 @@ public sealed class MultiSlotSafetyService(
       }
     }
     if (pins > 0)
+    {
+      ct.ThrowIfCancellationRequested();
+      // Redis CDC uses the client's configured command timeout; it has no
+      // cancellation-token overload. The following phase checks cancellation.
       await cdc.Add("pin");
+    }
 
-    var cleared = await this.ClearEndedKeys(now);
+    var cleared = await this.ClearEndedKeys(now, ct);
     var keyed = 0;
     try
     {
-      keyed = await this.KeyBatches(now, 4);
+      keyed = await this.KeyBatches(now, 4, ct);
+    }
+    catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+    {
+      logger.LogError(e, "Multi-slot passport keying failed; retrying next run");
+    }
+    // Measure readiness even if a batch failed: its transaction has disposed
+    // and rolled back, so the fresh measurement can clear an obsolete stamp.
+    try
+    {
       // the readiness clear crosses the same boundary as the key batches: its own READ COMMITTED transaction, the
       // SHARED guard lock, and a fresh identity check AFTER the lock, so a sweep on a pod with another (or old) secret
       // can never clear the readiness of a guard turned on with a new identity
       db.ChangeTracker.Clear();
-      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-      var guard = await BookingMultiSlotSafety.LockGuardState(db);
+      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+      var guard = await BookingMultiSlotSafety.LockGuardState(db, ct);
       if (MayKey(guard, keyer.Identity))
       {
-        var safety = await Row();
+        var safety = await Row(ct);
         if (safety.PassportBackfillAt != null)
         {
           // measured against the guard's identity (or this pod's while the guard is off)
-          var (unkeyed, _) = await UnkeyedProtected(now, guard.On ? guard.KeyId : keyer.Identity);
+          var (unkeyed, _) = await UnkeyedProtected(now, guard.On ? guard.KeyId : keyer.Identity, ct);
           if (unkeyed > 0)
           {
             safety.PassportBackfillAt = null;
             safety.UpdatedAt = now.UtcDateTime;
-            await db.SaveChangesAsync();
+            await db.SaveChangesAsync(ct);
             logger.LogWarning("{Unkeyed} un-keyed protected booking(s): multi-slot admission is off until the passport-key backfill completes", unkeyed);
           }
         }
       }
-      await tx.CommitAsync();
+      await tx.CommitAsync(ct);
     }
-    catch (Exception e)
+    catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
     {
-      logger.LogError(e, "Multi-slot passport keying failed; retrying next run");
+      logger.LogError(e, "Multi-slot readiness check failed; retrying next run");
     }
     return new MultiSlotSweepResult(resolved, reconciled, pins, cleared, keyed);
   }
 
-  private async Task<(int Resolved, int Reconciled, bool PinChanged)> SweepOne(Guid id, DateTimeOffset now)
+  private async Task<(int Resolved, int Reconciled, bool PinChanged)> SweepOne(Guid id, DateTimeOffset now, CancellationToken ct)
   {
-    await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-    var row = await BookingMultiSlotSafety.Lock(db, id);
+    await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+    var row = await BookingMultiSlotSafety.Lock(db, id, ct);
     if (row == null || !BookingMultiSlotSafety.DeadlinePassed(row, now))
       return (0, 0, false);
     var resolved = 0;
@@ -410,17 +429,17 @@ public sealed class MultiSlotSafetyService(
     }
     var reconciled = await db
       .BookingAttemptEvidence.Where(e => e.BookingId == id && e.Unreconciled)
-      .ExecuteUpdateAsync(s => s.SetProperty(e => e.Unreconciled, false));
-    await db.SaveChangesAsync();
-    var pin = await BookingMultiSlotSafety.RecomputePin(db, row);
-    await db.SaveChangesAsync();
-    await tx.CommitAsync();
+      .ExecuteUpdateAsync(s => s.SetProperty(e => e.Unreconciled, false), ct);
+    await db.SaveChangesAsync(ct);
+    var pin = await BookingMultiSlotSafety.RecomputePin(db, row, ct);
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
     return (resolved, reconciled, pin);
   }
 
   // erasure retention: an erased row keeps its PassportKey only while protected (latest requested departure not
   // passed, or a fence / stale proof unresolved)
-  private async Task<int> ClearEndedKeys(DateTimeOffset now)
+  private async Task<int> ClearEndedKeys(DateTimeOffset now, CancellationToken ct)
   {
     var candidates = await db
       .Bookings.Where(x =>
@@ -430,7 +449,7 @@ public sealed class MultiSlotSafetyService(
         && !db.BookingAttemptEvidence.Any(e => e.BookingId == x.Id && e.Unreconciled)
       )
       .Select(x => new { x.Id, x.Date, Deadline = x.LastSlotTime ?? x.Time })
-      .ToListAsync();
+      .ToListAsync(ct);
     var ids = candidates.Where(c => Passed(c.Date, c.Deadline, now)).Select(c => c.Id).ToArray();
     if (ids.Length == 0)
       return 0;
@@ -440,6 +459,6 @@ public sealed class MultiSlotSafetyService(
         && x.Passenger.PassportNumber == ""
         && !(x.PayStartedAt != null && x.FenceResolvedAt == null && x.BookingNo == null)
       )
-      .ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportKey, (byte[]?)null));
+      .ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportKey, (byte[]?)null), ct);
   }
 }

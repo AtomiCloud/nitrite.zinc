@@ -92,6 +92,39 @@ public class MultiSlotSubmitTests
 
   // ---- the gate (plan 4.1.1) ----
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RefusedAlternativesDoNotCreateCartDuplicatesForAnOrdinaryLine(bool on)
+  {
+    var r = new BookingSubmitTests.Rig();
+    var lines = new[] { Multi("P123", false, T(9)), At("P123", T(9)) };
+    var quote = (await r.Service.Quote("user", lines, null, 10, on ? On : SlotAdmission.Off)).Get();
+    if (on)
+      quote.Lines.Should().OnlyContain(x => x.Problems.Contains("duplicate_line"));
+    else
+    {
+      quote.Lines[0].Problems.Should().Equal("multi_slot_unavailable");
+      quote.Lines[1].Problems.Should().BeEmpty();
+    }
+  }
+
+  [Fact]
+  public async Task AnAlternativeThatPassesItsCutoffDuringPricingIsNotCreated()
+  {
+    var r = new BookingSubmitTests.Rig();
+    var cutoff = new DateTimeOffset(BookingPurchaseTiming.DepartureUtc(BookingSubmitTests.Travel, T(6))).AddHours(-2);
+    r.Time.Now = cutoff.AddSeconds(-1);
+    r.PriceAt = time =>
+    {
+      if (time == T(6)) r.Time.Now = cutoff.AddSeconds(1);
+      return 10m;
+    };
+    var result = await r.Submit([Multi("P123", false, T(6))], slots: On);
+    ((BookingSubmitException)result.FailureOrDefault()!).Lines.Single().Problems.Should().Equal("past_cutoff");
+    r.Creates.Should().Be(0);
+  }
+
   [Fact]
   public async Task AlternativesNeedTheMultiSlotGate()
   {

@@ -65,31 +65,31 @@ public static class BookingMultiSlotSafety
   private static bool InTransaction(MainDbContext db) =>
     Transaction.Current != null || db.Database.CurrentTransaction != null;
 
-  public static async Task<bool> IsReadCommitted(MainDbContext db)
+  public static async Task<bool> IsReadCommitted(MainDbContext db, CancellationToken ct = default)
   {
     var level = await db
       .Database.SqlQueryRaw<string>("SELECT current_setting('transaction_isolation') AS \"Value\"")
-      .ToListAsync();
+      .ToListAsync(ct);
     return level.FirstOrDefault() == "read committed";
   }
 
-  private static async Task RequireReadCommitted(MainDbContext db, string what)
+  private static async Task RequireReadCommitted(MainDbContext db, string what, CancellationToken ct = default)
   {
     if (!InTransaction(db))
       throw new InvalidOperationException($"{what} needs an open transaction (advisory locks are transaction-scoped)");
-    if (!await IsReadCommitted(db))
+    if (!await IsReadCommitted(db, ct))
       throw new InvalidOperationException($"{what} needs a READ COMMITTED transaction");
   }
 
-  private static Task AdvisoryLock(MainDbContext db, string key) =>
-    db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", key);
+  private static Task AdvisoryLock(MainDbContext db, string key, CancellationToken ct = default) =>
+    db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", [key], ct);
 
   // ---------------------------------------------------------------- the passport guard
 
   // The shared guard lock + the guard read (feature admission and every claim). Takes the SHARED advisory lock on the
   // guard key for the rest of the transaction, so the admin toggle (EXCLUSIVE) can never straddle this transaction.
   // The read is fresh even inside a RepeatableRead transaction (it then runs on its own connection, committed rows).
-  public static async Task<bool> LockGuard(MainDbContext db) => (await LockGuardState(db)).On;
+  public static async Task<bool> LockGuard(MainDbContext db, CancellationToken ct = default) => (await LockGuardState(db, ct)).On;
 
   // the guard and the identity of the passport-key secret it was turned on with
   public sealed record GuardState(bool On, byte[]? KeyId)
@@ -97,23 +97,23 @@ public static class BookingMultiSlotSafety
     public static GuardState Off { get; } = new(false, null);
   }
 
-  public static async Task<GuardState> LockGuardState(MainDbContext db)
+  public static async Task<GuardState> LockGuardState(MainDbContext db, CancellationToken ct = default)
   {
     if (!InTransaction(db))
       throw new InvalidOperationException("LockGuard needs an open transaction (advisory locks are transaction-scoped)");
-    await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock_shared(hashtextextended({0}, 0))", GuardLockKey);
-    return await IsReadCommitted(db) ? await ReadGuardState(db) : await CommittedGuard(db);
+    await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock_shared(hashtextextended({0}, 0))", [GuardLockKey], ct);
+    return await IsReadCommitted(db, ct) ? await ReadGuardState(db, ct) : await CommittedGuard(db, ct);
   }
 
   // the guard as this transaction sees it (call under LockGuard / Lock)
   public static async Task<bool> ReadGuard(MainDbContext db) => (await ReadGuardState(db)).On;
 
-  public static async Task<GuardState> ReadGuardState(MainDbContext db) =>
+  public static async Task<GuardState> ReadGuardState(MainDbContext db, CancellationToken ct = default) =>
     await db
       .MultiSlotSafety.AsNoTracking()
       .Where(x => x.Id == MultiSlotSafetyData.SingletonId)
       .Select(x => new GuardState(x.PassportGuard, x.PassportKeyId))
-      .FirstOrDefaultAsync() ?? GuardState.Off;
+      .FirstOrDefaultAsync(ct) ?? GuardState.Off;
 
   // a booking key counts only with the guard on and when it was stamped with the guard's secret identity; anything
   // else (no key, another secret, an old secret) is treated as un-keyed: compared by passport, fail closed
@@ -132,17 +132,17 @@ public static class BookingMultiSlotSafety
   }
 
   // the committed guard row, on a connection outside the ambient transaction
-  private static async Task<GuardState> CommittedGuard(MainDbContext db)
+  private static async Task<GuardState> CommittedGuard(MainDbContext db, CancellationToken ct = default)
   {
     var connection = db.Database.GetConnectionString() ?? throw new InvalidOperationException("No connection string");
     using var outside = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
     await using var conn = new NpgsqlConnection(connection);
-    await conn.OpenAsync();
+    await conn.OpenAsync(ct);
     await using var cmd = new NpgsqlCommand(
       "SELECT \"PassportGuard\", \"PassportKeyId\" FROM \"MultiSlotSafety\" WHERE \"Id\" = $1", conn);
     cmd.Parameters.Add(new NpgsqlParameter { Value = MultiSlotSafetyData.SingletonId });
-    await using var r = await cmd.ExecuteReaderAsync();
-    if (!await r.ReadAsync())
+    await using var r = await cmd.ExecuteReaderAsync(ct);
+    if (!await r.ReadAsync(ct))
       return GuardState.Off;
     return new GuardState(r.GetBoolean(0), r.IsDBNull(1) ? null : (byte[])r.GetValue(1));
   }
@@ -152,9 +152,9 @@ public static class BookingMultiSlotSafety
   // user row -> party row (FOR UPDATE) -> shared guard lock -> date+direction lock (guard on: shared when keyed,
   // exclusive when un-keyed) -> passport lock (guard on, row keyed) -> booking row (FOR UPDATE), then a fresh read of the booking (and its party). Every final ordinary / feature claim and every
   // transition of a feature row goes through here. Returns null when the booking does not exist.
-  public static async Task<BookingData?> Lock(MainDbContext db, Guid bookingId)
+  public static async Task<BookingData?> Lock(MainDbContext db, Guid bookingId, CancellationToken ct = default)
   {
-    await RequireReadCommitted(db, "BookingMultiSlotSafety.Lock");
+    await RequireReadCommitted(db, "BookingMultiSlotSafety.Lock", ct);
     // UserId, PartyId, Date and Direction never change; PassportKey is re-checked after the row lock
     var head = await db
       .Bookings.AsNoTracking()
@@ -168,17 +168,17 @@ public static class BookingMultiSlotSafety
         x.Date,
         x.Direction,
       })
-      .FirstOrDefaultAsync();
+      .FirstOrDefaultAsync(ct);
     if (head == null)
       return null;
 
-    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0}", head.UserId);
+    await db.Database.ExecuteSqlRawAsync("UPDATE \"Users\" SET \"Id\" = \"Id\" WHERE \"Id\" = {0}", [head.UserId], ct);
     if (head.PartyId != null)
       await db.Database.ExecuteSqlRawAsync(
         "SELECT 1 FROM \"BookingParties\" WHERE \"Id\" = {0} FOR UPDATE",
-        head.PartyId.Value
+        [head.PartyId.Value], ct
       );
-    var state = await LockGuardState(db);
+    var state = await LockGuardState(db, ct);
     var guard = state.On;
     var headKey = EffectiveKey(head.PassportKey, head.PassportKeyId, state);
     if (guard)
@@ -186,15 +186,15 @@ public static class BookingMultiSlotSafety
       var day = DayLockKey(head.Date, head.Direction);
       if (headKey != null)
       {
-        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock_shared(hashtextextended({0}, 0))", day);
-        await AdvisoryLock(db, PassportLockKey(headKey, head.Date, head.Direction));
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock_shared(hashtextextended({0}, 0))", [day], ct);
+        await AdvisoryLock(db, PassportLockKey(headKey, head.Date, head.Direction), ct);
       }
       else
-        await AdvisoryLock(db, day);
+        await AdvisoryLock(db, day, ct);
     }
-    await db.Database.ExecuteSqlRawAsync("SELECT 1 FROM \"Bookings\" WHERE \"Id\" = {0} FOR UPDATE", bookingId);
+    await db.Database.ExecuteSqlRawAsync("SELECT 1 FROM \"Bookings\" WHERE \"Id\" = {0} FOR UPDATE", [bookingId], ct);
 
-    var row = await Fresh(db, bookingId);
+    var row = await Fresh(db, bookingId, ct);
     if (row == null)
       return null;
     // keyed by the backfill between the first read and the row lock: take its passport lock now (the exclusive day lock
@@ -202,38 +202,38 @@ public static class BookingMultiSlotSafety
     // waits on another user's booking row.
     var rowKey = EffectiveKey(row, state);
     if (guard && rowKey != null && (headKey == null || !rowKey.SequenceEqual(headKey)))
-      await AdvisoryLock(db, PassportLockKey(rowKey, row.Date, row.Direction));
+      await AdvisoryLock(db, PassportLockKey(rowKey, row.Date, row.Direction), ct);
     return row;
   }
 
   // a fresh read of a booking and its party: a tracked instance is reloaded (same instance, current values)
-  private static async Task<BookingData?> Fresh(MainDbContext db, Guid id)
+  private static async Task<BookingData?> Fresh(MainDbContext db, Guid id, CancellationToken ct = default)
   {
     var tracked = db.ChangeTracker.Entries<BookingData>().FirstOrDefault(e => e.Entity.Id == id);
     BookingData? row;
     if (tracked != null)
     {
-      await tracked.ReloadAsync();
+      await tracked.ReloadAsync(ct);
       row = tracked.State == EntityState.Detached ? null : tracked.Entity;
     }
     else
-      row = await db.Bookings.FirstOrDefaultAsync(x => x.Id == id);
+      row = await db.Bookings.FirstOrDefaultAsync(x => x.Id == id, ct);
     if (row?.PartyId != null)
-      row.Party = await FreshParty(db, row.PartyId.Value);
+      row.Party = await FreshParty(db, row.PartyId.Value, ct);
     return row;
   }
 
-  private static async Task<BookingPartyData?> FreshParty(MainDbContext db, Guid partyId)
+  private static async Task<BookingPartyData?> FreshParty(MainDbContext db, Guid partyId, CancellationToken ct = default)
   {
     var tracked = db.ChangeTracker.Entries<BookingPartyData>().FirstOrDefault(e => e.Entity.Id == partyId);
     if (tracked == null)
-      return await db.BookingParties.FirstOrDefaultAsync(x => x.Id == partyId);
-    await tracked.ReloadAsync();
+      return await db.BookingParties.FirstOrDefaultAsync(x => x.Id == partyId, ct);
+    await tracked.ReloadAsync(ct);
     return tracked.State == EntityState.Detached ? null : tracked.Entity;
   }
 
-  private static async Task<BookingPartyData?> PartyOf(MainDbContext db, BookingData row) =>
-    row.PartyId == null ? null : (row.Party ??= await db.BookingParties.FirstOrDefaultAsync(x => x.Id == row.PartyId));
+  private static async Task<BookingPartyData?> PartyOf(MainDbContext db, BookingData row, CancellationToken ct = default) =>
+    row.PartyId == null ? null : (row.Party ??= await db.BookingParties.FirstOrDefaultAsync(x => x.Id == row.PartyId, ct));
 
   // ---------------------------------------------------------------- the claim guard
 
@@ -466,15 +466,15 @@ public static class BookingMultiSlotSafety
   // the pin stays while ANY member may hold a seat on it (Buying, Recovering, RMI, Completed, Terminated without a
   // confirmed cancellation, unreconciled stale proof, unresolved fence); otherwise it is lifted. Reads the members'
   // tracked (possibly unsaved) state. Returns true when PinnedTime changed (emit CDC after commit).
-  public static async Task<bool> RecomputePin(MainDbContext db, BookingData row)
+  public static async Task<bool> RecomputePin(MainDbContext db, BookingData row, CancellationToken ct = default)
   {
-    var party = await PartyOf(db, row);
+    var party = await PartyOf(db, row, ct);
     if (party == null)
       return false;
     // fresh committed state of the other members (we hold the party row lock, so it cannot change under us); a member
     // this unit of work changed but has not saved yet (the transition row) counts with its in-memory state. An
     // unchanged tracked instance may be stale (read before another transaction moved it), so it is never trusted.
-    var fresh = await db.Bookings.AsNoTracking().Where(x => x.PartyId == party.Id).ToListAsync();
+    var fresh = await db.Bookings.AsNoTracking().Where(x => x.PartyId == party.Id).ToListAsync(ct);
     var members = fresh
       .Select(m =>
       {
@@ -490,12 +490,12 @@ public static class BookingMultiSlotSafety
     var confirmed = (await db
       .BookingCancellations.Where(c => ids.Contains(c.Id) && c.ConfirmedAt != null)
       .Select(c => c.Id)
-      .ToListAsync()).ToHashSet();
+      .ToListAsync(ct)).ToHashSet();
     var proofs = (await db
       .BookingAttemptEvidence.AsNoTracking()
       .Where(e => ids.Contains(e.BookingId) && e.Unreconciled)
       .Select(e => new { e.Id, e.BookingId, e.Train, e.CreatedAt })
-      .ToListAsync())
+      .ToListAsync(ct))
       .Select(e => (e.Id, e.BookingId, e.Train, e.CreatedAt))
       .ToList();
     // evidence added in this unit of work but not saved yet counts too

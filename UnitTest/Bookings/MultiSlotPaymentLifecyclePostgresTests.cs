@@ -57,6 +57,52 @@ public class MultiSlotPaymentLifecyclePostgresTests
 
   private sealed record World(MainDbContext Db, BookingService Svc, FakePayGateway Gateway, L.Events Events);
 
+  private sealed class ThrowingCdc(bool persistent) : IBookingCdcRepository
+  {
+    public int Calls;
+    public Task<Result<Unit>> Add(string action)
+    {
+      this.Calls++;
+      System.Transactions.Transaction.Current.Should().BeNull();
+      if (persistent || this.Calls == 1)
+        throw new InvalidOperationException("Injected Redis failure after commit");
+      return Task.FromResult(new Unit().ToResult());
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task AFailedPinNotificationCannotUndoOrMisreportACommittedAdoption(bool persistent)
+  {
+    if (Conn == null) return;
+    await using var db = L.NewDb();
+    await L.GuardOn(db);
+    var booking = await L.Seed(db);
+    var party = new BookingPartyData { Id = Guid.NewGuid(), UserId = booking.UserId, CreatedAt = DateTime.UtcNow };
+    db.BookingParties.Add(party);
+    booking.PartyId = party.Id;
+    await db.SaveChangesAsync();
+    var cdc = new ThrowingCdc(persistent);
+    var charges = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance, cdc);
+    var card = await db.SavedCards.AsNoTracking().SingleAsync(x => x.UserId == booking.UserId && x.Status == 1);
+    CardCharge charge;
+    await using (var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted))
+    {
+      charge = (await charges.OpenAuthorizing(booking.Id, card.Id, booking.UserId, 10m)).Get()!;
+      await tx.CommitAsync();
+    }
+    var intent = "intent_committed_" + charge.Id.ToString("N");
+    var result = await charges.AuthorizeAndStartBuying(charge.Id, booking.Id, intent, Early);
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    result.Get().Should().BeTrue("the adoption was already committed before Redis failed");
+    cdc.Calls.Should().Be(persistent ? 3 : 2, "a transient notification failure is retried after the commit");
+    (await Row(booking.Id)).Status.Should().Be((byte)BookStatus.Buying);
+    (await Charge(charge.Id)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await Charge(charge.Id)).IntentId.Should().Be(intent);
+    (await Party(party.Id)).PinnedTime.Should().Be(Early);
+  }
+
   private static async Task<World> NewWorld()
   {
     var db = L.NewDb();

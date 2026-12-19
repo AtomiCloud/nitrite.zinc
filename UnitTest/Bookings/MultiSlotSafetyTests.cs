@@ -5,6 +5,8 @@ using App.Modules.Payments;
 using App.StartUp.Options;
 using Domain.Booking;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace UnitTest.Bookings;
@@ -15,6 +17,29 @@ public class MultiSlotSafetyTests
 {
   private static TimeOnly T(int h, int m = 0) => new(h, m);
   private static readonly string Secret = new('k', 40);
+
+  private sealed class NoScope : IServiceScopeFactory
+  {
+    public int Calls;
+    public IServiceScope CreateScope()
+    {
+      this.Calls++;
+      throw new InvalidOperationException("A cancelled worker must never start a scope");
+    }
+  }
+
+  [Fact]
+  public async Task ACancelledWorkerNeverStartsASweep()
+  {
+    var scopes = new NoScope();
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    using var worker = new MultiSlotSafetyWorker(scopes, Options.Create(new BookingOption()), TimeProvider.System,
+      NullLogger<MultiSlotSafetyWorker>.Instance);
+    await worker.StartAsync(cancelled.Token);
+    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+    scopes.Calls.Should().Be(0);
+  }
 
   // ---------------------------------------------------------------- passport keys
 

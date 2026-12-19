@@ -20,10 +20,12 @@ public class MultiSlotSafetyWorker(
     using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.Value.SafetySweepMinutes));
     do
     {
+      if (stoppingToken.IsCancellationRequested)
+        break;
       try
       {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var r = await scope.ServiceProvider.GetRequiredService<MultiSlotSafetyService>().Sweep(time.GetUtcNow());
+        var r = await scope.ServiceProvider.GetRequiredService<MultiSlotSafetyService>().Sweep(time.GetUtcNow(), stoppingToken);
         if (r.FencesResolved + r.Reconciled + r.PinsChanged + r.KeysCleared + r.Keyed > 0)
           logger.LogInformation(
             "Multi-slot sweep: {Fences} fence(s) resolved, {Reconciled} reconciled, {Pins} pin(s) changed, {Cleared} key(s) cleared, {Keyed} keyed",
@@ -33,6 +35,10 @@ public class MultiSlotSafetyWorker(
             r.KeysCleared,
             r.Keyed
           );
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        break;
       }
       catch (Exception e) when (e is not OperationCanceledException)
       {

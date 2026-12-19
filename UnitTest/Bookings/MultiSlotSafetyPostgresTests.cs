@@ -68,6 +68,113 @@ public class MultiSlotSafetyPostgresTests
     }
   }
 
+  private sealed class AdvancingClock(DateTimeOffset first, DateTimeOffset later) : TimeProvider
+  {
+    private int reads;
+    public override DateTimeOffset GetUtcNow() => Interlocked.Increment(ref this.reads) == 1 ? first : later;
+  }
+
+  private sealed class FailingStamp : IPassportKeyer
+  {
+    public bool Configured => Keyer.Configured;
+    public byte[]? Identity => Keyer.Identity;
+    public byte[]? Key(string? passportNumber) => Keyer.Key(passportNumber);
+    public void Stamp(BookingData data) => throw new InvalidOperationException("Injected key-batch failure");
+  }
+
+  [Fact]
+  public async Task AGrantRechecksTheClockAfterThePassengerProtectionQueries()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Future();
+    var id = await Insert(db, user, Passport(), date, new Seed(T(8), BookStatus.Buying, Options: [T(8), T(9)]));
+    var attempt = Guid.NewGuid();
+    await db.Bookings.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.BuyAttemptId, attempt));
+    var cutoff = new DateTimeOffset(BookingPurchaseTiming.DepartureUtc(date, T(8))) - BookingSlotRules.ClosingBuffer;
+    var clock = new AdvancingClock(cutoff.AddSeconds(-1), cutoff.AddSeconds(1));
+    var repo = new BookingRepository(db, NullLogger<BookingRepository>.Instance, new Cdc(), Keyer, clock);
+    await SetGuard(true);
+    try
+    {
+      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+      Code(await repo.WritePayFence(id, attempt, Guid.NewGuid(), cutoff.AddSeconds(-1))).Should().Be("slot_not_acceptable");
+      var row = await db.Bookings.AsNoTracking().SingleAsync(x => x.Id == id);
+      row.PayToken.Should().BeNull();
+      row.PayStartedAt.Should().BeNull();
+    }
+    finally
+    {
+      await SetGuard(false);
+    }
+  }
+
+  [Fact]
+  public async Task AFailedKeyBatchStillClearsReadinessWhenProtectedRowsRemainUnkeyed()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var id = await Insert(db, user, Passport(), Future(), new Seed(T(8), KeyedBy: OtherKeyer));
+    await SetGuard(true);
+    await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s
+      .SetProperty(x => x.PassportBackfillAt, DateTime.UtcNow)
+      .SetProperty(x => x.TicketBackfillAt, DateTime.UtcNow));
+    try
+    {
+      var service = new MultiSlotSafetyService(db, new FailingStamp(), new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      await service.Sweep(Now);
+      (await service.State()).PassportBackfillAt.Should().BeNull("a failed batch cannot retain an obsolete ready stamp");
+      (await db.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).PassportKeyId.Should().Equal(OtherKeyer.Identity);
+    }
+    finally
+    {
+      await SetGuard(false);
+    }
+  }
+
+  [Fact]
+  public async Task CancellingASweepInterruptsItsCurrentBookingLockAndStartsNoLaterPhase()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var id = await Insert(setup, user, Passport(), Past(), new Seed(T(8), BookStatus.Refunded,
+      Options: [T(8), T(9)], PayStarted: true));
+    await using var blocker = NewDb();
+    await using var held = await blocker.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+    await BookingMultiSlotSafety.Lock(blocker, id);
+    await using var sweepDb = NewDb();
+    await sweepDb.Database.OpenConnectionAsync();
+    var pid = await sweepDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+    using var cancel = new CancellationTokenSource();
+    var service = new MultiSlotSafetyService(sweepDb, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    var sweep = service.Sweep(Now, cancel.Token);
+    try
+    {
+      var deadline = DateTime.UtcNow.AddSeconds(30);
+      bool waiting;
+      do
+      {
+        waiting = await setup.Database.SqlQueryRaw<bool>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = {0} AND wait_event_type = 'Lock') AS \"Value\"", pid).SingleAsync();
+        if (!waiting) await Task.Delay(10);
+      } while (!waiting && !sweep.IsCompleted && DateTime.UtcNow < deadline);
+      waiting.Should().BeTrue("the sweep is blocked in the current booking's database lock");
+      cancel.Cancel();
+      var stopped = () => sweep.WaitAsync(TimeSpan.FromSeconds(5));
+      await stopped.Should().ThrowAsync<OperationCanceledException>();
+      (await setup.Bookings.AsNoTracking().SingleAsync(x => x.Id == id)).FenceResolvedAt.Should().BeNull();
+    }
+    finally
+    {
+      cancel.Cancel();
+      await held.DisposeAsync();
+      try { await sweep; } catch (OperationCanceledException) { }
+    }
+  }
+
   private static async Task<string> NewUser(MainDbContext db)
   {
     await PgMigrate.Once(db);
@@ -484,6 +591,9 @@ public class MultiSlotSafetyPostgresTests
     await SetGuard(false);
     await using var tx = await claim.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
     (await BookingMultiSlotSafety.LockGuard(claim)).Should().BeFalse();
+    await using var late = NewDb();
+    await using var rr = await late.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+    (await BookingMultiSlotSafety.ReadGuard(late)).Should().BeFalse("establish the OFF snapshot before the toggle");
 
     var toggle = Task.Run(async () =>
     {
@@ -502,13 +612,21 @@ public class MultiSlotSafetyPostgresTests
       await toggle;
 
       // a RepeatableRead transaction whose snapshot predates the toggle still reads the committed guard
-      await using var late = NewDb();
-      await using var rr = await late.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+      (await BookingMultiSlotSafety.ReadGuard(late)).Should().BeFalse("the repeatable-read snapshot still predates the toggle");
       (await BookingMultiSlotSafety.LockGuard(late)).Should().BeTrue();
     }
     finally
     {
-      await SetGuard(false);
+      await tx.DisposeAsync();
+      await rr.DisposeAsync();
+      try
+      {
+        await toggle;
+      }
+      finally
+      {
+        await SetGuard(false);
+      }
     }
   }
 
@@ -530,7 +648,7 @@ public class MultiSlotSafetyPostgresTests
       (await service.State()).PassportGuard.Should().BeFalse();
 
       await SetGuard(true);
-      (await service.Drain(Now)).Should().Contain(r => r.Id == live && r.Reason == "open");
+      (await service.Drain(Now, int.MaxValue)).Should().Contain(r => r.Id == live && r.Reason == "open");
       Code((await service.GuardOff("test", Now))).Should().Be("drain_not_empty");
       (await service.State()).PassportGuard.Should().BeTrue();
       Code((await service.BackfillTickets(Now))).Should().Be("guard_on");
@@ -982,6 +1100,57 @@ public class MultiSlotSafetyPostgresTests
     finally
     {
       await SetGuard(false);
+    }
+  }
+
+  [Fact]
+  public async Task TicketBackfillRunsAsARuntimeRoleThatCannotReplaceTheMigrationOwnedFunction()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var bn = "BN" + Guid.NewGuid().ToString("N");
+    var id = await Insert(setup, user, Passport(), Future(), new Seed(T(8), BookStatus.Completed,
+      BookingNo: "\t" + bn, TicketNo: "T1\u00a0"));
+    await SetGuard(false);
+    var role = "ms_runtime_" + Guid.NewGuid().ToString("N");
+    var quoted = new NpgsqlCommandBuilder().QuoteIdentifier(role);
+    await setup.Database.OpenConnectionAsync();
+    var migrationRole = await setup.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync();
+    var functionOwner = await setup.Database.SqlQueryRaw<string>(
+      "SELECT pg_get_userbyid(proowner)::text AS \"Value\" FROM pg_proc WHERE oid = 'booking_ticket_identifier(text)'::regprocedure").SingleAsync();
+    functionOwner.Should().Be(migrationRole, "the forward migration owns the function, independently of the API role");
+    async Task Admin(string sql)
+    {
+      await using var command = new NpgsqlCommand(sql, (NpgsqlConnection)setup.Database.GetDbConnection());
+      await command.ExecuteNonQueryAsync();
+    }
+    await Admin("CREATE ROLE " + quoted + " NOLOGIN");
+    await using var runtime = NewDb();
+    try
+    {
+      await Admin("GRANT USAGE ON SCHEMA public TO " + quoted);
+      await Admin("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO " + quoted);
+      await Admin("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO " + quoted);
+      await runtime.Database.OpenConnectionAsync();
+      await using (var set = new NpgsqlCommand("SET ROLE " + quoted, (NpgsqlConnection)runtime.Database.GetDbConnection()))
+        await set.ExecuteNonQueryAsync();
+      (await runtime.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync()).Should().Be(role);
+      var replace = () => runtime.Database.ExecuteSqlRawAsync(
+        "CREATE OR REPLACE FUNCTION booking_ticket_identifier(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1'");
+      (await replace.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be("42501");
+      var service = new MultiSlotSafetyService(runtime, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+      (await service.BackfillTickets(Now)).Get().Complete.Should().BeTrue("the runtime backfill repairs data without owning any schema object");
+      var owner = await runtime.KtmbTickets.AsNoTracking().SingleAsync(x => x.BookingId == id);
+      owner.BookingNumber.Should().Be(bn);
+      owner.TicketNumber.Should().Be("T1");
+    }
+    finally
+    {
+      if (runtime.Database.GetDbConnection().State == ConnectionState.Open)
+        await runtime.Database.ExecuteSqlRawAsync("RESET ROLE");
+      await Admin("DROP OWNED BY " + quoted);
+      await Admin("DROP ROLE " + quoted);
     }
   }
 
