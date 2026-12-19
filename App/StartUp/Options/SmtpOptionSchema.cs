@@ -52,6 +52,12 @@ public static class SmtpOptionSchema
       Type = JsonObjectType.String,
       Pattern = SmtpTransportPolicy.RegionPattern,
     };
+    // optional delegated-sending identity ARN (empty = unset); the region-equals-Region rule is runtime-only
+    ses.Properties["FromEmailAddressIdentityArn"] = new JsonSchemaProperty
+    {
+      Type = JsonObjectType.String | JsonObjectType.Null,
+      Pattern = "^$|" + SmtpTransportPolicy.IdentityArnPattern,
+    };
 
     option.OneOf.Clear();
     option.OneOf.Add(smtp);

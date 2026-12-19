@@ -1387,7 +1387,7 @@
               "type": "integer",
               "format": "int32",
               "maximum": 168.0,
-              "minimum": 1.0
+              "minimum": 1
             }
           }
         },
@@ -1577,6 +1577,12 @@
                 "string"
               ]
             },
+            "FromEmailAddressIdentityArn": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
             "Host": {
               "type": "string"
             },
@@ -1661,6 +1667,13 @@
                 "Region": {
                   "type": "string",
                   "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$"
+                },
+                "FromEmailAddressIdentityArn": {
+                  "type": [
+                    "null",
+                    "string"
+                  ],
+                  "pattern": "^$|^arn:aws(?:-[a-z]+)*:ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/[A-Za-z0-9][A-Za-z0-9._@+-]*$"
                 }
               }
             }

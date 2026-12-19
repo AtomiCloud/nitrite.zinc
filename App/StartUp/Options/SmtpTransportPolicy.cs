@@ -19,10 +19,29 @@ public static class SmtpTransportPolicy
 
   public const string RegionPattern = "^[a-z]{2}(-[a-z]+)+-[0-9]+$";
 
+  // arn:<partition>:ses:<region>:<12-digit account>:identity/<domain or address>; group 1 is the region.
+  // Non-capturing groups only, so the same pattern is valid in the generated JSON schema (ECMA).
+  public const string IdentityArnPattern =
+    "^arn:aws(?:-[a-z]+)*:ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/[A-Za-z0-9][A-Za-z0-9._@+-]*$";
+
   private static bool IsAddress(string? v) =>
     !string.IsNullOrWhiteSpace(v)
     && MailAddress.TryCreate(v, out var a)
     && string.Equals(a.Address, v, StringComparison.Ordinal);
+
+  // Delegated sending: unset/empty = nothing to check. Messages never echo the value (it holds an account id).
+  private static string? IdentityArnProblem(string mailbox, SmtpOption smtp)
+  {
+    var arn = smtp.FromEmailAddressIdentityArn;
+    if (string.IsNullOrEmpty(arn))
+      return null;
+    var m = Regex.Match(arn, IdentityArnPattern);
+    if (!m.Success || arn.Any(char.IsWhiteSpace))
+      return $"Smtp:{mailbox}:FromEmailAddressIdentityArn must look like arn:<partition>:ses:<region>:<12-digit account>:identity/<identity>";
+    return string.Equals(m.Groups[1].Value, smtp.Region, StringComparison.Ordinal)
+      ? null
+      : $"Smtp:{mailbox}:FromEmailAddressIdentityArn region must equal Smtp:{mailbox}:Region";
+  }
 
   // Explicit per-mailbox validation (DataAnnotations never reach dictionary values, and Host/Username/
   // Password/Region are transport-specific, so the rules live here and run at startup through
@@ -35,12 +54,14 @@ public static class SmtpTransportPolicy
       return $"Smtp:{mailbox}:FromEmail must be a valid email address";
     if (string.IsNullOrWhiteSpace(smtp.FromName))
       return $"Smtp:{mailbox}:FromName is required";
+    if (!smtp.IsSes && !string.IsNullOrEmpty(smtp.FromEmailAddressIdentityArn))
+      return $"Smtp:{mailbox}:FromEmailAddressIdentityArn is only valid when Transport is Ses";
     if (smtp.IsSes)
       return string.IsNullOrWhiteSpace(smtp.Region)
         ? $"Smtp:{mailbox}:Region is required when Transport is Ses"
         : !Regex.IsMatch(smtp.Region, RegionPattern)
           ? $"Smtp:{mailbox}:Region must look like an AWS region (e.g. ap-southeast-1)"
-          : null;
+          : IdentityArnProblem(mailbox, smtp);
     if (string.IsNullOrWhiteSpace(smtp.Host))
       return $"Smtp:{mailbox}:Host is required when Transport is Smtp";
     if (smtp.Port is < 1 or > 65535)

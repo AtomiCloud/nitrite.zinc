@@ -130,6 +130,8 @@ public class SesEmailClient(
     };
     if (!string.IsNullOrWhiteSpace(config.ConfigurationSetName))
       request.ConfigurationSetName = config.ConfigurationSetName;
+    if (!string.IsNullOrEmpty(config.FromEmailAddressIdentityArn))
+      request.FromEmailAddressIdentityArn = config.FromEmailAddressIdentityArn;
     return request;
   }
 
