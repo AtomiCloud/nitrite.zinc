@@ -403,9 +403,9 @@ public partial class BookingController(
     [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RecoveryExpireReq? request = null)
   {
     HashSet<Guid>? excluded = null;
-    if (request != null)
+    if (request?.Exclude != null)
     {
-      if (this.Request.Query.ContainsKey("exclude") || request.Exclude == null || request.Exclude.Count > 500)
+      if (this.Request.Query.ContainsKey("exclude") || request.Exclude.Count > 500)
         return this.BadRequest(new { reason = "invalid_exclude", message = "Send one JSON exclude array of at most 500 booking GUIDs" });
       excluded = [.. request.Exclude];
     }

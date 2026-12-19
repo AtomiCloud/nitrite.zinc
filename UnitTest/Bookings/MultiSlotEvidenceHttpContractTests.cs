@@ -93,6 +93,23 @@ public class MultiSlotEvidenceHttpContractTests
     status.Should().Be(400, raw);
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RecoveryExpiryKeepsLegacyEmptyJsonPostsWithoutAnExclusionSet(bool explicitNull)
+  {
+    var service = Stub<IBookingService>.Make(out var stub);
+    stub.Handlers[nameof(IBookingService.ExpireRecovery)] = args =>
+    {
+      args[1].Should().BeNull();
+      return Task.FromResult(((IEnumerable<BookingPrincipal>)[]).ToResult());
+    };
+    await using var host = await PiiHost.Start(service);
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post, "/api/v1/Booking/recovery-expire", "tin-worker", "tin",
+      explicitNull ? new { exclude = (Guid[]?)null } : new { });
+    status.Should().Be(200, raw);
+  }
+
   [Fact]
   public async Task PayingReturnsTheCommittedGrantWithTinsExactFieldNames()
   {
