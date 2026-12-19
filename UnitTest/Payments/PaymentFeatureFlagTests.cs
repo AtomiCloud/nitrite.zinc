@@ -271,7 +271,7 @@ public class PaymentFeatureFlagTests
     );
     json.Should()
       .Be(
-        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":false,\"payNowEnabled\":false,\"payNowBookings\":false}"
+        "{\"cardEnabled\":true,\"walletTopUp\":false,\"walletWithdrawal\":false,\"walletPurchase\":false,\"cardBookings\":false,\"payNowEnabled\":false,\"payNowBookings\":false,\"multiTripSubmit\":false,\"maxLinesPerSubmit\":0}"
       );
   }
 
@@ -434,6 +434,44 @@ public class PaymentFeatureFlagTests
       .ToRes()
       .CardBookings.Should()
       .BeTrue();
+  }
+
+  // the cart (several trips, one card payment) is shown only when zinc would accept it: the multi-trip flag AND
+  // card bookings, the same rule as the quote-lines/submit-lines gate
+  [Theory]
+  [InlineData(false, true, true, false, 0)]
+  [InlineData(true, false, true, false, 0)]
+  [InlineData(true, true, false, false, 0)]
+  [InlineData(true, true, true, true, 10)]
+  public void Features_report_multi_trip_only_when_the_gate_would_pass(
+    bool multiTrip, bool card, bool cardBookings, bool expected, int max
+  )
+  {
+    var res = Opt(card: card, cardBookings: cardBookings)
+      .ToRes(new BookingOption { MultiTripSubmitEnabled = multiTrip });
+    res.MultiTripSubmit.Should().Be(expected);
+    res.MaxLinesPerSubmit.Should().Be(max);
+  }
+
+  [Fact]
+  public void Features_multi_trip_limit_follows_the_setting_and_never_exceeds_ten()
+  {
+    Opt(card: true)
+      .ToRes(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 4 })
+      .MaxLinesPerSubmit.Should().Be(4);
+    Opt(card: true)
+      .ToRes(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 99 })
+      .MaxLinesPerSubmit.Should().Be(10);
+    Opt(card: true).ToRes((BookingOption?)null).MultiTripSubmit.Should().BeFalse();
+  }
+
+  [Fact]
+  public void Features_endpoint_reports_multi_trip_from_the_booking_options()
+  {
+    var res = PaymentCtl(Opt(card: true))
+      .Features(Options.Create(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 6 }));
+    res.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<PaymentFeaturesRes>()
+      .Which.Should().Match<PaymentFeaturesRes>(r => r.MultiTripSubmit && r.MaxLinesPerSubmit == 6);
   }
 
   [Fact]

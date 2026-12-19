@@ -14,7 +14,11 @@ public record PaymentFeaturesRes(
   bool WalletPurchase,
   bool CardBookings = false,
   bool PayNowEnabled = false,
-  bool PayNowBookings = false
+  bool PayNowBookings = false,
+  // several trips in ONE card payment (POST Booking/{user}/quote-lines + submit-lines): zinc's own gate,
+  // Booking:MultiTripSubmitEnabled AND card bookings. MaxLinesPerSubmit is the cart size limit (0 while off).
+  bool MultiTripSubmit = false,
+  int MaxLinesPerSubmit = 0
 );
 
 public static class PaymentFeatures
@@ -37,6 +41,14 @@ public static class PaymentFeatures
       o.PayNow.Enabled,
       o.PayNow.Enabled && o.PayNow.BookingsEnabled
     );
+
+  // the same rule as BookingController.MultiTripGate: the multi-trip flag AND card bookings
+  public static PaymentFeaturesRes ToRes(this PaymentOption o, BookingOption? booking)
+  {
+    var res = o.ToRes();
+    var multi = booking is { MultiTripSubmitEnabled: true } && res.CardBookings;
+    return res with { MultiTripSubmit = multi, MaxLinesPerSubmit = multi ? Math.Min(10, booking!.MaxLinesPerSubmit) : 0 };
+  }
 
   // A switched-off feature is a 404 "Feature disabled" (EntityNotFound maps to
   // 404), the same as a route that does not exist
