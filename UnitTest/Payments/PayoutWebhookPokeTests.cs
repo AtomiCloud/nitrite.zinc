@@ -396,6 +396,76 @@ public class PayNowPhoneRoutingTests
     h.Body.Should().NotContain("paynow_id");
   }
 
+  // money columns load with scale 8; transfers/create rejects anything but 2 decimals (400 validation_failed,
+  // SS staging 19 Dec 2026). Every amount we send to Airwallex goes out with exactly two.
+  [Theory]
+  [InlineData("14.00000000", "14.00")]
+  [InlineData("0.01000000", "0.01")]
+  [InlineData("5", "5.00")]
+  [InlineData("9.6", "9.60")]
+  [InlineData("12176.89", "12176.89")]
+  public async Task TheTransferAmountIsSentWithExactlyTwoDecimals(string stored, string sent)
+  {
+    var h = new Handler();
+    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreatePayout(new PayoutRequest { RequestId = "req-1", Amount = amount, PayNowNumber = "91234567", LegalName = "Tan Mei Ling" });
+    r.IsSuccess().Should().BeTrue();
+    var field = JsonDocument.Parse(h.Body!).RootElement.GetProperty("transfer_amount");
+    field.GetRawText().Should().Be(sent);
+    field.GetDecimal().Should().Be(amount);
+  }
+
+  [Theory]
+  [InlineData("14.00000000", "14.00")]
+  [InlineData("1", "1.00")]
+  [InlineData("9.60000000", "9.60")]
+  public void EveryRequestAmountIsWrittenWithExactlyTwoDecimals(string stored, string sent)
+  {
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    static string Of(object o, string name) => JsonDocument.Parse(JsonSerializer.Serialize(o, o.GetType())).RootElement.GetProperty(name).GetRawText();
+    Of(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount, Reason = "R" }, "amount").Should().Be(sent);
+    Of(new AirwallexCreateIntentReq { RequestId = Guid.NewGuid(), Amount = amount, Currency = "SGD", MerchantOrderId = Guid.NewGuid() }, "amount").Should().Be(sent);
+    Of(new AirwallexCreateCardIntentReq { RequestId = "ssk_1", Amount = amount, Currency = "SGD", CustomerId = "cus_1", MerchantOrderId = "m" }, "amount").Should().Be(sent);
+    Of(new AirwallexPayNowCreateReq { RequestId = "ssn_1", Amount = amount, Currency = "SGD", MerchantOrderId = "ssn_1" }, "amount").Should().Be(sent);
+    Of(new AirwallexCaptureCardIntentReq { RequestId = "ssk_1", Amount = amount }, "amount").Should().Be(sent);
+    Of(new AirwallexCaptureCardIntentReq { RequestId = "ssk_1", Amount = null }, "amount").Should().Be("null");
+  }
+
+  [Fact]
+  public void ASubCentAmountIsNeverWrittenRounded()
+  {
+    var act = () => JsonSerializer.Serialize(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = 1.005m, Reason = "R" });
+    act.Should().Throw<InvalidOperationException>();
+  }
+
+  [Theory]
+  [InlineData("14.005")]
+  [InlineData("0.001")]
+  [InlineData("0")]
+  [InlineData("-1.00")]
+  public async Task ASubCentOrNonPositivePayoutIsRefusedAndNeverSent(string stored)
+  {
+    var h = new Handler();
+    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreatePayout(new PayoutRequest { RequestId = "req-1", Amount = amount, PayNowNumber = "91234567", LegalName = "Tan Mei Ling" });
+    r.FailureOrDefault().Should().BeOfType<PayoutRejectedException>();
+    h.Body.Should().BeNull();
+  }
+
+  [Theory]
+  [InlineData("14.005")]
+  [InlineData("0")]
+  public async Task ASubCentOrNonPositiveCardRefundIsRefusedAndNeverSent(string stored)
+  {
+    var h = new Handler();
+    var gw = new AirwallexRefundGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var r = await gw.CreateRefund(new RefundRequest { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount });
+    r.FailureOrDefault().Should().BeOfType<RefundCreateFailedException>();
+    h.Body.Should().BeNull();
+  }
 }
 
 public class PayoutLookupIdentityTests

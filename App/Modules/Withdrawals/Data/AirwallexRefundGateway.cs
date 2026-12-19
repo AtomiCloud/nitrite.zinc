@@ -11,6 +11,10 @@ public class AirwallexRefundGateway(AirWallexClient client) : IRefundGateway
 {
   public Task<Result<RefundConfirmation>> CreateRefund(RefundRequest request)
   {
+    if (!AirwallexMoney.IsWireSafe(request.Amount))
+      return Task.FromResult<Result<RefundConfirmation>>(new Domain.Exceptions.RefundCreateFailedException(
+        $"Refund amount {request.Amount} is not a positive amount in whole cents; nothing was sent.",
+        "Refund amount is not in whole cents (not sent)"));
     var req = new AirwallexCreateRefundReq
     {
       RequestId = request.RequestId,

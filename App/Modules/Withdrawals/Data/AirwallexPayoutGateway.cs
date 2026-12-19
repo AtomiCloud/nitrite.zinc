@@ -10,6 +10,10 @@ public class AirwallexPayoutGateway(AirWallexClient client) : IPayoutGateway
 
   public Task<Result<PayoutConfirmation>> CreatePayout(PayoutRequest request)
   {
+    // refused before anything is sent: nothing exists at the gateway, so this is a definitive rejection
+    if (!AirwallexMoney.IsWireSafe(request.Amount))
+      return Task.FromResult<Result<PayoutConfirmation>>(new Domain.Exceptions.PayoutRejectedException(
+        $"Payout amount {request.Amount} is not a positive amount in whole cents; nothing was sent."));
     var req = new AirwallexCreateTransferReq
     {
       RequestId = request.RequestId,
