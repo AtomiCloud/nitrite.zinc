@@ -1,3 +1,10 @@
+## [1.89.5](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.4...v1.89.5) (2026-12-19)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **user:** never cascade bookings; own title for user_has_records ([#56](https://github.com/AtomiCloud/nitrite.zinc/issues/56)) ([b76c691](https://github.com/AtomiCloud/nitrite.zinc/commit/b76c6910ca69a5ef539553e6f9ddcdf14f98cb02))
+
 ## [1.89.4](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.3...v1.89.4) (2026-12-19)
 
 
