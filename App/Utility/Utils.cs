@@ -12,6 +12,11 @@ public static class Utils
   public const string StandardTimeFormat = "HH:mm:ss";
 
   public static JsonSchema OptionSchema = JsonSchema.CreateAnySchema();
+
+  // OptionSchema is process-wide mutable state and its NJsonSchema dictionaries are not thread-safe, while
+  // AddStartupOptions can run concurrently (parallel tests, multiple hosts): every write/read of it takes this gate
+  public static readonly object OptionSchemaGate = new();
+
   public static string CapitalizeUsername(this string username)
   {
     return string.IsNullOrWhiteSpace(username) ? username :
@@ -102,8 +107,11 @@ public static class Utils
     where TOptions : class
   {
     var property = JsonSchema.FromType<TOptions>();
-    OptionSchema.Definitions[key] = property;
-    OptionSchema.Properties[key] = new JsonSchemaProperty { Reference = property };
+    lock (OptionSchemaGate)
+    {
+      OptionSchema.Definitions[key] = property;
+      OptionSchema.Properties[key] = new JsonSchemaProperty { Reference = property };
+    }
     return service
       .AddOptions<TOptions>()
       .BindConfiguration(key)

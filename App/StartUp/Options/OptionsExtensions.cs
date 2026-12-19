@@ -66,6 +66,19 @@ public static class OptionsExtensions
       .Validate(
         app => CorsPolicies.Any(x => x == app.DefaultCors),
         "Option App:DefaultCors (Config) must be in CorsPolicies (Class)"
+      )
+      .Validate(
+        app => SmtpTransportPolicy.RelayLandscapesShape(app.SmtpRelayLandscapes) is null,
+        "Option App:SmtpRelayLandscapes entries must be lowercase landscape names (see SmtpTransportPolicy)"
+      )
+      // the binder silently drops null/empty entries (they would fall back to the default), so also check
+      // the RAW configuration entries: a blank list item is a config error, never a quiet default
+      .Validate<IConfiguration>(
+        (_, cfg) =>
+          SmtpTransportPolicy.RelayLandscapesRawShape(
+            cfg.GetSection($"{AppOption.Key}:{nameof(AppOption.SmtpRelayLandscapes)}")
+          ) is null,
+        "Option App:SmtpRelayLandscapes must be a list of lowercase landscape names (no scalar, no blank or non-indexed entries)"
       );
 
     // Register Brand Options (name, domain, contact details, sender, logo, legal entity)
@@ -193,18 +206,23 @@ public static class OptionsExtensions
 
     // Register SMTP Options
     services.AddSingleton<IValidateOptions<Dictionary<string, SmtpOption>>, SmtpOptionsValidator>();
-    services
-      .RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key)
+    // register + conditional-schema rewrite are ONE step on the shared process-wide schema (see Utils.OptionSchemaGate)
+    OptionsBuilder<Dictionary<string, SmtpOption>> smtp;
+    lock (Utils.OptionSchemaGate)
+    {
+      smtp = services.RegisterOption<Dictionary<string, SmtpOption>>(SmtpOption.Key);
+      SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
+    }
+
+    smtp
       .Validate(
         c => c.All(x => SmtpProviders.Any(d => d == x.Key)),
         "Smtp.Key (Config File) must be in SmtpProviders (Class)"
       )
       .Validate<IOptions<AppOption>>(
-        (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape) is null,
-        "Smtp hosts must be loopback catchers and Ses is not allowed outside a serving landscape (see SmtpTransportPolicy)"
+        (c, app) => SmtpTransportPolicy.Violation(c, app.Value.Landscape, app.Value.SmtpRelayLandscapes) is null,
+        "Smtp hosts must be loopback catchers and Ses is not allowed outside a relay landscape (App:SmtpRelayLandscapes, see SmtpTransportPolicy)"
       );
-
-    SmtpOptionSchema.Apply(Utils.OptionSchema.Definitions[SmtpOption.Key]);
 
     return services;
   }
