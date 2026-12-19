@@ -187,6 +187,19 @@ public class PayNowRefundRepository(MainDbContext db, TimeProvider clock, ILogge
       return n == 1;
     });
 
+  public Task<Result<bool>> RecordTransfer(Guid id, int generation, string transferId) =>
+    this.Run<bool>("record transfer", async () =>
+    {
+      var now = this.Now;
+      var n = await db.PayNowRefunds
+        .Where(r => r.Id == id && r.Generation == generation && r.TransferId == null)
+        .ExecuteUpdateAsync(u => u
+          .SetProperty(r => r.TransferId, transferId)
+          .SetProperty(r => r.Version, r => r.Version + 1)
+          .SetProperty(r => r.UpdatedAt, now));
+      return n == 1;
+    });
+
   public Task<Result<bool>> EmailClaimHeld(Guid id, int version, DateTime until, DateTime now) =>
     this.Run<bool>("email claim held", async () =>
     {

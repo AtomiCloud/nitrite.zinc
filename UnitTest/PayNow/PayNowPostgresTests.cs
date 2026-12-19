@@ -435,8 +435,17 @@ public class PayNowPostgresTests
     (await repo.Claim(r.Id, due.Version, later, later.AddMinutes(5), later, later.AddDays(-6))).Get().Should().BeFalse();
     (await repo.ListAttempted(later, later.AddDays(-25), 50)).Get().Should().Contain(x => x.Id == r.Id, "it is still monitored");
 
+    // evidence: recorded once per generation, whatever the version, never against another generation
+    (await repo.RecordTransfer(r.Id, 0, "tr_gen0")).Get().Should().BeFalse("the row is on generation 1");
+    (await repo.RecordTransfer(r.Id, 1, "tr_gen1")).Get().Should().BeTrue();
+    (await repo.RecordTransfer(r.Id, 1, "tr_other")).Get().Should().BeFalse("never overwritten");
+    var recorded = (await repo.Get(r.Id)).Get()!;
+    recorded.TransferId.Should().Be("tr_gen1");
+    recorded.Version.Should().Be(due.Version + 1);
+    recorded.Status.Should().Be(PayNowRefundStatus.Due);
+
     // the email claim only works for a paid refund
-    (await repo.ClaimEmail(r.Id, due.Version, now, now.AddMinutes(5))).Get().Should().BeFalse();
+    (await repo.ClaimEmail(r.Id, recorded.Version, now, now.AddMinutes(5))).Get().Should().BeFalse();
   }
 
   [Fact]

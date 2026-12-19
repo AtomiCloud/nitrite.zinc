@@ -92,6 +92,10 @@ public interface IPayNowRefundRepository
     string? transferId = null, string? failure = null, bool nextGeneration = false, DateTime? nextAttemptAt = null,
     string? manualReference = null, PayNowPayee? payee = null);
 
+  // durable evidence: records a transfer the gateway confirmed for `generation` if none is recorded yet, whatever the
+  // row's version (bumps it). Never attaches an id to another generation. true = recorded now.
+  Task<Result<bool>> RecordTransfer(Guid id, int generation, string transferId);
+
   // only for a Settled / ManuallyPaid refund at `version` whose email was not sent and is not held by another sender;
   // `until` is the claim token
   Task<Result<bool>> ClaimEmail(Guid id, int version, DateTime now, DateTime until);
@@ -348,7 +352,10 @@ public class PayNowRefundService(
     if (moved.IsFailure())
       return moved.FailureOrDefault()!;
     if (!moved.Get())
-      return await this.Reread(r.Id);
+    {
+      var kept = await this.Remember(r, status.ConfirmationNumber);
+      return kept.IsFailure() ? kept.FailureOrDefault()! : await this.Reread(r.Id);
+    }
     var inFlight = r with
     {
       Status = PayNowRefundStatus.InFlight,
@@ -438,8 +445,8 @@ public class PayNowRefundService(
         return await this.To(r, PayNowRefundStatus.RequireManualIntervention, failure: "outcome_unknown",
           log: LogLevel.Error, transferId: status.Get().ConfirmationNumber);
       // a failed transfer's id is kept: once Airwallex confirmed a payout, its later absence proves nothing
-      await this.Touch(r, status.Get().ConfirmationNumber);
-      return r;
+      var kept = await this.Observe(r, status.Get().ConfirmationNumber);
+      return kept.IsFailure() ? kept.FailureOrDefault()! : r;
     }
     logger.LogWarning("PayNow refund {RefundId}: a payout believed not sent is alive at the gateway", r.Id);
     if (r.FailureReason is { } reason && Escalations.Contains(reason))
@@ -463,8 +470,8 @@ public class PayNowRefundService(
     }
     if (status.Get().Outcome != PayoutOutcome.Failed)
     {
-      await this.Touch(r, status.Get().ConfirmationNumber);
-      return r;
+      var kept = await this.Observe(r, status.Get().ConfirmationNumber);
+      return kept.IsFailure() ? kept.FailureOrDefault()! : r;
     }
     return await this.Escalate(r.Id, "paid_then_failed");
   }
@@ -483,8 +490,8 @@ public class PayNowRefundService(
     }
     if (status.Get().Outcome is not (PayoutOutcome.Settled or PayoutOutcome.InFlight))
     {
-      await this.Touch(r, status.Get().ConfirmationNumber);
-      return r;
+      var kept = await this.Observe(r, status.Get().ConfirmationNumber);
+      return kept.IsFailure() ? kept.FailureOrDefault()! : r;
     }
     return await this.Escalate(r.Id, r.Status == PayNowRefundStatus.ManuallyPaid ? "double_paid" : "payout_alive_while_reserved");
   }
@@ -567,13 +574,31 @@ public class PayNowRefundService(
   {
     logger.Log(log, "PayNow refund {RefundId}: {From} -> {To} ({Reason})", r.Id, r.Status, to, failure ?? "-");
     var moved = await refunds.Move(r.Id, r.Status, r.Version, to, failure: failure, transferId: transferId);
-    return moved.IsFailure() ? moved.FailureOrDefault()! : await this.Reread(r.Id);
+    if (moved.IsFailure())
+      return moved.FailureOrDefault()!;
+    // the move may have lost its version fence: the evidence is recorded regardless
+    var kept = await this.Remember(r, transferId);
+    return kept.IsFailure() ? kept.FailureOrDefault()! : await this.Reread(r.Id);
+  }
+
+  // records a confirmed transfer for r's generation if none is recorded (not version-fenced: evidence is never lost)
+  private async Task<Result<bool>> Remember(PayNowRefund r, string? transferId) =>
+    transferId == null || r.TransferId != null ? false : await refunds.RecordTransfer(r.Id, r.Generation, transferId);
+
+  // a read that answered: keep its transfer (that also rotates the row), else just rotate the row
+  private async Task<Result<Unit>> Observe(PayNowRefund r, string? transferId)
+  {
+    var kept = await this.Remember(r, transferId);
+    if (kept.IsFailure())
+      return kept.FailureOrDefault()!;
+    if (!kept.Get())
+      await this.Touch(r);
+    return new Unit();
   }
 
   // a read that failed / found nothing new: the row goes to the back of its queue (one broken refund never starves
   // the others)
-  private async Task Touch(PayNowRefund r, string? transferId = null) =>
-    await refunds.Move(r.Id, r.Status, r.Version, r.Status, transferId: transferId);
+  private async Task Touch(PayNowRefund r) => await refunds.Move(r.Id, r.Status, r.Version, r.Status);
 
   // every EARLIER generation must read failed at the gateway before a new id is minted or a bank payment made
   private async Task<Result<Unit>> EarlierGenerationsDead(PayNowRefund r)
@@ -697,7 +722,7 @@ public class PayNowRefundService(
       if (status.Get().Outcome is PayoutOutcome.InFlight or PayoutOutcome.Settled)
       {
         // the evidence is kept before refusing
-        var kept = await refunds.Move(r.Id, r.Status, r.Version, r.Status, transferId: seen);
+        var kept = await this.Remember(r, seen);
         if (kept.IsFailure())
           return kept.FailureOrDefault()!;
         return new BookingSubmitException(409, "payout_alive",
@@ -712,8 +737,21 @@ public class PayNowRefundService(
         return new BookingSubmitException(409, "outcome_unknown",
           "The payout attempt is too old for the gateway lookup: check it in Airwallex first");
     }
+    // a failed transfer seen on the way is recorded first (durably), then the reservation is taken on the row as it
+    // is now, as long as it did not move on
+    var recorded = await this.Remember(r, seen);
+    if (recorded.IsFailure())
+      return recorded.FailureOrDefault()!;
+    if (recorded.Get())
+    {
+      var again = await this.Reread(id);
+      if (again.IsFailure())
+        return again;
+      if (again.Get().Status != r.Status || again.Get().Generation != r.Generation)
+        return new BookingSubmitException(409, "refund_moved", "The refund moved meanwhile: reload it");
+      r = again.Get();
+    }
     // fenced: the sender only ever claims Due at the version it read, so it can never claim this reserved row
-    // a failed transfer seen on the way is recorded with the reservation
     var moved = await refunds.Move(r.Id, r.Status, r.Version, PayNowRefundStatus.ManualPending, transferId: seen);
     if (moved.IsFailure())
       return moved.FailureOrDefault()!;

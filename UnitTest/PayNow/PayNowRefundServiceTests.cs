@@ -141,6 +141,15 @@ public sealed class FakeRefunds : IPayNowRefundRepository
     return Task.FromResult(true.ToResult());
   }
 
+  public Task<Result<bool>> RecordTransfer(Guid id, int generation, string transferId)
+  {
+    var r = this.Rows[id];
+    if (r.Generation != generation || r.TransferId != null)
+      return Task.FromResult(false.ToResult());
+    this.Bump(id, x => x with { TransferId = transferId, UpdatedAt = DateTime.UtcNow });
+    return Task.FromResult(true.ToResult());
+  }
+
   public Task<Result<bool>> EmailClaimHeld(Guid id, int version, DateTime until, DateTime now)
   {
     var r = this.Rows[id];
@@ -833,6 +842,37 @@ public class PayNowRefundServiceTests
     this.payouts.OnStatus = (req, _) => St(req, PayoutOutcome.NotFound);
     Code(await this.Service().ReserveManual(alive.Id)).Should().Be("outcome_unknown");
     Code(await this.Service().ReserveManual(failed.Id)).Should().Be("outcome_unknown");
+  }
+
+  [Fact]
+  public async Task A_confirmed_transfer_is_recorded_even_when_its_version_fence_is_lost()
+  {
+    var monitored = this.refunds.Add(PayNowRefundStatus.Failed, attempts: 1);
+    var resolving = this.refunds.Add(PayNowRefundStatus.Sending, attempts: 1);
+    var reserving = this.refunds.Add(PayNowRefundStatus.RequireManualIntervention, attempts: 1);
+    this.payouts.OnStatus = (req, _) =>
+    {
+      // a concurrent touch lands on every row while each read runs
+      foreach (var id in this.refunds.Rows.Keys.ToList())
+        this.refunds.Rows[id] = this.refunds.Rows[id] with { Version = this.refunds.Rows[id].Version + 1 };
+      return St(req, PayoutOutcome.Failed, "tr_" + req[^6..]);
+    };
+
+    await this.Service(autoSend: false).Sweep(10);
+    await this.Service().ReserveManual(reserving.Id);
+
+    this.refunds.Rows[monitored.Id].TransferId.Should().NotBeNull();
+    this.refunds.Rows[resolving.Id].TransferId.Should().NotBeNull();
+    this.refunds.Rows[reserving.Id].TransferId.Should().NotBeNull();
+  }
+
+  [Fact]
+  public async Task A_transfer_is_never_recorded_against_another_generation()
+  {
+    var r = this.refunds.Add(PayNowRefundStatus.Due, generation: 1);
+
+    (await this.refunds.RecordTransfer(r.Id, 0, "tr_old")).Get().Should().BeFalse();
+    this.refunds.Rows[r.Id].TransferId.Should().BeNull();
   }
 
   [Fact]
