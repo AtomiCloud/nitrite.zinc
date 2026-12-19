@@ -40,6 +40,9 @@ public partial class BookingRepository
       var acceptable = await BookingMultiSlotSafety.CheckClaim(db, row, time, lockedNow);
       if (acceptable.IsFailure())
         return acceptable.FailureOrDefault()!;
+      if (BookingMultiSlotSafety.IsFeature(row) && time is { } train
+        && !BookingSlotRules.IsOpen(row.Date, train, (safetyClock ?? TimeProvider.System).GetUtcNow()))
+        return MultiSlotBooking.Refuse("slot_not_acceptable", "This time passed its closing cutoff before adoption");
       await BookingMultiSlotSafety.StartBuying(db, row, time, attemptId);
       row.UpdateData(new BookingStatus { Status = BookStatus.Buying, CompletedAt = null });
       await db.SaveChangesAsync();
@@ -159,8 +162,14 @@ public partial class BookingRepository
       return new BookingSubmitException(400, "invalid_evidence", "Evidence requires an attempt, train and bounded ticket identifiers");
     request = request with
     { BookingNumber = KtmbTicketIdentifier.Normalize(request.BookingNumber), TicketNumber = KtmbTicketIdentifier.Normalize(request.TicketNumber) };
-    // Invalid or stale grant credentials can add an observation, never a proof.
-    var verified = request.Kind == "verified" && HoldsPayGrant(row, attemptId, payToken, request.Train);
+    var terminal = row.Status is (byte)BookStatus.Completed or (byte)BookStatus.Terminated
+      or (byte)BookStatus.Refunded or (byte)BookStatus.Cancelled or (byte)BookStatus.Duplicate;
+    var alreadyRecorded = row.BuyAttemptId == attemptId && KtmbTicketIdentifier.Normalize(row.BookingNo) == request.BookingNumber
+      && KtmbTicketIdentifier.Normalize(row.TicketNo) == request.TicketNumber && row.Time == request.Train;
+    // A retained grant on an ended booking proves only its already recorded
+    // ticket. A late report must never reserve an unrelated ticket's ownership.
+    var verified = request.Kind == "verified" && HoldsPayGrant(row, attemptId, payToken, request.Train)
+      && (!terminal || alreadyRecorded);
     var contested = false;
     if (verified)
     {
@@ -177,10 +186,6 @@ public partial class BookingRepository
       }
     }
     var kind = verified ? "verified" : "observed";
-    var terminal = row.Status is (byte)BookStatus.Completed or (byte)BookStatus.Terminated
-      or (byte)BookStatus.Refunded or (byte)BookStatus.Cancelled or (byte)BookStatus.Duplicate;
-    var alreadyRecorded = row.BuyAttemptId == attemptId && KtmbTicketIdentifier.Normalize(row.BookingNo) == request.BookingNumber
-      && KtmbTicketIdentifier.Normalize(row.TicketNo) == request.TicketNumber && row.Time == request.Train;
     var stale = attemptId != row.BuyAttemptId || terminal
       || (row.Status == (byte)BookStatus.Pending && row.LastBuyingAt != null);
     var evidenceNow = (safetyClock ?? TimeProvider.System).GetUtcNow();

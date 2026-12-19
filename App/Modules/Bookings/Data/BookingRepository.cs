@@ -489,10 +489,15 @@ public partial class BookingRepository(
         // The quote's gate can predate a guard toggle/key rotation. Validate
         // admission against the current database identity inside this commit.
         var guard = await BookingMultiSlotSafety.LockGuardState(db);
-        if (!guard.On || BookingMultiSlotSafety.EffectiveKey(data, guard) == null)
+        var readiness = await db.MultiSlotSafety.FromSqlRaw(
+          "SELECT * FROM \"MultiSlotSafety\" WHERE \"Id\" = 1 FOR SHARE").AsNoTracking().SingleAsync();
+        if (!guard.On || BookingMultiSlotSafety.EffectiveKey(data, guard) == null
+          || readiness.PassportBackfillAt == null || readiness.TicketBackfillAt == null)
           return new BookingSubmitException(422, "multi_slot_unavailable", "The passenger protection gate changed; quote again");
         if (paymentMethod != PaymentMethod.Card)
           return new BookingSubmitException(422, "payment_method_unavailable", "Feature bookings require the saved card");
+        var timing = BookingPurchaseTiming.Validate(record, (safetyClock ?? TimeProvider.System).GetUtcNow());
+        if (timing.IsFailure()) return timing.FailureOrDefault()!;
       }
 
       var r = db.Bookings.Add(data);

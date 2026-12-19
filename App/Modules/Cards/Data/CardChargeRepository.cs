@@ -217,6 +217,10 @@ public class CardChargeRepository(
       var amount = charge.Amount;
       var savedCardId = charge.SavedCardId;
       var active = (byte)1;
+      now = clock.GetUtcNow().UtcDateTime;
+      if (BookingMultiSlotSafety.IsFeature(booking) && time is { } train
+        && !BookingSlotRules.IsOpen(booking.Date, train, new DateTimeOffset(now)))
+        return MultiSlotBooking.Refuse("slot_not_acceptable", "This time passed its closing cutoff before adoption");
       // guarded on the CURRENT rows in the database (never a tracked/stale copy): still Pending, no
       // ticket, and what we authorised is STILL what the booking costs (price + priority fee) on the
       // very card the booking will be charged to

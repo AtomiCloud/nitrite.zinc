@@ -1,6 +1,7 @@
 using System.Data;
 using App.Modules.Bookings;
 using App.Modules.Bookings.Data;
+using App.Modules.Cards.Data;
 using App.Modules.Timings.Data;
 using App.Modules.Transactions.Data;
 using App.Modules.Users.Data;
@@ -9,6 +10,7 @@ using App.StartUp.Database;
 using App.StartUp.Options;
 using CSharp_Result;
 using Domain.Booking;
+using Domain.Card;
 using Domain.Exceptions;
 using Domain.Timings;
 using FluentAssertions;
@@ -68,10 +70,83 @@ public class MultiSlotSafetyPostgresTests
     }
   }
 
-  private sealed class AdvancingClock(DateTimeOffset first, DateTimeOffset later) : TimeProvider
+  private sealed class AdvancingClock(DateTimeOffset first, DateTimeOffset later, int initialReads = 1) : TimeProvider
   {
     private int reads;
-    public override DateTimeOffset GetUtcNow() => Interlocked.Increment(ref this.reads) == 1 ? first : later;
+    public override DateTimeOffset GetUtcNow() => Interlocked.Increment(ref this.reads) <= initialReads ? first : later;
+  }
+
+  [Fact]
+  public async Task ACardAdoptionRechecksTheCutoffAfterItsPassengerAndChargeQueries()
+  {
+    if (Conn == null) return;
+    await using var db = MultiSlotLifecyclePostgresTests.NewDb();
+    await MultiSlotLifecyclePostgresTests.GuardOn(db);
+    try
+    {
+    var booking = await MultiSlotLifecyclePostgresTests.Seed(db);
+    var card = await db.SavedCards.AsNoTracking().SingleAsync(x => x.UserId == booking.UserId && x.Status == 1);
+    var opening = new CardChargeRepository(db, TimeProvider.System, NullLogger<CardChargeRepository>.Instance);
+    CardCharge charge;
+    await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+    {
+      charge = (await opening.OpenAuthorizing(booking.Id, card.Id, booking.UserId, 10m)).Get()!;
+      await tx.CommitAsync();
+    }
+    var cutoff = new DateTimeOffset(BookingPurchaseTiming.DepartureUtc(booking.Date, booking.Time)) - BookingSlotRules.ClosingBuffer;
+    var clock = new AdvancingClock(cutoff.AddSeconds(-1), cutoff.AddSeconds(1), initialReads: 2);
+    var adoption = new CardChargeRepository(db, clock, NullLogger<CardChargeRepository>.Instance);
+    Code(await adoption.AuthorizeAndStartBuying(charge.Id, booking.Id, "too-late", booking.Time))
+      .Should().Be("slot_not_acceptable");
+    (await db.Bookings.AsNoTracking().SingleAsync(x => x.Id == booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+    (await db.CardCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id)).State.Should().Be((byte)CardChargeState.Authorizing);
+    }
+    finally { await SetGuard(false); }
+  }
+
+  [Fact]
+  public async Task ASweepWaitsForAReadinessRepairAndNeverOverwritesItsNewStamp()
+  {
+    if (Conn == null) return;
+    await using var admin = NewDb();
+    var user = await NewUser(admin);
+    await SetGuard(false);
+    (await new MultiSlotSafetyService(admin, Keyer, NullLogger<MultiSlotSafetyService>.Instance)
+      .BackfillPassportKeys(Now)).IsSuccess().Should().BeTrue();
+    var id = await Insert(admin, user, Passport(), Future(), new Seed(T(8), KeyedBy: OtherKeyer));
+    await SetGuard(true);
+    await using var tx = await admin.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+    await admin.Database.ExecuteSqlRawAsync("SELECT 1 FROM \"MultiSlotSafety\" WHERE \"Id\" = 1 FOR UPDATE");
+    await using var pod = NewDb();
+    await pod.Database.OpenConnectionAsync();
+    var pid = await pod.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+    var sweep = new MultiSlotSafetyService(pod, new FailingStamp(), NullLogger<MultiSlotSafetyService>.Instance).Sweep(Now);
+    try
+    {
+      var deadline = DateTime.UtcNow.AddSeconds(30);
+      var waiting = false;
+      do
+      {
+        waiting = await admin.Database.SqlQueryRaw<bool>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = {0} AND wait_event_type = 'Lock') AS \"Value\"", pid).SingleAsync();
+        if (!waiting) await Task.Delay(10);
+      } while (!waiting && !sweep.IsCompleted && DateTime.UtcNow < deadline);
+      waiting.Should().BeTrue("the sweep must wait for the readiness row before measuring un-keyed rows");
+      Keyer.Stamp(await admin.Bookings.SingleAsync(x => x.Id == id));
+      await admin.SaveChangesAsync();
+      var repairedAt = new DateTime(Now.UtcTicks / 10 * 10, DateTimeKind.Utc).AddMinutes(1);
+      await admin.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportBackfillAt, repairedAt));
+      await tx.CommitAsync();
+      await sweep;
+      (await MultiSlotGate.ReadState(admin)).PassportBackfillAt.Should().Be(repairedAt,
+        "a clear measured before the repair must never erase the newer backfill stamp");
+    }
+    finally
+    {
+      await tx.DisposeAsync();
+      try { await sweep; }
+      finally { await SetGuard(false); }
+    }
   }
 
   private sealed class FailingStamp : IPassportKeyer
@@ -918,7 +993,8 @@ public class MultiSlotSafetyPostgresTests
     if (Conn == null) return;
     await using var db = NewDb();
     var user = await NewUser(db);
-    await Insert(db, user, Passport(), Future(), new Seed(T(8), KeyedBy: OtherKeyer));
+    var passport = Passport();
+    var id = await Insert(db, user, passport, Future(), new Seed(T(8), KeyedBy: OtherKeyer));
     await db.Database.ExecuteSqlRawAsync(
       "UPDATE \"MultiSlotSafety\" SET \"PassportGuard\" = true, \"PassportKeyId\" = {0}, \"PassportBackfillAt\" = now() WHERE \"Id\" = 1",
       Keyer.Identity!);
@@ -937,6 +1013,10 @@ public class MultiSlotSafetyPostgresTests
       // it re-keys what it can in the same sweep; readiness is cleared only if something is still un-keyed
       var row = await check.MultiSlotSafety.AsNoTracking().SingleAsync();
       row.PassportKeyId.Should().Equal(Keyer.Identity);
+      row.PassportBackfillAt.Should().NotBeNull("the matching sweep repaired the last un-keyed row");
+      var repaired = await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == id);
+      repaired.PassportKey.Should().Equal(Keyer.Key(passport));
+      repaired.PassportKeyId.Should().Equal(Keyer.Identity);
     }
     finally
     {

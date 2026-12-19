@@ -136,6 +136,15 @@ public sealed class MultiSlotSafetyService(
     await db.MultiSlotSafety.FirstOrDefaultAsync(x => x.Id == MultiSlotSafetyData.SingletonId, ct)
     ?? throw new InvalidOperationException("The MultiSlotSafety singleton row is missing (migration AddMultiSlotBookings)");
 
+  // Shared guard locks allow backfill and sweep to overlap. Serialize their
+  // readiness measurements/writes, and wait for admitted feature creates.
+  private async Task<MultiSlotSafetyData> LockReadiness(CancellationToken ct = default)
+  {
+    var row = await db.MultiSlotSafety.FromSqlRaw("SELECT * FROM \"MultiSlotSafety\" WHERE \"Id\" = 1 FOR UPDATE").SingleAsync(ct);
+    await db.Entry(row).ReloadAsync(ct);
+    return row;
+  }
+
   // Turn the passport guard ON: only with the passport-key secret configured, zero un-keyed protected rows (erased
   // rows are tracked blockers, not refusals) and full KTMB ticket-ownership coverage. EXCLUSIVE guard lock.
   public async Task<Result<MultiSlotSafetyState>> GuardOn(string? by, DateTimeOffset now)
@@ -250,9 +259,9 @@ public sealed class MultiSlotSafetyService(
     if (!MayKey(await BookingMultiSlotSafety.LockGuardState(db), keyer.Identity))
       return BookingMultiSlotSafety.Refuse("passport_key_mismatch",
         "The guard runs with another Booking:PassportKeySecret: this pod must not re-key");
+    var row = await LockReadiness();
     var (unkeyed, erased) = await UnkeyedProtected(now, keyer.Identity);
     var complete = unkeyed == 0;
-    var row = await Row();
     row.PassportBackfillAt = complete ? now.UtcDateTime : null;
     row.UpdatedAt = now.UtcDateTime;
     await db.SaveChangesAsync();
@@ -384,7 +393,7 @@ public sealed class MultiSlotSafetyService(
       var guard = await BookingMultiSlotSafety.LockGuardState(db, ct);
       if (MayKey(guard, keyer.Identity))
       {
-        var safety = await Row(ct);
+        var safety = await LockReadiness(ct);
         if (safety.PassportBackfillAt != null)
         {
           // measured against the guard's identity (or this pod's while the guard is off)

@@ -585,6 +585,40 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     (await db.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
   }
 
+  private sealed class WithdrawReadiness(IBookingCreateCore inner) : IBookingCreateCore
+  {
+    public async Task<Result<BookingPrincipal>> CreateCore(string userId, decimal cost, BookingRecord record,
+      BookingPriceBreakdown? breakdown, PaymentMethod paymentMethod)
+    {
+      using (var separateWriter = new System.Transactions.TransactionScope(
+        System.Transactions.TransactionScopeOption.Suppress, System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+      {
+        await using var sweep = NewDb();
+        await sweep.MultiSlotSafety.Where(x => x.Id == 1)
+          .ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportBackfillAt, (DateTime?)null));
+        separateWriter.Complete();
+      }
+      return await inner.CreateCore(userId, cost, record, breakdown, paymentMethod);
+    }
+  }
+
+  [Fact]
+  public async Task AFeatureSubmitRechecksReadinessWithdrawnAfterQuoteBeforeItsCreate()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var request = new BookingSubmitRequest([Submitted(Day(), "P1", T(8), false, T(9))], "10");
+    var service = Service(db, decorateCreator: inner => new WithdrawReadiness(inner));
+    var result = await service.Submit(user, "withdrawn-readiness", Hash(request), request, null, 10,
+      new SlotAdmission(true, true));
+    var failure = result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Subject;
+    failure.Code.Should().Be("line_problems");
+    failure.Lines.Single().Problems.Should().Contain("multi_slot_unavailable");
+    (await db.Bookings.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
+    (await db.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
+  }
+
   [Fact]
   public async Task AFeatureSubmitPersistsTheRequestedSetsOnePartyAndRefusesAnOverlapOfTheSameAccount()
   {

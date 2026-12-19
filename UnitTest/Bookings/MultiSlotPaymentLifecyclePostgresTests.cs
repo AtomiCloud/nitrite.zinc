@@ -199,6 +199,36 @@ public class MultiSlotPaymentLifecyclePostgresTests
   private static BookingAttemptEvidenceRequest Proof(string tag, TimeOnly? train = null, string kind = "verified") =>
     new(train ?? Early, "bk_" + tag + "_" + Guid.NewGuid().ToString("N")[..10], "tk_" + tag + "_" + Guid.NewGuid().ToString("N")[..10], kind);
 
+  [Theory]
+  [InlineData(BookStatus.Completed)]
+  [InlineData(BookStatus.Terminated)]
+  [InlineData(BookStatus.Refunded)]
+  [InlineData(BookStatus.Cancelled)]
+  [InlineData(BookStatus.Duplicate)]
+  public async Task AnEndedGrantOnlyVerifiesItsRecordedTicketAndNeverTakesOwnershipOfAnother(BookStatus ended)
+  {
+    if (Conn == null) return;
+    var w = await NewWorld();
+    var b = await Fenced(w);
+    var original = Proof("recorded");
+    (await Complete(w, b, original, b.Attempt, machine: true, token: b.Token)).IsSuccess().Should().BeTrue();
+    await w.Db.Bookings.Where(x => x.Id == b.Booking.Id)
+      .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)ended));
+    var unrelated = Proof("unrelated");
+    var observed = (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, unrelated)).Get();
+    observed.Kind.Should().Be("observed");
+    observed.Unreconciled.Should().BeTrue();
+    (await w.Db.KtmbTickets.AsNoTracking().AnyAsync(x => x.BookingNumber == unrelated.BookingNumber
+      && x.TicketNumber == unrelated.TicketNumber)).Should().BeFalse();
+    var replay = (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, original)).Get();
+    replay.Kind.Should().Be("verified");
+    replay.Unreconciled.Should().BeFalse();
+    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, original)).Get().Id.Should().Be(replay.Id);
+    var other = await Fenced(w);
+    (await Complete(w, other, unrelated, other.Attempt, machine: true, token: other.Token))
+      .IsSuccess().Should().BeTrue("the late report did not poison ownership of the other booking's ticket");
+  }
+
   private static async Task<BookingData> Row(Guid id)
   {
     await using var db = L.NewDb();
@@ -488,7 +518,9 @@ public class MultiSlotPaymentLifecyclePostgresTests
     w.Events.Actions.Should().BeEmpty("the committed pin event waits in the outbox, not in the request");
     await PublishNewPin(w, b.Booking.Id, before);
     w.Events.Actions.Should().Equal("pin");
+    var persistedBeforeReplay = await PinEvents(b.Booking.Id);
     (await w.Svc.ManualIntervention(b.Booking.Id, b.Attempt, true, BookStatus.RequireManualIntervention)).IsSuccess().Should().BeTrue();
+    (await PinEvents(b.Booking.Id)).Should().BeEquivalentTo(persistedBeforeReplay, "an unchanged pin must not enqueue another event");
     w.Events.Actions.Should().ContainSingle("an unchanged pin needs no second CDC event").Which.Should().Be("pin");
   }
 
@@ -531,7 +563,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       .Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("stale");
     (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
 
-    var refunded = await w.Svc.Refund(b.Booking.Id);
+    var refunded = await w.Svc.Refund(b.Booking.Id, acceptLoss: false, attemptId: null, attemptRequired: true);
 
     refunded.IsSuccess().Should().BeTrue(refunded.FailureOrDefault()?.ToString());
     (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Refunded);
@@ -763,7 +795,9 @@ public class MultiSlotPaymentLifecyclePostgresTests
     w.Events.Actions.Count(a => a == "pin").Should().Be(pinEventsBefore + 1, "one pin event, emitted after the commit");
 
     // idempotent: confirming again changes nothing and emits nothing
+    var persistedBeforeReplay = await PinEvents(b.Booking.Id);
     (await w.Svc.ConfirmKtmbCancellation(b.Booking.Id, "run-2")).IsSuccess().Should().BeTrue();
+    (await PinEvents(b.Booking.Id)).Should().BeEquivalentTo(persistedBeforeReplay, "an unchanged pin must not enqueue another event");
     w.Events.Actions.Count(a => a == "pin").Should().Be(pinEventsBefore + 1);
   }
 

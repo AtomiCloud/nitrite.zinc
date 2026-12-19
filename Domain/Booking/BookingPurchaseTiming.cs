@@ -34,7 +34,8 @@ public static class BookingPurchaseTiming
 
   public static Result<BookingRecord> Validate(BookingRecord record, DateTimeOffset now)
   {
-    if (CanPurchase(record.Date, record.Time, now))
+    if (CanPurchase(record.Date, record.Time, now)
+      && (record.SlotOptions?.All(t => CanPurchase(record.Date, t, now)) ?? true))
       return record;
 
     return new InvalidBookingOperationException(

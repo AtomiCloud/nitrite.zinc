@@ -2,9 +2,11 @@ using System.Text.Json;
 using App.Modules.Bookings;
 using App.Modules.Bookings.Data;
 using App.Modules.Payments;
+using App.StartUp.Database;
 using App.StartUp.Options;
 using Domain.Booking;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -197,18 +199,31 @@ public class MultiSlotSafetyTests
   [Fact]
   public async Task WithFlagsOffTheGateNeverTouchesTheDatabase()
   {
-    // a null DbContext would throw if read
-    var gate = new MultiSlotGate(null!, Options.Create(Book(multi: false)), Options.Create(Pay()), Keyer(),
+    using var probe = new ReadProbe();
+    var gate = new MultiSlotGate(probe, Options.Create(Book(multi: false)), Options.Create(Pay()), Keyer(),
       Microsoft.Extensions.Logging.Abstractions.NullLogger<MultiSlotGate>.Instance);
     (await gate.Current()).Should().Be(SlotAdmission.Off);
+    probe.ReadAttempts.Should().Be(0);
+  }
+
+  private sealed class ReadProbe() : MainDbContext(null!, NullLoggerFactory.Instance)
+  {
+    public int ReadAttempts;
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+      this.ReadAttempts++;
+      throw new InvalidOperationException("Observed an attempted guard read");
+    }
   }
 
   [Fact]
   public async Task AnUnreadableGuardFailsClosed()
   {
-    var gate = new MultiSlotGate(null!, Options.Create(Book()), Options.Create(Pay()), Keyer(),
+    using var probe = new ReadProbe();
+    var gate = new MultiSlotGate(probe, Options.Create(Book()), Options.Create(Pay()), Keyer(),
       Microsoft.Extensions.Logging.Abstractions.NullLogger<MultiSlotGate>.Instance);
     (await gate.Current()).Should().Be(SlotAdmission.Off);
+    probe.ReadAttempts.Should().Be(1, "the flags-on failure path actually tried to read the guard");
   }
 
   // ---------------------------------------------------------------- Payment/features

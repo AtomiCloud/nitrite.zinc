@@ -115,6 +115,8 @@ Startup fails when `MultiSlotEnabled` or `PartyTogetherEnabled` is on without `S
 
 It also clears `PassportKey` on erased bookings whose protection ended (departure passed, no unresolved fence, no unreconciled proof). It keys any new un-keyed bookings whose departure is ahead. If some cannot be keyed, it clears the passport backfill stamp, which turns the gate off until the backfill completes.
 
+Feature creation rechecks both readiness stamps under a shared row lock held until commit. A sweep that withdraws readiness waits for already admitted creates; a create that follows the withdrawal is refused even if its quote saw a ready gate. Backfill stamps and sweep readiness measurements take the row's exclusive lock, so a stale sweep cannot overwrite a newer repair stamp.
+
 ## Admin endpoints
 
 All are admin only, under `/api/v1/Booking/admin`:
@@ -157,6 +159,8 @@ Before activation, verify `Payment:Card:Enabled`, `Payment:Card:BookingsEnabled`
 1. Set `Booking:MultiSlotEnabled` and `Booking:PartyTogetherEnabled` to false and deploy. New feature submits stop; existing feature rows keep their rules.
 2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time. A `termination_unconfirmed` row never clears through the sweep: keep zinc's cancellation publisher and tin's terminator running until KTMB positively confirms cancellation through [the cancellation-confirmation endpoint](../surfaces/robot-endpoints.mdx). Departure alone cannot clear that drain row.
 3. Wait for `SELECT count(*) FROM "BookingCdcOutbox";` to return zero, keeping the outbox publisher and Redis running. Then `POST multi-slot-guard/off` (refused while the drain list is not empty).
-4. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list is not empty. The migration cannot be reverted.
+4. Quiesce every feature writer, including tin's buyer/recoverer/terminator and staff mutations. Keep the new zinc sweep and outbox publisher running, and wait for in-flight requests to finish. Late evidence remains durable even with the guard off; it can add new unreconciled work after the earlier checks.
+5. With those writers stopped, check `GET multi-slot-drain` again and require `SELECT count(*) FROM "BookingCdcOutbox";` to return zero again. If late evidence added work, retain the new release until staff or the deadline sweep resolves it and the outbox drains. If writers must resume to resolve it, repeat the quiescence and final checks.
+6. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list or CDC outbox is not empty. The migration cannot be reverted.
 
 Config flags never turn the guard off; only the admin endpoint does.
