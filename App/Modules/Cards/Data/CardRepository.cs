@@ -248,6 +248,8 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         old.Status = Failed;
         old.UpdatedAt = now;
       }
+      // retire first, insert second: the one-live-setup unique index never sees two Pending rows at once
+      await db.SaveChangesAsync();
       var row = new SavedCardData
       {
         Id = Guid.NewGuid(),
