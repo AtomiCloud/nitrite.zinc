@@ -55,14 +55,14 @@ guard, and every money rule (one charge, one refund row, one termination) stays 
 
 New nullable columns on `Bookings`:
 
-| Column                     | Type                       | Meaning                                                                                                                           |
-| -------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `SlotOptions`              | `time without time zone[]` | All accepted times in the customer's order (first = first choice). NULL for a normal booking. Immutable after submit.             |
-| `LastSlotTime`             | `time without time zone`   | `max(SlotOptions)`, stored at submit so SQL can find the booking's eligibility deadline. NULL for a normal booking.               |
-| `PartyId`                  | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                              |
-| `BuyAttemptId`             | `uuid`                     | New id for every Pending → Buying of a multi-slot/party booking (card: equals the charge id). Returned as `paymentAttemptId`.     |
-| `PayStartedAt`, `PayToken` | `timestamptz`, `uuid`      | Set by `machine/paying` for the current attempt (§4.4); cleared only by `pay-not-sent` with the same token. NULL = Pay not begun. |
-| `FenceResolvedAt`          | `timestamptz`              | Set only by admin `ktmb-attempt-resolved` (§4.4). While `PayStartedAt` is set and this is NULL, the attempt may hold a ticket.    |
+| Column                     | Type                       | Meaning                                                                                                                                                                        |
+| -------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SlotOptions`              | `time without time zone[]` | All accepted times in the customer's order (first = first choice). NULL for a normal booking. Immutable after submit.                                                          |
+| `LastSlotTime`             | `time without time zone`   | `max(SlotOptions)`, stored at submit so SQL can find the booking's eligibility deadline. NULL for a normal booking.                                                            |
+| `PartyId`                  | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                                                                           |
+| `BuyAttemptId`             | `uuid`                     | New id for every Pending → Buying of a multi-slot/party booking (card: equals the charge id). Returned as `paymentAttemptId`.                                                  |
+| `PayStartedAt`, `PayToken` | `timestamptz`, `uuid`      | Set by `machine/paying` for the current attempt (§4.4); cleared only by `pay-not-sent` with the same token. NULL = Pay not begun.                                              |
+| `FenceResolvedAt`          | `timestamptz`              | Set when a fenced attempt is **proven** closed (§4.4): its ticket was found and KTMB confirmed the cancellation, or the booking's deadline time has passed. Never set by hand. |
 
 New table `BookingParties(Id uuid PK, UserId, PinnedTime time NULL, PinnedByBookingId uuid NULL, CreatedAt)`.
 
@@ -128,7 +128,8 @@ Each line gains optional `alternativeTimes: ["HH:mm:ss"]` (0–2 entries; total 
 IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t)`. Ordering unchanged (priority,
   boost time, created, id) — a multi-slot booking queues in each of its times by its own age (decision 6).
 - `GET {id}/queue`: adds `slots: [{time, position, total}]`, one per effective option, using `Accepts` + `AheadOf`.
-- Booking reads add, **for feature rows only** (ordinary rows omit every new field, so their JSON is unchanged):
+- Booking reads add, **for feature rows only** (ordinary rows omit every new field, so their JSON is unchanged; the
+  existing `paymentAttemptId` of ordinary card bookings on `buying` and machine reads stays exactly as today):
   `slotOptions`, `partyId`, `acceptedTimes` (= effective options, so a pinned member with no `SlotOptions` still
   reports the pin), `paymentAttemptId` (= `BuyAttemptId`) and `payStartedAt` — on every machine read, in every status
   (Buying, Recovering, RMI), so the recoverer always sees the attempt and the fence.
@@ -170,35 +171,47 @@ treated as proof that no money moved (Pay and Complete are separate KTMB calls, 
   to `pay-not-sent`. Tin Pays only after a 2xx.
 - `pay-not-sent` is a compare-and-set under the row lock: it acts only if the row is still `Buying`, uncaptured, on
   the same `BuyAttemptId`, and `PayToken` is NULL or equal to the given token; then it clears the fence and moves to
-  `Pending`. In any other state (already ended by staff, completed, another attempt) it is a no-op 409 `stale`, so a
+  `Pending` with today's revert settlement in the same transaction: the exact card authorisation of this attempt is
+  claimed for voiding (`BeginCardVoid`, voided after commit), the party pin is recomputed and a feature CDC event is
+  emitted. In any other state (already ended by staff, completed, another attempt) it is a no-op 409 `stale`, so a
   delayed abort can never re-open a closed row.
 - The 2xx answer also carries `PayStartedAt`; machine reads expose `payStartedAt` and `paymentAttemptId` so the
   recoverer always knows whether an attempt is fenced.
 
-| Transition on a feature row                                                     | Unfenced (`PayStartedAt` NULL)                                                         | Fenced                                                                                                                                                    |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `complete?attemptId=` (current attempt)                                         | allowed                                                                                | allowed → `Completed` on the attempt time                                                                                                                 |
-| `pay-not-sent?attemptId=&payToken=` (tin never called Pay for this token)       | allowed → Pending (abort before the fence write)                                       | allowed only for the **same** `payToken` → clears the fence, Pending                                                                                      |
-| non-force `revert` (helium cron, no attempt id; tin's pre-Pay failures)         | allowed as today (5 min, no booking number). Safe: `paying` would then fail, so no Pay | refused 409 `pay_started`                                                                                                                                 |
-| `recovering` / `manual-intervention` (current attempt)                          | allowed                                                                                | allowed; fence kept                                                                                                                                       |
-| `recover-revert`, `duplicate`, `refund`, `cancel`, force `revert` by automation | as today                                                                               | refused 409 `pay_started`                                                                                                                                 |
-| Admin from `RequireManualIntervention`                                          | as today                                                                               | `complete` with the ticket, or **end** it: `refund` / `cancel` with `ticketlessConfirmed=true`. Never back to `Pending`. The fence stays set (see below). |
+| Transition on a feature row                                                                                           | Unfenced (`PayStartedAt` NULL)                                                         | Fenced                                                                                                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete?attemptId=` (current attempt)                                                                               | allowed                                                                                | allowed → `Completed` on the attempt time                                                                                                                                                   |
+| `pay-not-sent?attemptId=&payToken=` (tin never called Pay for this token)                                             | allowed → Pending (abort before the fence write)                                       | allowed only for the **same** `payToken` → clears the fence, Pending                                                                                                                        |
+| non-force `revert` (helium cron, no attempt id; tin's pre-Pay failures)                                               | allowed as today (5 min, no booking number). Safe: `paying` would then fail, so no Pay | refused 409 `pay_started`                                                                                                                                                                   |
+| `recovering` / `manual-intervention` (current attempt)                                                                | allowed                                                                                | allowed; fence kept                                                                                                                                                                         |
+| `recover-revert`, `duplicate`, `refund`, `cancel`, **any** `revert` (automation or admin `force`, from Buying or RMI) | as today                                                                               | refused 409 `pay_started` — every exit to `Pending` checks the fence in the same transaction; the only exception is token-bound `pay-not-sent`                                              |
+| Admin from `RequireManualIntervention`                                                                                | as today                                                                               | `complete` with the ticket, or **end** it: `refund` / `cancel` with `ticketlessConfirmed=true` (customer gets money back). Never back to `Pending`. The fence stays unresolved (see below). |
 
 - **Ending is not releasing.** A staff refund gives the customer their money back, but the attempt's possible ticket
-  still counts: a row that ended with `PayStartedAt` set and `FenceResolvedAt` NULL keeps **holding the party pin**
-  (§7.1) and stays **active for duplicate admission** (§4.1). Only `POST {id}/ktmb-attempt-resolved` (admin, after
-  KTMB confirms no ticket exists for that attempt, or after a ticket found was cancelled with KTMB) sets
-  `FenceResolvedAt` and releases both.
+  still counts. A row with **no booking number** that ended with `PayStartedAt` set and `FenceResolvedAt` NULL keeps
+  **holding the party pin** (§7.1) and stays **active for duplicate admission** (§4.1). Nobody can release it by hand
+  (a ticket-list check is a snapshot and cannot rule out a Pay still in flight). It resolves only when:
+
+  1. its ticket is found (the row is completed, or the ticket is recorded through `attempt-evidence`) and later
+     cancelled with KTMB — set atomically with the matching `ktmb-cancellation-confirmed`; or
+  2. the booking's deadline time (§3) has passed — no time of that request can be bought any more, so nothing is left
+     to protect (a daily sweep stamps it).
+     Rows **with** a booking number never hold through the fence: their ticket is already tracked by `Completed` /
+     `Terminated` + the cancellation outbox (§7.1).
 
 - Known KTMB Pay refusals (today's `revertPatterns`, e.g. wallet empty) are text matches, so for feature rows they
   are treated as uncertain: `recovering`, then RMI. (Decision 10: the safe default costs a few customers their other
   times during a KTMB-wallet incident; staff refund them.)
 - Uncertain Pay: tin parks as today (`recovering`, Recovering keeps the recoverer's positive reconciliation: a ticket
   found → `complete` with the item's attempt id). A miss after the grace → `manual-intervention`, never recycle.
-- Auto-complete needs positive ownership: the recoverer completes only with a ticket whose passport and train match
-  the attempt and that no other booking records (today's `resolveFound` rules, `tin lib/recoverer/process.go:186-260`).
+- Auto-complete of a fenced feature row needs **attempt-bound** evidence: the recover item of that attempt carries the
+  KTMB booking and ticket numbers (the buyer got them from Complete), or the buyer's booking-number link for that
+  attempt exists (`tin lib/recoverer/process.go:1013`). A passport-and-train match alone is not enough: without
+  attempt-bound evidence the recoverer records what it saw with `attempt-evidence` and parks the row
+  (`manual-intervention`).
 - Late or stale proof (a ticket for an older attempt, or for the current attempt after staff ended the row): tin first
-  calls `POST machine/attempt-evidence/{id}` — no status guard, append-only, stores booking/ticket numbers with the
+  calls `POST machine/attempt-evidence/{id}` and waits for its 2xx before acknowledging the item — no status guard,
+  append-only, deduplicated against the ticket already recorded on the booking, stores booking/ticket numbers with the
   attempt id and train, raises an ops alert, marks the row's party as "unreconciled" — and only then applies its
   usual terminal-state drop. Zinc never changes status or voids a charge for it. With the fence this cannot happen in
   normal operation; it is a tripwire that keeps evidence.
@@ -377,6 +390,10 @@ What it needs, and why it is not in this build:
 - **compatibility:** ordinary rows: booking JSON has no new fields; ordinary revert emits no CDC event; ordinary
   refund path unchanged; a pre-deploy ordinary submit retried after deploy replays (same request hash).
 - `attempt-evidence` stores evidence for a Completed / Terminated / Refunded row without changing it.
+- **no re-open:** admin `revert?force=true` of a fenced row in Buying or RMI → 409 `pay_started`; staff refund keeps
+  the pin and the duplicate guard; only a confirmed KTMB cancellation of the found ticket or the deadline sweep sets
+  `FenceResolvedAt`; `pay-not-sent` voids exactly this attempt's authorisation, recomputes the pin, emits CDC.
+- ordinary card bookings: `buying` and machine reads keep today's `paymentAttemptId` (snapshot with flags off).
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
@@ -405,7 +422,7 @@ catalogs, phone + desktop screenshots.
 7. **Change times after booking?** [No; cancel and rebook.]
 8. **When does an unfilled booking end?** [After its last time departs.]
 9. **Same passenger on two different trains that day (e.g. 08:30 and 18:00)?** [Still allowed, as today.]
-10. **A multi-time booking whose payment to KTMB failed or is unclear:** [Staff check it and refund or complete; it is
+10. **A multi-time booking whose payment to KTMB failed or is unclear:** [Staff refund or complete it; it is
     never re-tried on another time automatically, to rule out two tickets.]
 
 ## 12. Build plan (after review)
