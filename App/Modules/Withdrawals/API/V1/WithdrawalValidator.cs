@@ -67,6 +67,8 @@ public class CreateWithdrawalReqValidator : AbstractValidator<CreateWithdrawalRe
   public CreateWithdrawalReqValidator()
   {
     this.RuleFor(x => x.Amount).GreaterThan(0);
+    // a sub-cent amount could split into a refund fragment the gateway can never send
+    this.RuleFor(x => x.Amount).WholeCents();
 
     // absent = PayNow (rollout compat for already-deployed frontends)
     this.RuleFor(x => x.Method)
