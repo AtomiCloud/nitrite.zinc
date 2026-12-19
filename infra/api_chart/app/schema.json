@@ -1680,7 +1680,7 @@
                     "null",
                     "string"
                   ],
-                  "pattern": "^$|^arn:(aws|aws-cn|aws-us-gov|aws-iso|aws-iso-b|aws-iso-e|aws-iso-f):ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/(?:[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+(?:\\.[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+)*@)?(?=[A-Za-z0-9.-]{1,255}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+                  "pattern": "^$|^arn:(aws|aws-cn|aws-us-gov|aws-iso|aws-iso-b|aws-iso-e|aws-iso-f):ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/(?:(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+(?:\\.[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+)*@)?(?=[A-Za-z0-9.-]{1,255}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
                 }
               }
             }

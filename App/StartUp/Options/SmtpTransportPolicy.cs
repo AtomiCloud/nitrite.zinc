@@ -20,11 +20,11 @@ public static class SmtpTransportPolicy
   public const string RegionPattern = "^[a-z]{2}(-[a-z]+)+-[0-9]+$";
 
   // arn:<partition>:ses:<region>:<12-digit account>:identity/<domain or address>; group 1 is the partition,
-  // group 2 the region. The identity is a domain (labels of 1-63 chars, at most 255 chars in all), or local@domain (RFC 5322 dot-atom local part).
+  // group 2 the region. The identity is a domain (labels of 1-63 chars, at most 255 chars in all), or local@domain (RFC 5322 dot-atom local part of at most 64 chars).
   // No @@, empty labels, or leading/trailing/consecutive dots. Non-capturing groups otherwise, so the same pattern is valid in the generated JSON schema (ECMA).
   public const string IdentityArnPattern =
     "^arn:(aws|aws-cn|aws-us-gov|aws-iso|aws-iso-b|aws-iso-e|aws-iso-f):ses:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:identity/"
-    + "(?:[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+(?:\\.[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+)*@)?"
+    + "(?:(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+(?:\\.[A-Za-z0-9!#$%&'*+=?^_`{|}~/-]+)*@)?"
     + "(?=[A-Za-z0-9.-]{1,255}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$";
 
   // the partition a region belongs to (the pairs AWS defines); anything else is the commercial partition

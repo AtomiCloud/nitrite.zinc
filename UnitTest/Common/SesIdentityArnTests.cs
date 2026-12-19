@@ -68,6 +68,7 @@ public class SesIdentityArnTests
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/alerts=ops@example.test", "ap-southeast-1")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.b-c@mail.example.test", "ap-southeast-1")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a/b@example.test", "ap-southeast-1")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.test", "ap-southeast-1")] // 64-char local part
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test", "ap-southeast-1")]
   [InlineData("arn:aws-iso:ses:us-iso-east-1:123456789012:identity/example.test", "us-iso-east-1")]
   public void A_well_formed_arn_in_the_configured_region_is_accepted(string arn, string region)
@@ -100,6 +101,7 @@ public class SesIdentityArnTests
   [InlineData("arn:aws-bogus:ses:ap-southeast-1:123456789012:identity/example.test")] // invented partition
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a..b@example.test")]
+  [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.test")] // 65-char local part
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com")] // 267-char domain
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/a.@example.test")]
   [InlineData("arn:aws:ses:ap-southeast-1:123456789012:identity/.a@example.test")]
