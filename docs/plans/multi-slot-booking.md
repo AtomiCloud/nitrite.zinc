@@ -412,17 +412,16 @@ What it needs, and why it is not in this build:
    "hold TTL" probe, `tin docs/contributor/prober/features/epoch-prober.mdx` §10.3, must run first).
 4. **Atomic pay risk:** N separate KTMB purchases can still fail half way (seat 3 refused at Pay). Either KTMB lets one
    booking carry N passengers on one hold (to probe), or a half-bought party is terminated (fee cost to us). Owner call.
-5. **Success model (ferret eron, `docs/research/success-model/` on branch `docs/success-model`):** consumed as
-   `multiSlotOutcome({n, slots, sameDay: true}) → {pAllOnAtLeastOneSlot, pNone, perSlot[]}` **by departure − 12 h**
-   (the 12 h rule above), built on `ticketChance(...) → {pEver, pBy12h}` with a two-level day/slot factor so times on
-   one day are not treated as independent. v1 pin mode (single tickets) shows `ticketChance.pEver` per time and, for
-   several times, `1 − P(none of the times frees a seat)` from the same two-level model. Zinc will port the pure
-   functions to C# later and return `chance` + band on `quote-lines`; until that port exists this build shows no chance
-   figure. Adding `PartyId` and `SlotOptions` to `booking_stats` lets the model learn from v1.
+5. **Private success model:** chances come from the private success model (kept out of public repos; public code
+   only loads its fitted parameters from private config). For an all-or-nothing party it must give the chance that
+   all N seats land on at least one accepted time **by departure − 12 h** (the 12 h rule above), treating times on
+   one day as linked rather than independent; v1 pin mode needs the chance for the first time that frees a seat.
+   A later zinc PR returns a chance band on `quote-lines`; until then this build shows no chance figure. Adding
+   `PartyId` and `SlotOptions` to `booking_stats` lets the model learn from v1.
 
 ## 8. What the customer sees (argon, mobile first, en / ms / zh)
 
-- **Where:** the checkout trip card (and each cart line in the cart being built by ferret dusty) gets
+- **Where:** the checkout trip card (and each cart line) gets
   "**Other times that work for you**" under the chosen time. Tapping opens a bottom sheet (dialog on desktop) of time
   chips for the same day and direction, each with its price; pick up to 2 more. Chips that cost differently are
   disabled with "Different price"; past-cutoff and not-running times are hidden.
