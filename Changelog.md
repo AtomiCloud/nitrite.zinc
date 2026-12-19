@@ -1,3 +1,17 @@
+## [1.86.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.85.0...v1.86.0) (2026-12-19)
+
+
+### ✨ Features ✨
+
+* **chart:** optional checksum/config annotation so config-only changes roll zinc-api ([#46](https://github.com/AtomiCloud/nitrite.zinc/issues/46)) ([5efe7a7](https://github.com/AtomiCloud/nitrite.zinc/commit/5efe7a7d23562df901463cf263675bda5b54699c))
+* **paynow:** PayNow payout profile (legal name + SG mobile) with PII masking ([#45](https://github.com/AtomiCloud/nitrite.zinc/issues/45)) ([d44f6c0](https://github.com/AtomiCloud/nitrite.zinc/commit/d44f6c06b0f24faa935123f370cb2b8b1dcab0da))
+* **config:** SMTP/SES real-relay landscapes from App:SmtpRelayLandscapes (default raichu) ([#40](https://github.com/AtomiCloud/nitrite.zinc/issues/40)) ([ff62ef2](https://github.com/AtomiCloud/nitrite.zinc/commit/ff62ef2e3d8c9b1a390ba667ff8ece049a6887d4))
+
+
+### 🧪 Tests 🧪
+
+* **pii:** staff own passengers unmasked, others' masked ([#43](https://github.com/AtomiCloud/nitrite.zinc/issues/43)) ([827e9a3](https://github.com/AtomiCloud/nitrite.zinc/commit/827e9a30a0f6a124391f5c1c9e6664f7757309a6))
+
 ## [1.85.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.84.0...v1.85.0) (2026-12-19)
 
 
