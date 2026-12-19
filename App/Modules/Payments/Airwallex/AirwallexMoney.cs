@@ -9,19 +9,18 @@ namespace App.Modules.Payments.Airwallex;
 // System.Text.Json writes a decimal at its own scale, so without this a S$14 PayNow refund was sent as
 // "transfer_amount": 14.00000000 and transfers/create refused it with 400 validation_failed
 // (SnatcherSeal staging, 2026-12-19; the demo gateway accepts 0.01 and refuses 0.01000000).
-// An amount with real sub-cent digits is never rounded: rounding would pay an amount the ledger
-// never recorded, so the gateways refuse it before anything is sent.
-// The same fix as BunnyBooker (AtomiCloud/nitroso.zinc PR 103).
+// An amount with real sub-cent digits is never rounded (rounding would pay an amount the ledger never
+// recorded) and never throws here (a throw inside the HTTP send would look like an unknown outcome): it is
+// written as it is, so the gateway refuses it with a 4xx exactly as before. The payout and card-refund
+// gateways refuse it earlier, before anything is sent. The same fix as BunnyBooker (nitroso.zinc PR 103).
 public static class AirwallexMoney
 {
   public static bool IsWireSafe(decimal amount) => amount > 0 && decimal.Round(amount, 2) == amount;
 
-  public static string Format(decimal amount)
-  {
-    if (decimal.Round(amount, 2) != amount)
-      throw new InvalidOperationException("Airwallex amounts must not carry sub-cent digits.");
-    return amount.ToString("0.00", CultureInfo.InvariantCulture);
-  }
+  public static string Format(decimal amount) =>
+    decimal.Round(amount, 2) == amount
+      ? amount.ToString("0.00", CultureInfo.InvariantCulture)
+      : amount.ToString(CultureInfo.InvariantCulture);
 }
 
 public sealed class AirwallexMoneyJsonConverter : JsonConverter<decimal>

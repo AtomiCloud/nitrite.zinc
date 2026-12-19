@@ -356,9 +356,11 @@ public class PayNowPhoneRoutingTests
   private sealed class Handler : HttpMessageHandler
   {
     public string? Body;
+    public int Called;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken c)
     {
+      Called++;
       Body = r.Content == null ? null : await r.Content.ReadAsStringAsync(c);
       return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("""{"id":"trf_1","status":"SCHEDULED"}""", Encoding.UTF8, "application/json") };
     }
@@ -371,7 +373,13 @@ public class PayNowPhoneRoutingTests
 
   private sealed class Auth : IGatewayAuthenticator
   {
-    public Task<Result<string>> GetToken() => Task.FromResult("tok".ToResult());
+    public int Calls;
+
+    public Task<Result<string>> GetToken()
+    {
+      this.Calls++;
+      return Task.FromResult("tok".ToResult());
+    }
   }
 
   [Theory]
@@ -432,11 +440,17 @@ public class PayNowPhoneRoutingTests
     Of(new AirwallexCaptureCardIntentReq { RequestId = "ssk_1", Amount = null }, "amount").Should().Be("null");
   }
 
-  [Fact]
-  public void ASubCentAmountIsNeverWrittenRounded()
+  // never rounded and never a throw inside the send (that would read as an unknown outcome): written as it is,
+  // so the gateway refuses it with a 4xx as it always did
+  [Theory]
+  [InlineData("1.005", "1.005")]
+  [InlineData("14.00500000", "14.00500000")]
+  [InlineData("-1.00000000", "-1.00")]
+  public void ASubCentAmountIsWrittenUnroundedAndNeverThrows(string stored, string sent)
   {
-    var act = () => JsonSerializer.Serialize(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = 1.005m, Reason = "R" });
-    act.Should().Throw<InvalidOperationException>();
+    var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+    var json = JsonSerializer.Serialize(new AirwallexCreateRefundReq { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount, Reason = "R" });
+    JsonDocument.Parse(json).RootElement.GetProperty("amount").GetRawText().Should().Be(sent);
   }
 
   [Theory]
@@ -447,11 +461,13 @@ public class PayNowPhoneRoutingTests
   public async Task ASubCentOrNonPositivePayoutIsRefusedAndNeverSent(string stored)
   {
     var h = new Handler();
-    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var auth = new Auth();
+    var gw = new AirwallexPayoutGateway(new AirWallexClient(new Factory(h), auth, NullLogger<AirWallexClient>.Instance));
     var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
     var r = await gw.CreatePayout(new PayoutRequest { RequestId = "req-1", Amount = amount, PayNowNumber = "91234567", LegalName = "Tan Mei Ling" });
     r.FailureOrDefault().Should().BeOfType<PayoutRejectedException>();
-    h.Body.Should().BeNull();
+    h.Called.Should().Be(0);
+    auth.Calls.Should().Be(0);
   }
 
   [Theory]
@@ -460,11 +476,13 @@ public class PayNowPhoneRoutingTests
   public async Task ASubCentOrNonPositiveCardRefundIsRefusedAndNeverSent(string stored)
   {
     var h = new Handler();
-    var gw = new AirwallexRefundGateway(new AirWallexClient(new Factory(h), new Auth(), NullLogger<AirWallexClient>.Instance));
+    var auth = new Auth();
+    var gw = new AirwallexRefundGateway(new AirWallexClient(new Factory(h), auth, NullLogger<AirWallexClient>.Instance));
     var amount = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
     var r = await gw.CreateRefund(new RefundRequest { RequestId = "rf-1", PaymentIntentId = "int_1", Amount = amount });
     r.FailureOrDefault().Should().BeOfType<RefundCreateFailedException>();
-    h.Body.Should().BeNull();
+    h.Called.Should().Be(0);
+    auth.Calls.Should().Be(0);
   }
 }
 
