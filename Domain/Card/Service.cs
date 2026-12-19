@@ -129,14 +129,11 @@ public class CardService(
       return intent.FailureOrDefault()!;
     var made = intent.SuccessOrDefault()!;
 
-    // the live setup this one replaces (read before the insert retires it)
-    var previous = await repo.GetLatestPending(userId);
-
     // the row is created after the gateway calls, so a gateway outage does not
     // burn the daily allowance or leave stray Pending rows. Start-cap check + insert
     // are ONE atomic repository call: parallel requests cannot bypass the cap
     // or leave two live Pending rows.
-    var pending = await repo.TryCreatePending(
+    var pending = await repo.TryReplacePending(
       userId,
       now.AddDays(-1),
       settings.MaxSetupsPerDay * StartCapFactor,
@@ -145,7 +142,7 @@ public class CardService(
     );
     if (pending.IsFailure())
       return pending.FailureOrDefault()!;
-    if (pending.SuccessOrDefault() is not { } created)
+    if (pending.SuccessOrDefault() is not { } made2)
     {
       // lost a race at the cap: say when it frees up (the same rule as above), else the plain refusal
       var late = await this.SetupRefusal(userId, now);
@@ -155,10 +152,11 @@ public class CardService(
         ?? new CardOperationException(CardFailureKind.TooManyRequests, CardCodes.SetupLimit, $"At most {settings.MaxSetupsPerDay} card setups per day");
     }
 
-    if (previous.SuccessOrDefault() is { } replaced && replaced.Id != created.Id)
+    // cancel exactly what THIS start replaced (the repository named them under the per-user lock)
+    foreach (var replaced in made2.Replaced)
       await this.RetireUnattempted(replaced, customerId);
 
-    return template with { SetupId = created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
+    return template with { SetupId = made2.Created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
   }
 
   private async Task<Result<string>> CustomerOf(string userId)

@@ -128,15 +128,22 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
       this.Jobs.Add((Guid.NewGuid(), id, c.Id, false, 0));
   }
 
-  public Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
+  public async Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
+  {
+    var r = await this.TryReplacePending(userId, since, max, setupRef, intentId);
+    return r.IsFailure() ? r.FailureOrDefault()! : ((SavedCard?)r.SuccessOrDefault()?.Created).ToResult();
+  }
+
+  public Task<Result<PendingSetup?>> TryReplacePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
     if (this.ForceCapRefusal || this.Cards.Count(x => x.UserId == userId && x.CreatedAt > since) >= max)
-      return Task.FromResult(((SavedCard?)null).ToResult());
-    foreach (var p in this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList())
+      return Task.FromResult(((PendingSetup?)null).ToResult());
+    var replaced = this.Cards.Where(x => x.UserId == userId && x.Status == SavedCardStatus.Pending).ToList();
+    foreach (var p in replaced)
       this.Put(p with { Status = SavedCardStatus.Failed, UpdatedAt = this.Now });
     var made = this.Seed(userId, SavedCardStatus.Pending);
     this.Put(made with { SetupRef = setupRef, IntentId = intentId });
-    return Task.FromResult(((SavedCard?)this.Cards.First(x => x.Id == made.Id)).ToResult());
+    return Task.FromResult(((PendingSetup?)new PendingSetup(this.Cards.First(x => x.Id == made.Id), replaced)).ToResult());
   }
 
   // the consent ledger: every consent id seen per user, terminal verdicts sticky

@@ -108,6 +108,9 @@ public record SetupIntentView
     this.Status.ToUpperInvariant() is "REQUIRES_PAYMENT_METHOD" or "REQUIRES_CUSTOMER_ACTION" or "PENDING" or "PENDING_REVIEW" or "REQUIRES_CAPTURE";
 }
 
+// a new live setup, and the Pending setups it replaced (as they were before: still Pending, intent open)
+public record PendingSetup(SavedCard Created, IReadOnlyList<SavedCard> Replaced);
+
 // what the gateway says about a consent (the only source of truth for activation)
 public record ConsentView
 {

@@ -99,6 +99,29 @@ public class CardRepositoryPostgresTests
   }
 
   [Fact]
+  public async Task ReplacingTheLiveSetupNamesTheOneItRetiredUnderTheSameLock()
+  {
+    // Arrange
+    if (Conn == null)
+      return;
+    var u = await NewUser();
+    var (r, _) = Repo();
+    var since = DateTime.UtcNow.AddDays(-1);
+    var first = (await r.TryReplacePending(u, since, 100, "ref_" + Guid.NewGuid().ToString("N"), "int_first")).SuccessOrDefault()!;
+    // Act
+    var second = (await r.TryReplacePending(u, since, 100, "ref_" + Guid.NewGuid().ToString("N"), "int_second")).SuccessOrDefault()!;
+    // Assert: the first start replaced nothing; the second names exactly the first, as it was (still Pending, intent open)
+    first.Replaced.Should().BeEmpty();
+    second.Replaced.Should().ContainSingle().Which.Should().Match<SavedCard>(x => x.Id == first.Created.Id && x.IntentId == "int_first" && x.Status == SavedCardStatus.Pending);
+    (await r.GetById(first.Created.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Failed);
+    (await r.GetLatestPending(u)).SuccessOrDefault()!.Id.Should().Be(second.Created.Id);
+    // a refusal at the cap retires nothing
+    var refused = (await r.TryReplacePending(u, since, 2, "ref_x", "int_x")).SuccessOrDefault();
+    refused.Should().BeNull();
+    (await r.GetLatestPending(u)).SuccessOrDefault()!.Id.Should().Be(second.Created.Id);
+  }
+
+  [Fact]
   public async Task OnlyOneLiveSetupAndNewestWins()
   {
     // Arrange

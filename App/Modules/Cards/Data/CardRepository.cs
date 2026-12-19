@@ -219,6 +219,12 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
 
   public async Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId)
   {
+    var r = await this.TryReplacePending(userId, since, max, setupRef, intentId);
+    return r.IsFailure() ? r.FailureOrDefault()! : ((SavedCard?)r.SuccessOrDefault()?.Created).ToResult();
+  }
+
+  public async Task<Result<PendingSetup?>> TryReplacePending(string userId, DateTime since, int max, string setupRef, string intentId)
+  {
     try
     {
       await using var tx = await db.Database.BeginTransactionAsync();
@@ -232,14 +238,16 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
         return UserGone();
       var started = await db.SavedCards.CountAsync(x => x.UserId == userId && x.CreatedAt > since);
       if (started >= max)
-        return (SavedCard?)null;
+        return (PendingSetup?)null;
       var now = this.Now;
-      // one live setup per user
-      await db
-        .SavedCards.Where(x => x.UserId == userId && x.Status == Pending)
-        .ExecuteUpdateAsync(s =>
-          s.SetProperty(x => x.Status, Failed).SetProperty(x => x.UpdatedAt, now)
-        );
+      // one live setup per user: retire the others, and hand them back (read under the same lock)
+      var replaced = await db.SavedCards.Where(x => x.UserId == userId && x.Status == Pending).ToListAsync();
+      var before = replaced.Select(x => x.ToDomain()).ToList();
+      foreach (var old in replaced)
+      {
+        old.Status = Failed;
+        old.UpdatedAt = now;
+      }
       var row = new SavedCardData
       {
         Id = Guid.NewGuid(),
@@ -253,7 +261,7 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
       db.SavedCards.Add(row);
       await db.SaveChangesAsync();
       await tx.CommitAsync();
-      return row.ToDomain();
+      return new PendingSetup(row.ToDomain(), before);
     }
     catch (Exception e)
     {

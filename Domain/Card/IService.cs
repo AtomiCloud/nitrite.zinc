@@ -62,6 +62,10 @@ public interface ICardRepository
   // since `since`, else retires older Pending rows and inserts the one live Pending
   Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId);
 
+  // the same atomic call, also naming the Pending setups it retired IN THAT TRANSACTION (their intents are still open
+  // at the gateway until the caller cancels them), so parallel starts each cancel exactly what they replaced
+  Task<Result<PendingSetup?>> TryReplacePending(string userId, DateTime since, int max, string setupRef, string intentId);
+
   // the live Pending setup that was started with this ref (null = none / already used)
   Task<Result<SavedCard?>> GetPendingBySetupRef(string setupRef);
 
