@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using App.Modules.Bookings;
 using App.Modules.Bookings.Data;
 using App.Modules.Cards.Data;
 using App.Modules.Timings.Data;
@@ -25,10 +26,20 @@ namespace UnitTest.Bookings;
 // Opt in with ZINC_TEST_PG. The one-ticket duplicate scope of the multi-slot plan section 4.1.6 against a real database:
 // the requested sets, the widened statuses, the mixed ordinary pairs and the slot locks of every requested time.
 [Collection("MultiSlotSafety")]
-public class MultiSlotSubmitPostgresTests
+public class MultiSlotSubmitPostgresTests : IAsyncLifetime
 {
   private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
   private static TimeOnly T(int h, int m = 0) => new(h, m);
+
+  public Task InitializeAsync() => Task.CompletedTask;
+
+  public async Task DisposeAsync()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportGuard, false));
+  }
 
   private sealed class Monitor(Dictionary<string, DatabaseOption> value) : IOptionsMonitor<Dictionary<string, DatabaseOption>>
   {
@@ -64,6 +75,7 @@ public class MultiSlotSubmitPostgresTests
     db.Wallets.Add(new WalletData { Id = Guid.NewGuid(), UserId = id, Usable = 25 });
     await db.SaveChangesAsync();
     var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    (await cards.SaveCustomer(id, "customer_" + id)).IsSuccess().Should().BeTrue();
     var pending = (await cards.CreatePending(id)).Get();
     (await cards.Activate(pending.Id, new VerifiedCard
     {
@@ -402,15 +414,23 @@ public class MultiSlotSubmitPostgresTests
 
   // ---- end to end through the real repositories ----
 
-  // the repository with the database passport guard answered on (the shared guard table is global, so a test must not
-  // flip it for every other test)
-  private sealed class GuardOn(BookingSubmissionRepository inner) : IBookingSubmissionRepository
+  // Only inserts a transaction barrier AFTER the production repository acquired
+  // the real shared guard lock and read the database state; it never stubs it.
+  private sealed class PausedAdmission(BookingSubmissionRepository inner) : IBookingSubmissionRepository
   {
+    public readonly TaskCompletionSource Locked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task<Result<bool>> LockUser(string userId) => inner.LockUser(userId);
     public Task<Result<StoredIdempotency?>> Get(string userId, string key) => inner.Get(userId, key);
     public Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines) => inner.LockSlots(lines);
     public Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line) => inner.AlreadyBooked(userId, line);
-    public Task<Result<bool>> LockPassportGuard() => Task.FromResult(new Result<bool>(true));
+    public async Task<Result<bool>> LockPassportGuard()
+    {
+      var result = await inner.LockPassportGuard();
+      this.Locked.TrySetResult();
+      await this.Release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      return result;
+    }
     public Task<Result<Guid>> CreateParty(string userId) => inner.CreateParty(userId);
     public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId, StoredBookingSubmission response) =>
       inner.Create(id, userId, key, cardId, response);
@@ -427,7 +447,7 @@ public class MultiSlotSubmitPostgresTests
     public Task<Result<Unit>> Add(string action) => Task.FromResult(new Unit().ToResult());
   }
 
-  private static SubmitService Service(MainDbContext db)
+  private static SubmitService Service(MainDbContext db, IBookingSubmissionRepository? submissions = null)
   {
     var rig = new BookingSubmitTests.Rig();
     var events = new Events();
@@ -440,7 +460,7 @@ public class MultiSlotSubmitPostgresTests
       new TransactionRepository(db, NullLogger<TransactionRepository>.Instance), transaction,
       new TransactionGenerator(), null!, null!, events, null!, rig.Settings, null!, users,
       NullLogger<BookingService>.Instance, rig.Time);
-    return new SubmitService(new GuardOn(new BookingSubmissionRepository(db)), legacy, repository,
+    return new SubmitService(submissions ?? new BookingSubmissionRepository(db), legacy, repository,
       new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance), users,
       rig.Costs, rig.Timings, rig.Schedules, rig.Settings, transaction, events, rig.Time);
   }
@@ -455,6 +475,93 @@ public class MultiSlotSubmitPostgresTests
       AlternativeTimes = alternatives.Length == 0 ? null : alternatives,
       Together = together,
     };
+
+  [Fact]
+  public async Task AGuardOffToggleWaitsForTheRealFeatureSubmitCommitAndThenSeesItsDrainRow()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var request = new BookingSubmitRequest([Submitted(Day(), "P1", T(8), false, T(9))], "10");
+    await using var writer = NewDb();
+    var paused = new PausedAdmission(new BookingSubmissionRepository(writer));
+    var submit = Service(writer, paused).Submit(user, "guard-race", Hash(request), request, null, 10, new SlotAdmission(true, true));
+    await paused.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    await using var toggleDb = NewDb();
+    await toggleDb.Database.OpenConnectionAsync();
+    var pid = await toggleDb.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+    var safety = new MultiSlotSafetyService(toggleDb, MultiSlotLifecyclePostgresTests.Keyer, new Events(), NullLogger<MultiSlotSafetyService>.Instance);
+    var toggle = safety.GuardOff("test", DateTimeOffset.UtcNow);
+    try
+    {
+      var deadline = DateTime.UtcNow.AddSeconds(30);
+      bool waiting;
+      do
+      {
+        waiting = await setup.Database.SqlQueryRaw<bool>(
+          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {0} AND locktype = 'advisory' AND NOT granted) AS \"Value\"", pid).SingleAsync();
+        if (!waiting) await Task.Delay(10);
+      } while (!waiting && !toggle.IsCompleted && DateTime.UtcNow < deadline);
+      waiting.Should().BeTrue("GuardOff needs the exclusive lock held shared by the uncommitted feature admission");
+      paused.Release.TrySetResult();
+      var accepted = (await submit).Get();
+      ((BookingSubmitException)(await toggle).FailureOrDefault()!).Code.Should().Be("drain_not_empty");
+      (await safety.State()).PassportGuard.Should().BeTrue();
+      (await safety.Drain(DateTimeOffset.UtcNow)).Should().Contain(x => x.Id == accepted.BookingIds.Single());
+    }
+    finally
+    {
+      paused.Release.TrySetResult();
+      await submit;
+      await toggle;
+    }
+  }
+
+  [Fact]
+  public async Task AnOrdinaryAuthorisationRacingAnotherAccountsFeatureSubmitLosesAdoptionAndVoidsExactlyItsHold()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var date = Day();
+    var passport = "RACE" + Guid.NewGuid().ToString("N");
+    var ordinary = await MultiSlotLifecyclePostgresTests.Seed(setup, passport, date, feature: false);
+    var gateway = new FakePayGateway();
+    var held = new MultiSlotPaymentLifecyclePostgresTests.HeldGateway(gateway, CardAuthKind.Authorized);
+    var buying = MultiSlotLifecyclePostgresTests.Buy(ordinary.Id, T(8, 30), held);
+    await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    await using var writer = NewDb();
+    var paused = new PausedAdmission(new BookingSubmissionRepository(writer));
+    var request = new BookingSubmitRequest([Submitted(date, passport, T(8, 30), false, T(9))], "10");
+    var submit = Service(writer, paused).Submit(user, "ordinary-race", Hash(request), request, null, 10, new SlotAdmission(true, true));
+    try
+    {
+      await paused.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      (await setup.Bookings.AsNoTracking().SingleAsync(x => x.Id == ordinary.Id)).Status.Should().Be((byte)BookStatus.Pending);
+      paused.Release.TrySetResult();
+      var feature = (await submit).Get().BookingIds.Single();
+      var winner = await MultiSlotLifecyclePostgresTests.Buy(feature, T(9));
+      winner.IsSuccess().Should().BeTrue(winner.FailureOrDefault()?.ToString());
+      held.Release.TrySetResult();
+      (await buying).IsFailure().Should().BeTrue("the final ordinary adoption rechecks the newly admitted feature passenger");
+      await using var check = NewDb();
+      (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == ordinary.Id)).Status.Should().Be((byte)BookStatus.Pending);
+      (await check.Bookings.AsNoTracking().SingleAsync(x => x.Id == feature)).Status.Should().Be((byte)BookStatus.Buying);
+      var losing = await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == held.ChargeId);
+      losing.State.Should().Be((byte)CardChargeState.Voided);
+      gateway.Voids.Should().Equal(losing.IntentId);
+      var winning = await check.CardCharges.AsNoTracking().SingleAsync(x => x.Id == winner.Get()!.BuyAttemptId);
+      winning.State.Should().Be((byte)CardChargeState.Authorized);
+      winning.BookingId.Should().Be(feature);
+    }
+    finally
+    {
+      paused.Release.TrySetResult();
+      held.Release.TrySetResult();
+      await submit;
+      await buying;
+    }
+  }
 
   [Fact]
   public async Task AStaleAdmissionCannotInsertAFeatureWithAnotherPassportKeyIdentity()

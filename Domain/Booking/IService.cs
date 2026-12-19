@@ -89,7 +89,7 @@ public interface IBookingService
 
   // end recycled Pending bookings whose recovery window / departure lead ran
   // out as Duplicate (refund); returns the bookings it ended
-  Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy);
+  Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy, IReadOnlySet<Guid>? excluded = null);
 
   // repair the ticket artefacts of an already-Completed booking: replace the
   // ticket file reference and backfill missing identifiers — no money moves,

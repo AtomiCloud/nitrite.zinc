@@ -124,10 +124,12 @@ public sealed class MultiSlotSafetyService(
   private Task<int> UncoveredTickets() =>
     db
       .Database.SqlQueryRaw<int>(
-        "SELECT COUNT(*)::int AS \"Value\" FROM \"Bookings\" b WHERE btrim(coalesce(b.\"BookingNo\", '')) <> '' "
-          + "AND btrim(coalesce(b.\"TicketNo\", '')) <> '' AND NOT EXISTS (SELECT 1 FROM \"KtmbTickets\" t "
-          + "WHERE t.\"BookingId\" = b.\"Id\" AND t.\"BookingNumber\" = btrim(b.\"BookingNo\") "
-          + "AND t.\"TicketNumber\" = btrim(b.\"TicketNo\"))"
+        "SELECT ((SELECT COUNT(*) FROM \"Bookings\" b WHERE booking_ticket_identifier(b.\"BookingNo\") <> '' "
+          + "AND booking_ticket_identifier(b.\"TicketNo\") <> '' AND NOT EXISTS (SELECT 1 FROM \"KtmbTickets\" t "
+          + "WHERE t.\"BookingId\" = b.\"Id\" AND t.\"BookingNumber\" = booking_ticket_identifier(b.\"BookingNo\") "
+          + "AND t.\"TicketNumber\" = booking_ticket_identifier(b.\"TicketNo\"))) "
+          + "+ (SELECT COUNT(*) FROM \"KtmbTickets\" t WHERE t.\"BookingNumber\" <> booking_ticket_identifier(t.\"BookingNumber\") "
+          + "OR t.\"TicketNumber\" <> booking_ticket_identifier(t.\"TicketNumber\")))::int AS \"Value\""
       )
       .SingleAsync();
 
@@ -261,8 +263,8 @@ public sealed class MultiSlotSafetyService(
   // with it on, every identifier write already goes through BookingMultiSlotSafety.OwnTicket.
   public const string TicketBackfillSql =
     "INSERT INTO \"KtmbTickets\" (\"Id\", \"BookingNumber\", \"TicketNumber\", \"BookingId\", \"AttemptId\", \"Ambiguous\", \"CreatedAt\") "
-    + "SELECT gen_random_uuid(), btrim(b.\"BookingNo\"), btrim(b.\"TicketNo\"), b.\"Id\", NULL, false, now() "
-    + "FROM \"Bookings\" b WHERE btrim(coalesce(b.\"BookingNo\", '')) <> '' AND btrim(coalesce(b.\"TicketNo\", '')) <> '' "
+    + "SELECT gen_random_uuid(), booking_ticket_identifier(b.\"BookingNo\"), booking_ticket_identifier(b.\"TicketNo\"), b.\"Id\", NULL, false, now() "
+    + "FROM \"Bookings\" b WHERE booking_ticket_identifier(b.\"BookingNo\") <> '' AND booking_ticket_identifier(b.\"TicketNo\") <> '' "
     + "ON CONFLICT (\"BookingNumber\", \"TicketNumber\", \"BookingId\") DO NOTHING";
 
   public const string TicketAmbiguousSql =
@@ -276,6 +278,28 @@ public sealed class MultiSlotSafetyService(
     await BookingMultiSlotSafety.LockGuardExclusive(db);
     if (await BookingMultiSlotSafety.ReadGuard(db))
       return BookingMultiSlotSafety.Refuse("guard_on", "The ticket backfill runs only while the passport guard is off");
+    await db.Database.ExecuteSqlRawAsync(KtmbTicketIdentifier.FunctionSql);
+    // Reconcile owners written by an older backfill, including proof-only owners
+    // whose numbers no longer appear on the booking. Preserve one row per owner
+    // and any ambiguity marker before normalizing keys that may collide.
+    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"KtmbTickets\" IN SHARE ROW EXCLUSIVE MODE");
+    await db.Database.ExecuteSqlRawAsync("""
+      UPDATE "KtmbTickets" t SET "Ambiguous" = true
+      FROM "KtmbTickets" old
+      WHERE old."Ambiguous" AND NOT t."Ambiguous" AND old."BookingId" = t."BookingId"
+        AND booking_ticket_identifier(old."BookingNumber") = booking_ticket_identifier(t."BookingNumber")
+        AND booking_ticket_identifier(old."TicketNumber") = booking_ticket_identifier(t."TicketNumber");
+      DELETE FROM "KtmbTickets" t USING (
+        SELECT "Id", row_number() OVER (
+          PARTITION BY booking_ticket_identifier("BookingNumber"), booking_ticket_identifier("TicketNumber"), "BookingId"
+          ORDER BY ("AttemptId" IS NULL), "CreatedAt", "Id") AS rank
+        FROM "KtmbTickets"
+      ) d WHERE t."Id" = d."Id" AND d.rank > 1;
+      UPDATE "KtmbTickets" SET "BookingNumber" = booking_ticket_identifier("BookingNumber"),
+        "TicketNumber" = booking_ticket_identifier("TicketNumber")
+      WHERE "BookingNumber" <> booking_ticket_identifier("BookingNumber")
+        OR "TicketNumber" <> booking_ticket_identifier("TicketNumber");
+      """);
     var inserted = await db.Database.ExecuteSqlRawAsync(TicketBackfillSql);
     var ambiguous = await db.Database.ExecuteSqlRawAsync(TicketAmbiguousSql);
     var uncovered = await this.UncoveredTickets();

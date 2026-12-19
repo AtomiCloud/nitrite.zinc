@@ -100,7 +100,7 @@ public partial class BookingRepository
       || (row.PayToken != null && row.PayToken != payToken))
       return MultiSlotBooking.Refuse("stale", "The pay abort no longer owns a live attempt");
     if (await db.BookingAttemptEvidence.AnyAsync(e => e.BookingId == id
-      && (e.Unreconciled || e.AttemptId == attemptId)))
+      && e.Kind == "verified" && e.AttemptId == attemptId))
       return MultiSlotBooking.Refuse("stale", "Ticket evidence prevents aborting this attempt");
     row.PayToken = null;
     row.PayStartedAt = null;
@@ -114,8 +114,8 @@ public partial class BookingRepository
     var row = await BookingMultiSlotSafety.Lock(db, id);
     if (row == null || !BookingMultiSlotSafety.IsFeature(row))
       return new Unit();
-    bookingNo = bookingNo.Trim();
-    ticketNo = ticketNo.Trim();
+    bookingNo = KtmbTicketIdentifier.Normalize(bookingNo);
+    ticketNo = KtmbTicketIdentifier.Normalize(ticketNo);
     if ((attemptId != null && attemptId != row.BuyAttemptId) || (machine && attemptId == null))
       return MultiSlotBooking.Refuse("stale", "Completion requires the current buy attempt");
     if (train == null)
@@ -157,7 +157,7 @@ public partial class BookingRepository
       || request.Kind is not ("observed" or "verified"))
       return new BookingSubmitException(400, "invalid_evidence", "Evidence requires an attempt, train and bounded ticket identifiers");
     request = request with
-    { BookingNumber = request.BookingNumber.Trim(), TicketNumber = request.TicketNumber.Trim() };
+    { BookingNumber = KtmbTicketIdentifier.Normalize(request.BookingNumber), TicketNumber = KtmbTicketIdentifier.Normalize(request.TicketNumber) };
     // Invalid or stale grant credentials can add an observation, never a proof.
     var verified = request.Kind == "verified" && HoldsPayGrant(row, attemptId, payToken, request.Train);
     var contested = false;
@@ -178,8 +178,8 @@ public partial class BookingRepository
     var kind = verified ? "verified" : "observed";
     var terminal = row.Status is (byte)BookStatus.Completed or (byte)BookStatus.Terminated
       or (byte)BookStatus.Refunded or (byte)BookStatus.Cancelled or (byte)BookStatus.Duplicate;
-    var alreadyRecorded = row.BuyAttemptId == attemptId && row.BookingNo?.Trim() == request.BookingNumber
-      && row.TicketNo?.Trim() == request.TicketNumber && row.Time == request.Train;
+    var alreadyRecorded = row.BuyAttemptId == attemptId && KtmbTicketIdentifier.Normalize(row.BookingNo) == request.BookingNumber
+      && KtmbTicketIdentifier.Normalize(row.TicketNo) == request.TicketNumber && row.Time == request.Train;
     var stale = attemptId != row.BuyAttemptId || terminal
       || (row.Status == (byte)BookStatus.Pending && row.LastBuyingAt != null);
     var evidenceNow = (safetyClock ?? TimeProvider.System).GetUtcNow();

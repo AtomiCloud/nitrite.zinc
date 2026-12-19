@@ -420,7 +420,8 @@ public static class BookingMultiSlotSafety
       || c.Status == (byte)BookStatus.Completed
       // a termination is only proof once KTMB confirmed the cancellation (a wallet one never has a row: it counts
       // until its departure passes)
-      || (c.Status == (byte)BookStatus.Terminated && !confirmed.Contains(c.Id) && !Passed(c.Date, c.Time))
+      || (c.Status == (byte)BookStatus.Terminated && !confirmed.Contains(c.Id)
+        && !Passed(c.Date, c.Feature ? c.Deadline : c.Time))
       || (c.PayStartedAt != null && c.FenceResolvedAt == null && c.BookingNo == null)
       || unreconciled.Contains(c.Id)
       // an ordinary row has no fence: once it ever entered Buying without a booking number, a Pay may still be in
@@ -549,8 +550,8 @@ public static class BookingMultiSlotSafety
       return new Unit();
     if (!InTransaction(db))
       throw new InvalidOperationException("OwnTicket needs an open transaction (the ownership row commits with the write)");
-    var bn = bookingNo.Trim();
-    var tn = ticketNo.Trim();
+    var bn = KtmbTicketIdentifier.Normalize(bookingNo);
+    var tn = KtmbTicketIdentifier.Normalize(ticketNo);
     await AdvisoryLock(db, TicketLockKey(bn, tn));
 
     // committed owners: in a RepeatableRead transaction the snapshot predates the lock wait, so read outside it

@@ -571,7 +571,8 @@ public partial class BookingRepository(
 
       if (BookingMultiSlotSafety.IsFeature(v1) && complete != null)
         complete = complete with
-        { BookingNumber = complete.BookingNumber?.Trim(), TicketNumber = complete.TicketNumber?.Trim() };
+        { BookingNumber = complete.BookingNumber == null ? null : KtmbTicketIdentifier.Normalize(complete.BookingNumber),
+          TicketNumber = complete.TicketNumber == null ? null : KtmbTicketIdentifier.Normalize(complete.TicketNumber) };
 
       if (BookingMultiSlotSafety.IsFeature(v1) && record != null
         && (record.Date != v1.Date || record.Direction.ToData() != v1.Direction || record.Time != v1.Time

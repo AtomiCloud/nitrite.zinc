@@ -24,6 +24,8 @@ A **feature row** is a booking with `SlotOptions` or `PartyId` set. Every other 
 
 The `AddMultiSlotBookings` migration is forward-only (`Down` throws). It also backfills `KtmbTickets` from every booking that carries both KTMB numbers; duplicates are marked ambiguous.
 
+KTMB ownership keys stay case-sensitive and trim the same explicit Unicode whitespace set in C# and PostgreSQL, including tabs and non-breaking spaces. The rerunnable ticket backfill first reconciles older ownership keys, merging aliases for the same booking while retaining every distinct owner. Activation refuses non-canonical ownership rows until that repair completes.
+
 ## The one lock order
 
 Every final Pending → Buying claim (ordinary and feature, wallet and card) and every transition of a feature row runs `BookingMultiSlotSafety.Lock` inside a **read committed** transaction. It refuses any other isolation level.
@@ -69,7 +71,7 @@ The cutoff is `BookingSlotRules.IsOpen` with `Booking:SlotClosingBufferMinutes` 
 **Same passenger busy** looks at every other booking of that passenger (any account) on the same date and direction whose **requested** times overlap the claim's requested times. It refuses only when either side is a feature row; ordinary against ordinary is never refused. The other booking is busy when it:
 
 - is `Buying`, `Recovering` or `RequireManualIntervention`, or `Completed`;
-- is `Terminated` without a positive KTMB cancellation confirmation, until its departure passes;
+- is `Terminated` without a positive KTMB cancellation confirmation, until its latest requested departure passes (ordinary rows keep their attempted departure cutoff);
 - has an unresolved fence, or unreconciled stale proof;
 - is ordinary, has no booking number and ever entered `Buying`, until its departure passes (a Pay may still be in flight).
 

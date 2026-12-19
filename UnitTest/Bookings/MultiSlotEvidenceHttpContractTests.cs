@@ -17,6 +17,47 @@ public class MultiSlotEvidenceHttpContractTests
     {"kind":"verified","ktmbBookingNo":"KTMB-BOOKING-1","ktmbTicketNo":"KTMB-TICKET-1","time":"08:30:00","source":"buyer-complete"}
     """;
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RecoveryExpiryBindsTinsCommaSeparatedExclusionQueryAndKeepsAbsentBehavior(bool present)
+  {
+    var first = Guid.NewGuid();
+    var second = Guid.NewGuid();
+    var service = Stub<IBookingService>.Make(out var stub);
+    stub.Handlers[nameof(IBookingService.ExpireRecovery)] = args =>
+    {
+      if (present)
+        ((IReadOnlySet<Guid>)args[1]!).Should().BeEquivalentTo(new[] { first, second });
+      else
+        args[1].Should().BeNull("an absent exclude parameter keeps the existing sweep");
+      return Task.FromResult(((IEnumerable<BookingPrincipal>)[]).ToResult());
+    };
+    await using var host = await PiiHost.Start(service);
+    var query = present ? $"?exclude={first},{second}" : "";
+    var (status, body, raw, _) = await host.Send(HttpMethod.Post,
+      "/api/v1/Booking/recovery-expire" + query, "tin-worker", "tin");
+    status.Should().Be(200, raw);
+    body.GetArrayLength().Should().Be(0);
+  }
+
+  [Theory]
+  [InlineData("?exclude=not-a-guid")]
+  [InlineData("?exclude=")]
+  [InlineData("?exclude=11111111-1111-1111-1111-111111111111,")]
+  [InlineData("?exclude=11111111-1111-1111-1111-111111111111&exclude=22222222-2222-2222-2222-222222222222")]
+  [InlineData("over-limit")]
+  public async Task RecoveryExpiryRejectsMalformedOrOverLimitExclusionsBeforeCallingTheService(string query)
+  {
+    var service = Stub<IBookingService>.Make(out _);
+    await using var host = await PiiHost.Start(service);
+    if (query == "over-limit")
+      query = "?exclude=" + string.Join(',', Enumerable.Range(0, 501).Select(_ => Guid.NewGuid()));
+    var (status, _, raw, _) = await host.Send(HttpMethod.Post,
+      "/api/v1/Booking/recovery-expire" + query, "tin-worker", "tin");
+    status.Should().Be(400, raw);
+  }
+
   [Fact]
   public async Task PayingReturnsTheCommittedGrantWithTinsExactFieldNames()
   {

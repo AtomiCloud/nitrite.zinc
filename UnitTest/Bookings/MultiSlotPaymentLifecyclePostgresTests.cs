@@ -372,21 +372,65 @@ public class MultiSlotPaymentLifecyclePostgresTests
     NothingTouchedAtTheGateway(w);
   }
 
-  [Fact]
-  public async Task Even_observed_evidence_of_the_current_attempt_blocks_the_abort()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task Observed_evidence_does_not_strand_the_grant_holders_authorisation_or_party_pin(bool fenced)
   {
     if (Conn == null)
       return;
     var w = await NewWorld();
-    var b = await Fenced(w);
-    // a scanner saw a ticket for this attempt (no grant token): not proof, but Pay may well have reached KTMB
+    var b = await Buy(w, party: true);
+    if (fenced)
+      (await w.Svc.Paying(b.Booking.Id, b.Attempt, b.Token)).IsSuccess().Should().BeTrue();
+    // An unauthenticated observation is not proof that this token sent Pay.
     (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, Guid.NewGuid(), Proof("seen"))).Get().Kind.Should().Be("observed");
 
     var aborted = await w.Svc.PayNotSent(b.Booking.Id, b.Attempt, b.Token);
 
-    aborted.IsFailure().Should().BeTrue();
-    (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Buying);
+    aborted.IsSuccess().Should().BeTrue(aborted.FailureOrDefault()?.ToString());
+    (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+    (await Charge(b.Attempt)).State.Should().Be((byte)CardChargeState.Voided);
+    w.Gateway.Voids.Should().Equal((await Charge(b.Attempt)).IntentId);
+    (await Party(b.Booking.PartyId!.Value)).PinnedTime.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task ParkingARevertedPendingMemberRecreatesThePinAndPublishesCdcAfterCommit()
+  {
+    if (Conn == null) return;
+    var w = await NewWorld();
+    var b = await Buy(w, party: true);
+    (await w.Svc.PayNotSent(b.Booking.Id, b.Attempt, b.Token)).IsSuccess().Should().BeTrue();
+    (await Party(b.Booking.PartyId!.Value)).PinnedTime.Should().BeNull();
+    w.Events.Actions.Clear();
+    (await w.Svc.ManualIntervention(b.Booking.Id, b.Attempt, true, BookStatus.Pending)).IsSuccess().Should().BeTrue();
+    (await Party(b.Booking.PartyId.Value)).PinnedTime.Should().Be(Early);
+    w.Events.Actions.Should().Equal("pin");
+    (await w.Svc.ManualIntervention(b.Booking.Id, b.Attempt, true, BookStatus.RequireManualIntervention)).IsSuccess().Should().BeTrue();
+    w.Events.Actions.Should().ContainSingle("an unchanged pin needs no second CDC event").Which.Should().Be("pin");
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RecoveryExpiryNeverEndsAFencedRecycledRowWhetherOrNotItIsExcluded(bool excluded)
+  {
+    if (Conn == null) return;
+    var w = await NewWorld();
+    var b = await Fenced(w, party: true);
+    await w.Db.Bookings.Where(x => x.Id == b.Booking.Id).ExecuteUpdateAsync(s => s
+      .SetProperty(x => x.Status, (byte)BookStatus.Pending)
+      .SetProperty(x => x.FirstRecoveringAt, DateTime.UtcNow.AddHours(-4)));
+    var policy = new RecoveryPolicy
+    { MaxRetries = 10, MaxWindow = TimeSpan.FromHours(1), MinDepartureLead = TimeSpan.FromHours(2) };
+    var result = await w.Svc.ExpireRecovery(policy, excluded ? new HashSet<Guid> { b.Booking.Id } : null);
+    result.IsSuccess().Should().BeTrue();
+    result.Get().Should().NotContain(x => x.Id == b.Booking.Id);
+    (await Row(b.Booking.Id)).Status.Should().Be((byte)BookStatus.Pending);
+    (await Row(b.Booking.Id)).PayToken.Should().Be(b.Token);
     (await Charge(b.Attempt)).State.Should().Be((byte)CardChargeState.Authorized);
+    (await Party(b.Booking.PartyId!.Value)).PinnedTime.Should().Be(Early);
     NothingTouchedAtTheGateway(w);
   }
 
@@ -461,7 +505,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
 
   // ------------------------------------------------------------------ cancel racing a new authorisation
 
-  private sealed class HeldGateway(FakePayGateway inner, CardAuthKind kind) : ICardPaymentGateway
+  internal sealed class HeldGateway(FakePayGateway inner, CardAuthKind kind) : ICardPaymentGateway
   {
     public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);

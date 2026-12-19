@@ -245,11 +245,17 @@ namespace App.Migrations
             // other status that carries both numbers); pre-existing duplicates are recorded as ambiguous, never claimed.
             // Rerunnable later through POST Booking/admin/multi-slot-backfill/tickets (same SQL).
             // (frozen copy of MultiSlotSafetyService.TicketBackfillSql / TicketAmbiguousSql at the time of this migration)
+            // Frozen Unicode White_Space trim, identical to KtmbTicketIdentifier.Normalize.
+            migrationBuilder.Sql(@"
+                CREATE OR REPLACE FUNCTION booking_ticket_identifier(text) RETURNS text
+                LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+                  SELECT btrim(coalesce($1, ''), U&'\0009\000a\000b\000c\000d\0020\0085\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000');
+                $$;");
             migrationBuilder.Sql(@"
                 INSERT INTO ""KtmbTickets"" (""Id"", ""BookingNumber"", ""TicketNumber"", ""BookingId"", ""AttemptId"", ""Ambiguous"", ""CreatedAt"")
-                SELECT gen_random_uuid(), btrim(b.""BookingNo""), btrim(b.""TicketNo""), b.""Id"", NULL, false, now()
+                SELECT gen_random_uuid(), booking_ticket_identifier(b.""BookingNo""), booking_ticket_identifier(b.""TicketNo""), b.""Id"", NULL, false, now()
                 FROM ""Bookings"" b
-                WHERE btrim(coalesce(b.""BookingNo"", '')) <> '' AND btrim(coalesce(b.""TicketNo"", '')) <> ''
+                WHERE booking_ticket_identifier(b.""BookingNo"") <> '' AND booking_ticket_identifier(b.""TicketNo"") <> ''
                 ON CONFLICT (""BookingNumber"", ""TicketNumber"", ""BookingId"") DO NOTHING;");
             migrationBuilder.Sql(@"
                 UPDATE ""KtmbTickets"" t SET ""Ambiguous"" = true

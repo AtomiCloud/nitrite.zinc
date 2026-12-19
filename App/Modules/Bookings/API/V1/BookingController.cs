@@ -398,10 +398,29 @@ public partial class BookingController(
   // this on every drain tick; idempotent, returns the bookings it ended.
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovery-expire")]
-  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery()
+  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery([FromQuery] string? exclude = null)
   {
+    HashSet<Guid>? excluded = null;
+    if (this.Request.Query.ContainsKey("exclude"))
+    {
+      const int maxExcluded = 500;
+      const string invalid = "exclude must contain at most 500 comma-separated booking GUIDs";
+      if (this.Request.Query["exclude"].Count != 1 || string.IsNullOrEmpty(exclude)
+        || exclude.Length > maxExcluded * 37)
+        return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+      var ids = exclude.Split(',');
+      if (ids.Length > maxExcluded)
+        return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+      excluded = [];
+      foreach (var value in ids)
+      {
+        if (!Guid.TryParseExact(value, "D", out var id))
+          return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+        excluded.Add(id);
+      }
+    }
     var x = await service
-      .ExpireRecovery(recoveryOptions.Value.ToPolicy())
+      .ExpireRecovery(recoveryOptions.Value.ToPolicy(), excluded)
       .Then(x => x.Select(b => b.ToRes()), Errors.MapAll);
     return this.ReturnResult(x);
   }

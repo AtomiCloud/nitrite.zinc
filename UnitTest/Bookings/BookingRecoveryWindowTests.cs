@@ -248,6 +248,21 @@ public class BookingRecoveryWindowTests
   // ---- ExpireRecovery ----
 
   [Fact]
+  public async Task ExpireRecovery_skips_excluded_ids_without_starving_later_pages()
+  {
+    var protectedRow = BookingWith(BookStatus.Pending, Now.UtcDateTime.AddHours(-3));
+    var stale = BookingWith(BookStatus.Pending, Now.UtcDateTime.AddHours(-3));
+    var later = BookingWith(BookStatus.Pending, Now.UtcDateTime.AddHours(-3));
+    var h = Harness.ForPaged(1, [protectedRow, stale, later]);
+
+    var result = await h.Service.ExpireRecovery(Policy, new HashSet<Guid> { protectedRow.Principal.Id });
+
+    result.Get().Select(x => x.Id).Should().BeEquivalentTo(new[] { stale.Principal.Id, later.Principal.Id });
+    h.Repo.StatusOf(protectedRow.Principal.Id).Should().Be(BookStatus.Pending);
+    h.Wallet.BookEndReverts.Should().HaveCount(2);
+  }
+
+  [Fact]
   public async Task ExpireRecovery_ends_only_recycled_pending_bookings_past_their_budget()
   {
     var (nd, nt) = DepartIn(TimeSpan.FromMinutes(60));

@@ -436,7 +436,7 @@ public partial class BookingService(
   // Every candidate is visited (paged), never just the first page: the search
   // orders by travel date descending, so a capped single page would starve
   // the most urgent (soonest-departing) bookings. Returns the bookings it ended.
-  public async Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy)
+  public async Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy, IReadOnlySet<Guid>? excluded = null)
   {
     var expired = new List<BookingPrincipal>();
     // rows that stay in the Pending+Recycled set (not yet exhausted, or
@@ -459,7 +459,7 @@ public partial class BookingService(
 
       foreach (var c in page)
       {
-        if (await this.TryExpire(c, policy) is { } p)
+        if (excluded?.Contains(c.Id) != true && await this.TryExpire(c, policy) is { } p)
           expired.Add(p);
         else
           kept++;
@@ -605,6 +605,7 @@ public partial class BookingService(
     BookStatus? expectedStatus
   )
   {
+    TimeOnly? previousPin = null;
     return transaction.StartReadCommitted(
       () =>
         repo.GetForTransition(null, id)
@@ -642,21 +643,26 @@ public partial class BookingService(
           // the status tin decided this for: re-read AFTER the per-user lock CheckAttempt took (card bookings), in
           // this same transaction, so a booking that moved on meanwhile is a 409 and nothing is parked
           .DoAwait(DoType.MapErrors, _ => this.CheckExpectedStatus(id, expectedStatus))
-          .ThenAwait(_ =>
-            repo.Update(
+          .ThenAwait(b =>
+          {
+            previousPin = b.Principal.PartyPinnedTime;
+            return repo.Update(
               null,
               id,
               new BookingStatus() { Status = BookStatus.RequireManualIntervention, CompletedAt = null },
               null,
               null
-            )
-          )
+            );
+          })
           // Error if Null
           .NullToError(id.ToString())
           // Re-retrieve full booking (with user) for the notification
           .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
+      .DoAwait(DoType.Ignore, x => MultiSlotBooking.IsFeature(x.Principal)
+        && x.Principal.PartyPinnedTime != previousPin
+          ? cdcRepository.Add("pin") : Task.FromResult(new Unit().ToResult()))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingManualIntervention(x)
         .Match(s =>
           {

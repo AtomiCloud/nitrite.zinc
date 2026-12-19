@@ -162,12 +162,46 @@ public class MultiSlotSafetyPostgresTests
       "UPDATE \"MultiSlotSafety\" SET \"PassportGuard\" = {0}, \"PassportKeyId\" = {1} WHERE \"Id\" = 1", on, Keyer.Identity!);
   }
 
-  private static async Task<Result<Unit>> Claim(Guid id, TimeOnly? time)
+  private static async Task<Result<Unit>> Claim(Guid id, TimeOnly? time, DateTimeOffset? now = null)
   {
     await using var db = NewDb();
     await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
     var row = await BookingMultiSlotSafety.Lock(db, id);
-    return await BookingMultiSlotSafety.CheckClaim(db, row!, time, Now);
+    return await BookingMultiSlotSafety.CheckClaim(db, row!, time, now ?? Now);
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task AnUnconfirmedTerminationProtectsAFeatureUntilItsLatestRequestedDeparture(bool feature)
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var alice = await NewUser(db);
+    var bob = await NewUser(db);
+    var date = Future();
+    var passport = Passport();
+    var ended = await Insert(db, alice, passport, date,
+      new Seed(T(8), BookStatus.Terminated, Options: feature ? [T(8), T(12)] : null, BookingNo: "B"));
+    var candidate = await Insert(db, bob, passport, date, new Seed(T(12), Options: [T(8), T(12)]));
+    var between = new DateTimeOffset(BookingPurchaseTiming.DepartureUtc(date, T(8)).AddMinutes(1));
+    await SetGuard(true);
+    try
+    {
+      var claim = await Claim(candidate, T(12), between);
+      if (feature)
+        Code(claim).Should().Be("passenger_busy", "the attempted train passed, but the latest requested train has not");
+      else
+        claim.IsSuccess().Should().BeTrue("the ordinary termination keeps its original attempted-train cutoff");
+      db.BookingCancellations.Add(new BookingCancellationData
+      { Id = ended, CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow });
+      await db.SaveChangesAsync();
+      (await Claim(candidate, T(12), between)).IsSuccess().Should().BeTrue("positive KTMB cancellation releases the passenger");
+    }
+    finally
+    {
+      await SetGuard(false);
+    }
   }
 
   private static string? Code<TR>(Result<TR> r) => (r.FailureOrDefault() as BookingSubmitException)?.Code;
@@ -887,6 +921,69 @@ public class MultiSlotSafetyPostgresTests
   }
 
   // ---------------------------------------------------------------- ticket ownership
+
+  [Fact]
+  public async Task SqlAndRuntimeTrimExactlyTheSameUnicodeTicketWhitespace()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    await PgMigrate.Once(db);
+    foreach (var whitespace in KtmbTicketIdentifier.Whitespace)
+    {
+      var input = whitespace + "Book-Ticket" + whitespace;
+      var sql = await db.Database.SqlQueryRaw<string>(
+        "SELECT booking_ticket_identifier({0}) AS \"Value\"", input).SingleAsync();
+      sql.Should().Be(KtmbTicketIdentifier.Normalize(input)).And.Be("Book-Ticket");
+    }
+  }
+
+  [Theory]
+  [InlineData("\t")]
+  [InlineData("\u00a0")]
+  public async Task TicketBackfillReconcilesOldWhitespaceOwnersBeforeActivation(string whitespace)
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var bn = "BN" + Guid.NewGuid().ToString("N");
+    var tn = "TN" + Guid.NewGuid().ToString("N");
+    var o1 = await Insert(db, user, Passport(), Future(), new Seed(T(8), BookStatus.Completed,
+      BookingNo: bn + whitespace, TicketNo: whitespace + tn));
+    var o2 = await Insert(db, user, Passport(), Future(), new Seed(T(8), BookStatus.Completed,
+      BookingNo: bn, TicketNo: tn));
+    var feature = await Insert(db, user, Passport(), Future(), new Seed(T(8), Options: [T(8), T(9)]));
+    var attempt = Guid.NewGuid();
+    // Simulate old btrim(space) ownership plus a later canonical write for the
+    // same owner. The repair must merge the aliases without losing any owner.
+    db.KtmbTickets.AddRange(
+      new KtmbTicketData { Id = Guid.NewGuid(), BookingId = o1, BookingNumber = bn + whitespace,
+        TicketNumber = whitespace + tn, Ambiguous = true, CreatedAt = DateTime.UtcNow },
+      new KtmbTicketData { Id = Guid.NewGuid(), BookingId = o1, BookingNumber = bn,
+        TicketNumber = tn, AttemptId = attempt, CreatedAt = DateTime.UtcNow },
+      new KtmbTicketData { Id = Guid.NewGuid(), BookingId = o2, BookingNumber = bn,
+        TicketNumber = tn, CreatedAt = DateTime.UtcNow });
+    await db.SaveChangesAsync();
+    db.ChangeTracker.Clear();
+    await SetGuard(false);
+    var service = new MultiSlotSafetyService(db, Keyer, new Cdc(), NullLogger<MultiSlotSafetyService>.Instance);
+    try
+    {
+      Code(await service.GuardOn("test", Now)).Should().Be("backfill_incomplete");
+      (await service.BackfillPassportKeys(Now)).IsSuccess().Should().BeTrue();
+      (await service.BackfillTickets(Now)).Get().Complete.Should().BeTrue();
+      (await service.BackfillTickets(Now)).Get().Inserted.Should().Be(0, "the repair is rerunnable");
+      var owners = await db.KtmbTickets.AsNoTracking().Where(x => x.BookingNumber == bn && x.TicketNumber == tn).ToListAsync();
+      owners.Select(x => x.BookingId).Should().BeEquivalentTo(new[] { o1, o2 });
+      owners.Should().OnlyContain(x => x.Ambiguous);
+      owners.Single(x => x.BookingId == o1).AttemptId.Should().Be(attempt);
+      (await service.GuardOn("test", Now)).IsSuccess().Should().BeTrue();
+      Code(await Own(feature, whitespace + bn, tn + whitespace)).Should().Be("ticket_owned");
+    }
+    finally
+    {
+      await SetGuard(false);
+    }
+  }
 
   private static async Task<Result<Unit>> Own(Guid id, string bn, string tn, Guid? attempt = null)
   {
