@@ -1,0 +1,549 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using App.Modules.Bookings.Data;
+using App.Modules.Cards.Data;
+using App.Modules.Timings.Data;
+using App.Modules.Transactions.Data;
+using App.Modules.Users.Data;
+using App.Modules.Wallets.Data;
+using App.StartUp.Database;
+using App.StartUp.Options;
+using CSharp_Result;
+using Domain.Booking;
+using Domain.Card;
+using Domain.Timings;
+using Domain.Transaction;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Npgsql;
+using UnitTest.Cards;
+
+namespace UnitTest.Bookings;
+
+// Opt in with ZINC_TEST_PG. The one-ticket duplicate scope of the multi-slot plan section 4.1.6 against a real database:
+// the requested sets, the widened statuses, the mixed ordinary pairs and the slot locks of every requested time.
+[Collection("MultiSlotSafety")]
+public class MultiSlotSubmitPostgresTests
+{
+  private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
+  private static TimeOnly T(int h, int m = 0) => new(h, m);
+
+  private sealed class Monitor(Dictionary<string, DatabaseOption> value) : IOptionsMonitor<Dictionary<string, DatabaseOption>>
+  {
+    public Dictionary<string, DatabaseOption> CurrentValue => value;
+    public Dictionary<string, DatabaseOption> Get(string? name) => value;
+    public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
+  }
+
+  private static MainDbContext NewDb()
+  {
+    var conn = new NpgsqlConnectionStringBuilder(Conn!);
+    return new MainDbContext(new Monitor(new()
+    {
+      [MainDbContext.Key] = new DatabaseOption
+      {
+        Host = conn.Host!,
+        Port = conn.Port,
+        Database = conn.Database!,
+        User = conn.Username!,
+        Password = conn.Password!
+      },
+    }), NullLoggerFactory.Instance);
+  }
+
+  private static async Task<string> NewUser(MainDbContext db)
+  {
+    await PgMigrate.Once(db);
+    await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s
+      .SetProperty(x => x.PassportGuard, true)
+      .SetProperty(x => x.PassportKeyId, MultiSlotLifecyclePostgresTests.Keyer.Identity));
+    var id = "ms_" + Guid.NewGuid().ToString("N");
+    db.Users.Add(new UserData { Id = id, Username = id });
+    db.Wallets.Add(new WalletData { Id = Guid.NewGuid(), UserId = id, Usable = 25 });
+    await db.SaveChangesAsync();
+    var cards = new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance);
+    var pending = (await cards.CreatePending(id)).Get();
+    (await cards.Activate(pending.Id, new VerifiedCard
+    {
+      ConsentId = "test_" + Guid.NewGuid().ToString("N"),
+      ExpYear = 9999,
+      ExpMonth = 12
+    })).IsSuccess().Should().BeTrue();
+    return id;
+  }
+
+  private static DateOnly Day() => new DateOnly(2100, 1, 1).AddDays(Random.Shared.Next(0, 1_000_000));
+
+  private enum Cancel { None, Open, Confirmed }
+
+  private sealed record Seed(
+    TimeOnly Time,
+    BookStatus Status = BookStatus.Pending,
+    TimeOnly[]? Options = null,
+    bool Party = false,
+    TimeOnly? Pin = null,
+    string? BookingNo = null,
+    bool EverBuying = false,
+    bool PayStarted = false,
+    bool FenceResolved = false,
+    Cancel Cancellation = Cancel.None);
+
+  private static async Task<Guid> Insert(MainDbContext db, string user, string passport, DateOnly date, Seed s)
+  {
+    var wallet = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == user);
+    var tx = new TransactionData
+    {
+      Id = Guid.NewGuid(),
+      CreatedAt = DateTime.UtcNow,
+      Name = "t",
+      Description = "t",
+      TransactionType = 16,
+      Amount = 10m,
+      From = "a",
+      To = "b",
+      WalletId = wallet.Id,
+    };
+    db.Transactions.Add(tx);
+    Guid? party = null;
+    if (s.Party)
+    {
+      party = Guid.NewGuid();
+      db.BookingParties.Add(new BookingPartyData { Id = party.Value, UserId = user, PinnedTime = s.Pin, CreatedAt = DateTime.UtcNow });
+    }
+    var row = new BookingData
+    {
+      Id = Guid.NewGuid(),
+      CreatedAt = DateTime.UtcNow,
+      Status = (byte)s.Status,
+      PaymentMethod = 1,
+      Date = date,
+      Time = s.Time,
+      Direction = TrainDirection.WToJ.ToData(),
+      SlotOptions = s.Options,
+      LastSlotTime = s.Options?.Max(),
+      PartyId = party,
+      BookingNo = s.BookingNo,
+      LastBuyingAt = s.EverBuying ? DateTime.UtcNow : null,
+      PayStartedAt = s.PayStarted ? DateTime.UtcNow : null,
+      FenceResolvedAt = s.FenceResolved ? DateTime.UtcNow : null,
+      Passenger = new BookingPassengerData
+      {
+        FullName = "Pax",
+        Gender = 0,
+        PassportExpiry = new DateOnly(2200, 1, 1),
+        PassportNumber = passport,
+      },
+      UserId = user,
+      TransactionId = tx.Id,
+    };
+    db.Bookings.Add(row);
+    if (s.Cancellation != Cancel.None)
+      db.BookingCancellations.Add(new BookingCancellationData
+      {
+        Id = row.Id,
+        CreatedAt = DateTime.UtcNow,
+        ConfirmedAt = s.Cancellation == Cancel.Confirmed ? DateTime.UtcNow : null,
+      });
+    await db.SaveChangesAsync();
+    return row.Id;
+  }
+
+  private static BookingRecord Line(DateOnly date, string passport, TimeOnly time, TimeOnly[]? options = null, bool party = false) =>
+    BookingSubmitTests.Line(passport).Booking with
+    {
+      Date = date,
+      Time = time,
+      SlotOptions = options,
+      LastSlotTime = options?.Max(),
+      PartyId = party ? Guid.Empty : null,
+    };
+
+  private static async Task<bool> Blocked(MainDbContext db, string user, BookingRecord line) =>
+    await BookingSlots.ActiveBookings(db, user, line) > 0;
+
+  // ---- ordinary vs ordinary keeps today's exact rule ----
+
+  [Fact]
+  public async Task OrdinaryAgainstOrdinaryKeepsTheExactTimeAndTheOldStatuses()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "P1", date, new Seed(T(8)));
+    (await Blocked(db, user, Line(date, "P1", T(8)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "p1", T(8)))).Should().BeTrue("the passport compares case-insensitively");
+    (await Blocked(db, user, Line(date, "P1", T(9)))).Should().BeFalse();
+    // the widened statuses never apply to an ordinary pair, whatever happened to the old row
+    await Insert(db, user, "P2", date, new Seed(T(8), BookStatus.Terminated, EverBuying: true));
+    await Insert(db, user, "P3", date, new Seed(T(8), BookStatus.Refunded, EverBuying: true));
+    await Insert(db, user, "P4", date, new Seed(T(8), BookStatus.Cancelled, EverBuying: true, PayStarted: true));
+    foreach (var p in new[] { "P2", "P3", "P4" })
+      (await Blocked(db, user, Line(date, p, T(8)))).Should().BeFalse(p);
+  }
+
+  [Fact]
+  public async Task FeatureAdmissionComparesThePassportNormalizedAndOrdinaryPairsDoNot()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "ab-12 3", date, new Seed(T(8), Options: [T(8), T(9)]));
+    await Insert(db, user, "xy-99", date, new Seed(T(8)));
+    // a feature row on one side: punctuation and case do not dodge the overlap
+    (await Blocked(db, user, Line(date, "AB123", T(9)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, " Ab 123 ", T(10), [T(10), T(9)]))).Should().BeTrue();
+    // an ordinary stored row against a feature line: normalized too
+    (await Blocked(db, user, Line(date, "XY99", T(9), [T(9), T(8)]))).Should().BeTrue();
+    // ordinary against ordinary: today's exact upper-case match only
+    (await Blocked(db, user, Line(date, "XY99", T(8)))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "XY-99", T(8)))).Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task AnotherAccountsBookingIsNeverCounted()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var mine = await NewUser(db);
+    var other = await NewUser(db);
+    var date = Day();
+    await Insert(db, other, "P1", date, new Seed(T(8), Options: [T(8), T(9)]));
+    (await Blocked(db, mine, Line(date, "P1", T(8)))).Should().BeFalse();
+    (await Blocked(db, mine, Line(date, "P1", T(9), [T(9), T(10)]))).Should().BeFalse();
+    (await Blocked(db, other, Line(date, "P1", T(9)))).Should().BeTrue();
+  }
+
+  // ---- the requested sets ----
+
+  [Fact]
+  public async Task AStoredMultiSlotBookingBlocksEveryTimeItRequested()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "P1", date, new Seed(T(8), Options: [T(8), T(9)]));
+    // the legacy single-time purchase (an ordinary record) on the SECOND requested time is a duplicate
+    (await Blocked(db, user, Line(date, "P1", T(9)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "P1", T(8)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "P1", T(10)))).Should().BeFalse();
+    // a new multi-slot line overlaps on any shared time, whichever side it is on
+    (await Blocked(db, user, Line(date, "P1", T(10), [T(10), T(9)]))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "P1", T(10), [T(10), T(11)]))).Should().BeFalse();
+    // a together line (no options) is a feature line: the same rule
+    (await Blocked(db, user, Line(date, "P1", T(9), party: true))).Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task DisjointRequestsOfOnePassportStayAllowedAndOtherDaysAndDirectionsNeverCollide()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "P1", date, new Seed(T(8), Options: [T(8), T(9)]));
+    (await Blocked(db, user, Line(date, "P1", T(18)))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "P1", T(18), [T(18), T(19)]))).Should().BeFalse();
+    (await Blocked(db, user, Line(date.AddDays(1), "P1", T(8), [T(8), T(9)]))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "P1", T(8), [T(8), T(9)]) with { Direction = TrainDirection.JToW })).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "OTHER", T(8), [T(8), T(9)]))).Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task ThePartyPinAndTheAttemptTimeNeverChangeWhatWasRequested()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    // requested 08:00 and 09:00; the party is pinned to 08:00 and the booking is Pending again on Time 08:00
+    await Insert(db, user, "P1", date, new Seed(T(8), Options: [T(8), T(9)], Party: true, Pin: T(8)));
+    (await Blocked(db, user, Line(date, "P1", T(9)))).Should().BeTrue("09:00 was requested; a pin cannot shrink the set");
+    // bought at 09:00 (Time moved to the train) the 08:00 request is still part of the one ticket
+    await Insert(db, user, "P2", date, new Seed(T(9), BookStatus.Completed, Options: [T(8), T(9)], BookingNo: "B1"));
+    (await Blocked(db, user, Line(date, "P2", T(8)))).Should().BeTrue();
+    // a party-only row (no options) keeps its single requested time
+    await Insert(db, user, "P3", date, new Seed(T(8), Party: true, Pin: T(8)));
+    (await Blocked(db, user, Line(date, "P3", T(9)))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "P3", T(8)))).Should().BeTrue();
+  }
+
+  // ---- the widened statuses of a feature row ----
+
+  [Fact]
+  public async Task OnlyAnActiveFeatureRowOrAnUnresolvedOneBlocks()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    var line = Line(date, "P1", T(9));
+    foreach (var done in new[] { BookStatus.Cancelled, BookStatus.Refunded, BookStatus.Duplicate })
+      await Insert(db, user, "P1", date, new Seed(T(8), done, Options: [T(8), T(9)]));
+    (await Blocked(db, user, line)).Should().BeFalse("ended feature rows without a fence do not block");
+    foreach (var active in new[] { BookStatus.Pending, BookStatus.Buying, BookStatus.Recovering, BookStatus.RequireManualIntervention, BookStatus.Completed })
+    {
+      var p = "A" + (int)active;
+      await Insert(db, user, p, date, new Seed(T(8), active, Options: [T(8), T(9)]));
+      (await Blocked(db, user, Line(date, p, T(9)))).Should().BeTrue(active.ToString());
+    }
+  }
+
+  [Fact]
+  public async Task ATerminatedFeatureRowBlocksUntilItsKtmbCancellationIsConfirmed()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "OPEN", date, new Seed(T(8), BookStatus.Terminated, Options: [T(8), T(9)], BookingNo: "B", Cancellation: Cancel.Open));
+    await Insert(db, user, "DONE", date, new Seed(T(8), BookStatus.Terminated, Options: [T(8), T(9)], BookingNo: "B", Cancellation: Cancel.Confirmed));
+    await Insert(db, user, "NONE", date, new Seed(T(8), BookStatus.Terminated, Options: [T(8), T(9)], BookingNo: "B"));
+    (await Blocked(db, user, Line(date, "OPEN", T(9)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "DONE", T(9)))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "NONE", T(9)))).Should().BeFalse("a feature row's termination is tracked by its cancellation row only");
+  }
+
+  [Fact]
+  public async Task AnEndedFeatureRowWithAnUnresolvedFenceKeepsBlockingUntilTheSweep()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "FENCED", date, new Seed(T(8), BookStatus.Refunded, Options: [T(8), T(9)], PayStarted: true));
+    await Insert(db, user, "SWEPT", date, new Seed(T(8), BookStatus.Refunded, Options: [T(8), T(9)], PayStarted: true, FenceResolved: true));
+    await Insert(db, user, "TICKET", date, new Seed(T(8), BookStatus.Refunded, Options: [T(8), T(9)], PayStarted: true, BookingNo: "B"));
+    (await Blocked(db, user, Line(date, "FENCED", T(9)))).Should().BeTrue();
+    (await Blocked(db, user, Line(date, "SWEPT", T(9)))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "TICKET", T(9)))).Should().BeFalse("a row with a booking number is tracked by its ticket, not the fence");
+  }
+
+  // ---- mixed pairs: a feature line against an ordinary row ----
+
+  [Fact]
+  public async Task AnOrdinaryWalletTerminationWithNoCancellationRowBlocksAFeatureLineUntilDeparture()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "WALLET", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B"));
+    await Insert(db, user, "OPEN", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Cancellation: Cancel.Open));
+    await Insert(db, user, "DONE", date, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Cancellation: Cancel.Confirmed));
+    foreach (var p in new[] { "WALLET", "OPEN" })
+      (await Blocked(db, user, Line(date, p, T(9), [T(9), T(8)]))).Should().BeTrue(p);
+    (await Blocked(db, user, Line(date, "DONE", T(9), [T(9), T(8)]))).Should().BeFalse("a positive confirmation unblocks it");
+    // ordinary vs ordinary never looks at the termination
+    (await Blocked(db, user, Line(date, "WALLET", T(8)))).Should().BeFalse();
+    // once its departure has passed the old ticket cannot be live on that train any more
+    var past = new DateOnly(2020, 1, 1);
+    await Insert(db, user, "GONE", past, new Seed(T(8), BookStatus.Terminated, BookingNo: "B"));
+    (await Blocked(db, user, Line(past, "GONE", T(9), [T(9), T(8)]))).Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task AnOrdinaryRowThatEverEnteredBuyingAndEndedWithoutATicketBlocksAFeatureLineUntilDeparture()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "CANCELLED", date, new Seed(T(8), BookStatus.Cancelled, EverBuying: true));
+    await Insert(db, user, "REFUNDED", date, new Seed(T(8), BookStatus.Refunded, EverBuying: true));
+    await Insert(db, user, "NEVER", date, new Seed(T(8), BookStatus.Cancelled));
+    await Insert(db, user, "TICKET", date, new Seed(T(8), BookStatus.Refunded, EverBuying: true, BookingNo: "B"));
+    foreach (var p in new[] { "CANCELLED", "REFUNDED" })
+      (await Blocked(db, user, Line(date, p, T(9), [T(9), T(8)]))).Should().BeTrue(p);
+    (await Blocked(db, user, Line(date, "NEVER", T(9), [T(9), T(8)]))).Should().BeFalse("it never reached Buying, so no Pay can be in flight");
+    (await Blocked(db, user, Line(date, "TICKET", T(9), [T(9), T(8)]))).Should().BeFalse();
+    // only the overlapping time matters, and the legacy ordinary line keeps today's rule
+    (await Blocked(db, user, Line(date, "REFUNDED", T(10), [T(10), T(11)]))).Should().BeFalse();
+    (await Blocked(db, user, Line(date, "REFUNDED", T(8)))).Should().BeFalse();
+    var past = new DateOnly(2020, 1, 1);
+    await Insert(db, user, "OLD", past, new Seed(T(8), BookStatus.Cancelled, EverBuying: true));
+    (await Blocked(db, user, Line(past, "OLD", T(9), [T(9), T(8)]))).Should().BeFalse();
+  }
+
+  // ---- locks ----
+
+  [Fact]
+  public async Task AMultiSlotLineHoldsTheSlotLockOfEveryRequestedTime()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await using var tx = await db.Database.BeginTransactionAsync();
+    await BookingSlots.LockUserThenSlots(db, user, [Line(date, "P1", T(8), [T(8), T(9), T(7, 30)])]);
+    await using var other = new NpgsqlConnection(Conn);
+    await other.OpenAsync();
+    async Task<bool> TryLock(TimeOnly time)
+    {
+      await using var cmd = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", other);
+      cmd.Parameters.Add(new NpgsqlParameter { Value = BookingSlots.Key(date, time, TrainDirection.WToJ) });
+      await using var t = await other.BeginTransactionAsync();
+      cmd.Transaction = t;
+      var got = (bool)(await cmd.ExecuteScalarAsync())!;
+      await t.RollbackAsync();
+      return got;
+    }
+    (await TryLock(T(8))).Should().BeFalse();
+    (await TryLock(T(9))).Should().BeFalse();
+    (await TryLock(T(7, 30))).Should().BeFalse();
+    (await TryLock(T(10))).Should().BeTrue("a time that was not requested stays free");
+    await tx.RollbackAsync();
+    (await TryLock(T(9))).Should().BeTrue();
+  }
+
+  // ---- end to end through the real repositories ----
+
+  // the repository with the database passport guard answered on (the shared guard table is global, so a test must not
+  // flip it for every other test)
+  private sealed class GuardOn(BookingSubmissionRepository inner) : IBookingSubmissionRepository
+  {
+    public Task<Result<bool>> LockUser(string userId) => inner.LockUser(userId);
+    public Task<Result<StoredIdempotency?>> Get(string userId, string key) => inner.Get(userId, key);
+    public Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines) => inner.LockSlots(lines);
+    public Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line) => inner.AlreadyBooked(userId, line);
+    public Task<Result<bool>> LockPassportGuard() => Task.FromResult(new Result<bool>(true));
+    public Task<Result<Guid>> CreateParty(string userId) => inner.CreateParty(userId);
+    public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId, StoredBookingSubmission response) =>
+      inner.Create(id, userId, key, cardId, response);
+    public Task<Result<Unit>> Attach(Guid bookingId, Guid submissionId, bool priority, decimal fee) =>
+      inner.Attach(bookingId, submissionId, priority, fee);
+    public Task<Result<Unit>> StoreResponse(Guid id, StoredBookingSubmission response) => inner.StoreResponse(id, response);
+    public Task<Result<Unit>> CreatePurchase(Guid id, string userId, string key, Guid? cardId, decimal total, StoredPurchase response) =>
+      inner.CreatePurchase(id, userId, key, cardId, total, response);
+    public Task<Result<Unit>> LockWallet(string userId) => inner.LockWallet(userId);
+  }
+
+  private sealed class Events : IBookingCdcRepository
+  {
+    public Task<Result<Unit>> Add(string action) => Task.FromResult(new Unit().ToResult());
+  }
+
+  private static SubmitService Service(MainDbContext db)
+  {
+    var rig = new BookingSubmitTests.Rig();
+    var events = new Events();
+    var repository = new BookingRepository(db, NullLogger<BookingRepository>.Instance, events,
+      MultiSlotLifecyclePostgresTests.Keyer);
+    var users = new UserRepository(db, NullLogger<UserRepository>.Instance);
+    var transaction = new App.Modules.System.TransactionManager(NullLogger<App.Modules.System.TransactionManager>.Instance);
+    var legacy = new BookingService(repository, null!,
+      new WalletRepository(db, NullLogger<WalletRepository>.Instance),
+      new TransactionRepository(db, NullLogger<TransactionRepository>.Instance), transaction,
+      new TransactionGenerator(), null!, null!, events, null!, rig.Settings, null!, users,
+      NullLogger<BookingService>.Instance, rig.Time);
+    return new SubmitService(new GuardOn(new BookingSubmissionRepository(db)), legacy, repository,
+      new CardRepository(db, TimeProvider.System, NullLogger<CardRepository>.Instance), users,
+      rig.Costs, rig.Timings, rig.Schedules, rig.Settings, transaction, events, rig.Time);
+  }
+
+  private static string Hash(BookingSubmitRequest request) =>
+    Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+
+  private static BookingSubmitLine Submitted(DateOnly date, string passport, TimeOnly time, bool together = false, params TimeOnly[] alternatives) =>
+    BookingSubmitTests.Line(passport) with
+    {
+      Booking = BookingSubmitTests.Line(passport).Booking with { Date = date, Time = time },
+      AlternativeTimes = alternatives.Length == 0 ? null : alternatives,
+      Together = together,
+    };
+
+  [Fact]
+  public async Task AStaleAdmissionCannotInsertAFeatureWithAnotherPassportKeyIdentity()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var different = new PassportKeyer(Options.Create(new BookingOption
+    { PassportKeySecret = new string('H', 32) }));
+    await db.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s =>
+      s.SetProperty(x => x.PassportKeyId, different.Identity));
+    var request = new BookingSubmitRequest([Submitted(Day(), "P1", T(8), false, T(9))], "10");
+    var result = await Service(db).Submit(user, "stale-identity", Hash(request), request, null, 10,
+      new SlotAdmission(true, true));
+    var failure = result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Subject;
+    failure.Code.Should().Be("line_problems");
+    failure.Lines.Single().Problems.Should().Contain("multi_slot_unavailable");
+    (await db.Bookings.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
+    (await db.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == user)).Should().Be(0);
+  }
+
+  [Fact]
+  public async Task AFeatureSubmitPersistsTheRequestedSetsOnePartyAndRefusesAnOverlapOfTheSameAccount()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    var service = Service(db);
+    var slots = new SlotAdmission(true, true);
+    var request = new BookingSubmitRequest(
+      [Submitted(date, "ONE", T(8), true, T(9)), Submitted(date, "TWO", T(8), true, T(9)), Submitted(date, "THREE", T(18))], "30");
+    var response = (await service.Submit(user, "k1", Hash(request), request, null, 10, slots)).Get();
+    response.BookingIds.Should().HaveCount(3);
+
+    await using var check = NewDb();
+    var rows = await check.Bookings.Where(b => b.UserId == user).OrderBy(b => b.Time).ToListAsync();
+    var together = rows.Where(b => b.SlotOptions != null).ToList();
+    together.Should().HaveCount(2);
+    var nine = T(9);
+    var eight = T(8);
+    together.Should().OnlyContain(b => b.PartyId != null && b.LastSlotTime == nine && b.Time == eight);
+    together.Select(b => b.PartyId).Distinct().Should().ContainSingle();
+    together[0].SlotOptions.Should().Equal(T(8), T(9));
+    rows.Single(b => b.Time == T(18)).SlotOptions.Should().BeNull();
+    rows.Single(b => b.Time == T(18)).PartyId.Should().BeNull();
+    (await check.BookingParties.CountAsync(p => p.UserId == user)).Should().Be(1);
+
+    // a later submit that shares ONE time with the stored request is refused, in either direction
+    var overlap = new BookingSubmitRequest([Submitted(date, "ONE", T(10), false, T(9))], "10");
+    var refused = await service.Submit(user, "k2", Hash(overlap), overlap, null, 10, slots);
+    ((BookingSubmitException)refused.FailureOrDefault()!).Lines.Single().Problems.Should().Equal("already_booked");
+    var legacy = new BookingSubmitRequest([Submitted(date, "TWO", T(9))], "10");
+    var refusedLegacy = await service.Submit(user, "k3", Hash(legacy), legacy, null, 10, slots);
+    ((BookingSubmitException)refusedLegacy.FailureOrDefault()!).Lines.Single().Problems.Should().Equal("already_booked");
+    (await check.Bookings.CountAsync(b => b.UserId == user)).Should().Be(3);
+
+    // a disjoint request of the same passport is still fine
+    var disjoint = new BookingSubmitRequest([Submitted(date, "ONE", T(20))], "10");
+    (await service.Submit(user, "k4", Hash(disjoint), disjoint, null, 10, slots)).IsSuccess().Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task TheLegacyPurchaseAppliesTheSameRequestedSetRule()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    await Insert(db, user, "P1", date, new Seed(T(8), Options: [T(8), T(9)]));
+    var repository = new BookingRepository(db, NullLogger<BookingRepository>.Instance, new Events());
+    (await repository.AlreadyBookedCommitted(user, Line(date, "P1", T(9)))).Get().Should().BeTrue();
+    (await repository.AlreadyBookedCommitted(user, Line(date, "P1", T(10)))).Get().Should().BeFalse();
+  }
+
+  [Fact]
+  public async Task ACartRolledBackAtTheSecondLineLeavesNoPartyBooking()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var date = Day();
+    var service = Service(db);
+    // the second line collides with the first on 09:00, so nothing is created, party row included
+    var request = new BookingSubmitRequest(
+      [Submitted(date, "ONE", T(8), true, T(9)), Submitted(date, "ONE", T(9), true, T(8))], "20");
+    (await service.Submit(user, "k1", Hash(request), request, null, 10, new SlotAdmission(true, true))).IsFailure().Should().BeTrue();
+    await using var check = NewDb();
+    (await check.Bookings.CountAsync(b => b.UserId == user)).Should().Be(0);
+    (await check.BookingParties.CountAsync(p => p.UserId == user)).Should().Be(0);
+  }
+}
