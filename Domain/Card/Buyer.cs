@@ -13,6 +13,8 @@ public interface ICardBuyer
   // CardOperationExceptions: PaymentRequired/card_declined (402), Conflict/
   // card_auth_unknown or stale (409).
   Task<Result<BookingPrincipal?>> Buy(Guid bookingId);
+
+  Task<Result<BookingPrincipal?>> Buy(Guid bookingId, TimeOnly? time) => this.Buy(bookingId);
 }
 
 public class CardBuyer(
@@ -31,12 +33,15 @@ public class CardBuyer(
   private static Result<T> Fail<T>(CardFailureKind kind, string code, string message) =>
     new CardOperationException(kind, code, message);
 
-  private sealed record Opened(Booking.Booking Booking, SavedCard Card, string CustomerId, CardCharge Charge);
+  private sealed record Opened(Booking.Booking Booking, SavedCard Card, string CustomerId, CardCharge Charge,
+    TimeOnly? Time);
 
-  public async Task<Result<BookingPrincipal?>> Buy(Guid bookingId)
+  public Task<Result<BookingPrincipal?>> Buy(Guid bookingId) => this.Buy(bookingId, null);
+
+  public async Task<Result<BookingPrincipal?>> Buy(Guid bookingId, TimeOnly? time)
   {
     // txn 1 (short): guard + open the charge. Nothing external happens in here.
-    var opened = await transaction.Start(() => this.Open(bookingId));
+    var opened = await transaction.StartReadCommitted(() => this.Open(bookingId, time));
     if (opened.IsFailure())
       return opened.FailureOrDefault()!;
     var o = opened.SuccessOrDefault()!;
@@ -65,14 +70,17 @@ public class CardBuyer(
     };
   }
 
-  private async Task<Result<Opened>> Open(Guid id)
+  private async Task<Result<Opened>> Open(Guid id, TimeOnly? time)
   {
-    var got = await bookings.Get(null, id);
+    var got = await bookings.GetForTransition(null, id);
     if (got.IsFailure())
       return got.FailureOrDefault()!;
     var b = got.SuccessOrDefault();
     if (b == null)
       return new NotFoundException(typeof(BookingPrincipal), id.ToString());
+    var acceptable = await bookings.CheckBuying(id, time, clock.GetUtcNow());
+    if (acceptable.IsFailure())
+      return acceptable.FailureOrDefault()!;
     // the same guard as the wallet path
     if (b.Principal.Status.Status != BookStatus.Pending || b.Principal.Complete.BookingNumber != null)
       return new InvalidBookingOperationException(
@@ -103,13 +111,17 @@ public class CardBuyer(
     if (charge.IsFailure())
       return charge.FailureOrDefault()!;
     if (charge.SuccessOrDefault() is not { } c)
+    {
+      if (MultiSlotBooking.IsFeature(b.Principal))
+        return MultiSlotBooking.Refuse("booking_not_pending", "This booking already has a card attempt in progress");
       // a live charge already exists: never authorise twice
       return Fail<Opened>(
         CardFailureKind.Conflict,
         CardCodes.CardAuthUnknown,
         "This booking already has a card charge in progress"
       );
-    return new Opened(b, card, customerId, c);
+    }
+    return new Opened(b, card, customerId, c, time);
   }
 
   // the gateway holds the money: the booking becomes Buying, unless it changed meanwhile.
@@ -123,8 +135,8 @@ public class CardBuyer(
     if (string.IsNullOrWhiteSpace(intent))
       return await this.Unknown(o, outcome);
 
-    var moved = await charges.AuthorizeAndStartBuying(o.Charge.Id, id, intent);
-    if (moved.IsFailure())
+    var moved = await charges.AuthorizeAndStartBuying(o.Charge.Id, id, intent, o.Time);
+    if (moved.IsFailure() && moved.FailureOrDefault() is not BookingSubmitException)
     {
       // we cannot tell whether the commit happened: reconcile, never guess
       logger.LogError(moved.FailureOrDefault(), "Could not record the authorisation of charge {ChargeId}", o.Charge.Id);
@@ -134,7 +146,7 @@ public class CardBuyer(
         "The card authorisation could not be recorded"
       );
     }
-    if (moved.SuccessOrDefault())
+    if (moved.IsSuccess() && moved.SuccessOrDefault())
     {
       var now = await bookings.Get(null, id);
       return now.IsFailure()
@@ -154,7 +166,11 @@ public class CardBuyer(
       );
       await charges.Transition(o.Charge.Id, CardChargeState.Authorizing, CardChargeState.Authorized, intent);
     }
-    return Fail<BookingPrincipal?>(CardFailureKind.Conflict, CardCodes.Stale, "The booking changed");
+    return moved.IsFailure()
+      ? moved.FailureOrDefault()!
+      : MultiSlotBooking.IsFeature(o.Booking.Principal)
+        ? MultiSlotBooking.Refuse("booking_not_pending", "The booking changed during card authorisation")
+        : Fail<BookingPrincipal?>(CardFailureKind.Conflict, CardCodes.Stale, "The booking changed");
   }
 
   private async Task<Result<BookingPrincipal?>> Declined(Opened o, CardAuthOutcome outcome)

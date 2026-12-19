@@ -13,10 +13,12 @@ using Npgsql.EntityFrameworkCore.PostgreSQL;
 
 namespace App.Modules.Bookings.Data;
 
-public class BookingRepository(
+public partial class BookingRepository(
   MainDbContext db,
   ILogger<BookingRepository> logger,
-  IBookingCdcRepository cdc
+  IBookingCdcRepository cdc,
+  IPassportKeyer? keyer = null,
+  TimeProvider? safetyClock = null
 ) : IBookingRepository
 {
   // shared by Search and SearchCount so the count always agrees with the page
@@ -467,6 +469,7 @@ public class BookingRepository(
         Status = (byte)initialStatus,
       };
       data = data.UpdateData(record);
+      keyer?.Stamp(data);
       data.PriceBreakdown = breakdown?.ToData();
 
       // the per-user guard shared with erasure, in THIS transaction: a booking (with passenger data)
@@ -480,6 +483,17 @@ public class BookingRepository(
           $"Failed to create Booking under User '{userId}': the account is no longer available",
           typeof(BookingPrincipal)
         ).ToException();
+
+      if (BookingMultiSlotSafety.IsFeature(data))
+      {
+        // The quote's gate can predate a guard toggle/key rotation. Validate
+        // admission against the current database identity inside this commit.
+        var guard = await BookingMultiSlotSafety.LockGuardState(db);
+        if (!guard.On || BookingMultiSlotSafety.EffectiveKey(data, guard) == null)
+          return new BookingSubmitException(422, "multi_slot_unavailable", "The passenger protection gate changed; quote again");
+        if (paymentMethod != PaymentMethod.Card)
+          return new BookingSubmitException(422, "payment_method_unavailable", "Feature bookings require the saved card");
+      }
 
       var r = db.Bookings.Add(data);
       await db.SaveChangesAsync();
@@ -530,9 +544,12 @@ public class BookingRepository(
       );
       // A NEW ticket reference (the PDF holds the passenger's data) is written only under the per-user
       // guard shared with erasure: nothing may point at a PDF after the wipe, nor commit alongside it.
-      await using var own = complete?.Ticket != null && global::System.Transactions.Transaction.Current == null
+      await using var own = global::System.Transactions.Transaction.Current == null && db.Database.CurrentTransaction == null
         ? await db.Database.BeginTransactionAsync()
         : null;
+      var locked = await BookingMultiSlotSafety.Lock(db, id);
+      if (locked == null || (userId != null && locked.UserId != userId))
+        return (BookingPrincipal?)null;
       if (complete?.Ticket != null)
       {
         var live = await db.Database.ExecuteSqlRawAsync(
@@ -550,15 +567,39 @@ public class BookingRepository(
         if (old != null && old != complete.Ticket)
           await TicketDeletionJobs.UpsertDue(db, old, DateTime.UtcNow);
       }
-      var v1 = await db
-        .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))
-        .FirstOrDefaultAsync();
+      var v1 = locked;
 
-      if (v1 == null)
-        return (BookingPrincipal?)null;
+      if (BookingMultiSlotSafety.IsFeature(v1) && complete != null)
+        complete = complete with
+        { BookingNumber = complete.BookingNumber?.Trim(), TicketNumber = complete.TicketNumber?.Trim() };
+
+      if (BookingMultiSlotSafety.IsFeature(v1) && record != null
+        && (record.Date != v1.Date || record.Direction.ToData() != v1.Direction || record.Time != v1.Time
+          || (record.SlotOptions != null && !record.SlotOptions.SequenceEqual(v1.SlotOptions ?? [v1.Time]))
+          || (record.PartyId != null && record.PartyId != v1.PartyId)))
+        return MultiSlotBooking.Refuse("slots_immutable", "Requested trains cannot be changed after submission");
+
+      if (BookingMultiSlotSafety.IsFeature(v1) && record != null
+        && PassportKeyer.Normalize(record.Passenger.PassportNumber)
+          != PassportKeyer.Normalize(v1.Passenger.PassportNumber))
+        return MultiSlotBooking.Refuse("passenger_immutable", "Cancel and rebook to change the protected passenger");
+
+      if (complete?.BookingNumber != null && complete.TicketNumber != null)
+      {
+        var owned = await BookingMultiSlotSafety.OwnTicket(db, v1, complete.BookingNumber,
+          complete.TicketNumber, v1.BuyAttemptId);
+        if (owned.IsFailure())
+          return owned.FailureOrDefault()!;
+      }
 
       if (record is not null)
+      {
         v1 = v1.UpdateData(record);
+        // Erasure is handled separately and retains its protection key. A
+        // real passport update stamps the key and its identity atomically.
+        if (!string.IsNullOrWhiteSpace(record.Passenger.PassportNumber) && keyer?.Configured == true)
+          keyer.Stamp(v1);
+      }
       if (status is not null)
         v1 = v1.UpdateData(status);
       if (complete is not null)
@@ -566,6 +607,11 @@ public class BookingRepository(
 
       var updated = db.Bookings.Update(v1);
       await db.SaveChangesAsync();
+      if (BookingMultiSlotSafety.IsFeature(v1) && status != null)
+      {
+        await BookingMultiSlotSafety.RecomputePin(db, v1);
+        await db.SaveChangesAsync();
+      }
       if (own != null)
         await own.CommitAsync();
       return updated.Entity.ToPrincipal();
@@ -915,6 +961,12 @@ public class BookingRepository(
         .FirstOrDefaultAsync();
       if (a == null)
         return (Unit?)null;
+
+      // Feature rows are the durable safety record of their possible ticket.
+      // They end through cancellation/refund and stay available to the fence
+      // sweep and late-evidence path.
+      if (BookingMultiSlotSafety.IsFeature(a))
+        return MultiSlotBooking.Refuse("feature_protected", "End this booking through cancellation or refund");
 
       db.Bookings.Remove(a);
       await db.SaveChangesAsync();

@@ -1,5 +1,7 @@
+using App.Modules.Bookings.Data;
 using App.StartUp.Database;
 using CSharp_Result;
+using Domain.Booking;
 using Domain.Card;
 using EntityFramework.Exceptions.Common;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +11,8 @@ namespace App.Modules.Cards.Data;
 public class CardChargeRepository(
   MainDbContext db,
   TimeProvider clock,
-  ILogger<CardChargeRepository> logger
+  ILogger<CardChargeRepository> logger,
+  IBookingCdcRepository? bookingCdc = null
 ) : ICardChargeRepository
 {
   private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -169,7 +172,10 @@ public class CardChargeRepository(
     }
   }
 
-  public async Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId)
+  public Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId) =>
+    this.AuthorizeAndStartBuying(chargeId, bookingId, intentId, null);
+
+  public async Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId, TimeOnly? time)
   {
     try
     {
@@ -185,6 +191,18 @@ public class CardChargeRepository(
       {
         await tx.RollbackAsync();
         return false;
+      }
+      // Re-read every decision after user -> party -> passport -> booking
+      // locks. The card gateway ran outside this transaction.
+      var booking = await BookingMultiSlotSafety.Lock(db, bookingId);
+      if (booking == null)
+        return false;
+      var acceptable = await BookingMultiSlotSafety.CheckClaim(db, booking, time, clock.GetUtcNow());
+      if (acceptable.IsFailure())
+      {
+        await tx.RollbackAsync();
+        return BookingMultiSlotSafety.IsFeature(booking) || acceptable.FailureOrDefault() is BookingSubmitException
+          ? acceptable.FailureOrDefault()! : false;
       }
       // the hold we are about to adopt, read in the same transaction
       var charge = await db
@@ -236,8 +254,17 @@ public class CardChargeRepository(
         await tx.RollbackAsync();
         return false;
       }
+      var pinChanged = await BookingMultiSlotSafety.StartBuying(db, booking, time, chargeId);
+      // ExecuteUpdate bypasses tracking; only persist the feature fields the
+      // helper changed, without writing the stale pre-transition status.
+      booking.Status = (byte)BookStatus.Buying;
+      booking.LastBuyingAt = now;
+      booking.CompletedAt = null;
+      await db.SaveChangesAsync();
       await tx.CommitAsync();
       db.ChangeTracker.Clear();
+      if (pinChanged && bookingCdc != null)
+        await bookingCdc.Add("pin");
       return true;
     }
     catch (Exception e)
