@@ -31,6 +31,11 @@ public class PaymentOption
     "Payment:PayNow:Enabled requires Payment:Airwallex:Enabled (PayNow is collected and refunded through Airwallex)";
 
   public static bool PayNowHasProvider(PaymentOption o) => !o.PayNow.Enabled || o.Airwallex.Enabled;
+
+  // nested [Range] attributes are not checked by the top-level ValidateDataAnnotations, so say it here
+  public const string PayNowTtlMessage = "Payment:PayNow:OrderTtlMinutes must be between 1 and 120";
+
+  public static bool PayNowTtlInRange(PaymentOption o) => o.PayNow.OrderTtlMinutes is >= 1 and <= 120;
 }
 
 public class AirwallexOption : IValidatableObject

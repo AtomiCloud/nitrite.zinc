@@ -25,7 +25,7 @@ All three need `Payment:PayNow:Enabled` (404 "Feature disabled" otherwise) and a
 { "legalName": "Tan Wei Ming", "phone": "+6591234567", "updatedAt": "2026-12-19T06:00:00Z", "masked": false }
 ```
 
-The body has only `legalName` and `phone`. A 400 carries field errors:
+Responses are `Cache-Control: no-store`. A body the model binder cannot read (not JSON, wrong content type) is rejected with 400 or 415 before the feature switch is checked; every well-formed call is 404 while the switch is off. The body has only `legalName` and `phone`. A 400 carries field errors:
 
 - `phone`: "Enter a Singapore mobile number (8 digits, starts with 8 or 9)"
 - `legalName`: "Enter your full legal name as shown on your bank account"

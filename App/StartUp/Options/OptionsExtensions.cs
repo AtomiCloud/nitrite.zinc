@@ -182,7 +182,8 @@ public static class OptionsExtensions
       )
       .Validate(PaymentOption.CardTokenKeyIsSet, PaymentOption.CardTokenKeyMessage)
       .Validate(PaymentOption.CardHasProvider, PaymentOption.CardNeedsAirwallexMessage)
-      .Validate(PaymentOption.PayNowHasProvider, PaymentOption.PayNowNeedsAirwallexMessage);
+      .Validate(PaymentOption.PayNowHasProvider, PaymentOption.PayNowNeedsAirwallexMessage)
+      .Validate(PaymentOption.PayNowTtlInRange, PaymentOption.PayNowTtlMessage);
 
     // Register Terminator Options
     services.RegisterOption<TerminatorOption>(TerminatorOption.Key);

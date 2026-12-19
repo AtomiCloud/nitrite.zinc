@@ -34,17 +34,24 @@ public class PayNowProfileRepository(MainDbContext db, TimeProvider clock, ILogg
       var utc = clock.GetUtcNow().UtcDateTime;
       var now = new DateTime(utc.Ticks - utc.Ticks % 10, DateTimeKind.Utc);
       // One atomic statement: two concurrent saves can never both insert (a PK clash) or interleave
-      // into a half-old, half-new row. The profile hangs off a LIVE user only: the SELECT share-locks
-      // the user row and re-checks WipedAt IS NULL on it. A wipe (an UPDATE of that row) either commits
-      // first - then nothing matches here - or waits for this save, and the wipe deletes the profile
-      // AFTER it has updated the row, so a profile can never outlive an erasure.
+      // into a half-old, half-new row. The profile hangs off a LIVE user only, through a REAL update of
+      // the user row (a new row version, re-checking WipedAt IS NULL on the locked row). The erasure
+      // runs RepeatableRead: a lock alone would leave a profile committed after its snapshot invisible
+      // to its DELETE, but a committed concurrent UPDATE of the same row makes the wipe's own UPDATE of
+      // it fail with a serialization error, so the wipe rolls back (the admin retries) instead of
+      // committing with a profile left behind. If the wipe updates the row first, this statement waits
+      // for it, finds WipedAt set and writes nothing. The wipe also deletes the profile AFTER updating
+      // the row.
       var written = await db.Database.ExecuteSqlInterpolatedAsync(
         $"""
+        WITH live AS (
+          UPDATE "Users" SET "Username" = "Username"
+          WHERE "Id" = {userId} AND "WipedAt" IS NULL
+          RETURNING "Id"
+        )
         INSERT INTO user_paynow_profiles (user_id, legal_name, phone, updated_at)
-        SELECT u."Id", {legalName}, {phone}, {now}
-        FROM "Users" u
-        WHERE u."Id" = {userId} AND u."WipedAt" IS NULL
-        FOR SHARE OF u
+        SELECT live."Id", {legalName}, {phone}, {now}
+        FROM live
         ON CONFLICT (user_id) DO UPDATE
           SET legal_name = EXCLUDED.legal_name, phone = EXCLUDED.phone, updated_at = EXCLUDED.updated_at
         """

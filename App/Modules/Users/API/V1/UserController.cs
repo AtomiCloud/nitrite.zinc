@@ -271,6 +271,7 @@ public class UserController(
   [Authorize, HttpGet("{id}/paynow")]
   public async Task<ActionResult<PayNowProfileRes>> GetPayNowProfile(string id)
   {
+    this.Response.Headers.CacheControl = "no-store";
     var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
       .ThenAwait(_ => this.GuardOrAnyAsync(id, AuthRoles.Field, AuthRoles.Admin))
       .ThenAwait(_ => payNowProfiles.Get(id))
@@ -290,6 +291,7 @@ public class UserController(
     [FromServices] SetPayNowProfileReqValidator validator
   )
   {
+    this.Response.Headers.CacheControl = "no-store";
     var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
       .ThenAwait(_ => this.GuardAsync(id))
       .ThenAwait(_ => validator.ValidateAsyncResult(req, "Invalid SetPayNowProfileReq"))
@@ -304,6 +306,7 @@ public class UserController(
   [Authorize, HttpDelete("{id}/paynow")]
   public async Task<ActionResult> DeletePayNowProfile(string id)
   {
+    this.Response.Headers.CacheControl = "no-store";
     var x = await Task.FromResult(PaymentFeatures.RequirePayNow(paymentOptions.Value))
       .ThenAwait(_ => this.GuardAsync(id))
       .ThenAwait(_ => payNowProfiles.Delete(id));

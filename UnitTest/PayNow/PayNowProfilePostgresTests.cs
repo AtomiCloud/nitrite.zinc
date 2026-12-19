@@ -212,6 +212,62 @@ public class PayNowProfilePostgresTests
     (await Rows(id)).Should().Be(0);
   }
 
+  // The erasure runs RepeatableRead. A profile committed AFTER the wipe's snapshot is invisible to the
+  // wipe's DELETE, so the wipe must not be able to commit: its own UPDATE of the user row fails with a
+  // serialization error because the save really updated that row. Nothing is left half-erased.
+  [Fact]
+  public async Task A_save_committed_after_the_wipes_snapshot_makes_the_repeatable_read_wipe_fail_instead_of_leaving_a_profile()
+  {
+    if (Conn == null)
+      return;
+    var id = await NewUser();
+    await using var wipeDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    await using var tx = await wipeDb.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+    // the wipe's first statement: its snapshot is taken here
+    (await wipeDb.PayNowProfiles.CountAsync(x => x.UserId == id)).Should().Be(0);
+
+    await using (var saveDb = LogtoUserDeletionJobsPostgresTests.NewDb())
+      (await Repo(saveDb).Upsert(id, "Tan Wei Ming", "+6591234567")).IsSuccess().Should().BeTrue();
+
+    var users = new App.Modules.Users.Data.UserRepository(wipeDb, NullLogger<App.Modules.Users.Data.UserRepository>.Instance);
+    var wipe = async () =>
+    {
+      await users.Wipe(id, "admin-1");
+      await Repo(wipeDb).Delete(id);
+      await tx.CommitAsync();
+    };
+
+    await wipe.Should().ThrowAsync<Exception>("the wipe cannot commit over a profile it cannot see");
+    await tx.RollbackAsync();
+
+    (await Rows(id)).Should().Be(1, "the failed wipe rolled back and the profile is still there for the retry");
+    await using var check = LogtoUserDeletionJobsPostgresTests.NewDb();
+    (await check.Users.AsNoTracking().SingleAsync(x => x.Id == id)).WipedAt.Should().BeNull();
+  }
+
+  [Fact]
+  public async Task A_repeatable_read_wipe_with_no_concurrent_save_deletes_the_profile()
+  {
+    if (Conn == null)
+      return;
+    var id = await NewUser();
+    await using (var saveDb = LogtoUserDeletionJobsPostgresTests.NewDb())
+      await Repo(saveDb).Upsert(id, "Tan Wei Ming", "+6591234567");
+    await using var wipeDb = LogtoUserDeletionJobsPostgresTests.NewDb();
+    await using var tx = await wipeDb.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+
+    var users = new App.Modules.Users.Data.UserRepository(wipeDb, NullLogger<App.Modules.Users.Data.UserRepository>.Instance);
+    await users.Wipe(id, "admin-1");
+    (await Repo(wipeDb).Delete(id)).IsSuccess().Should().BeTrue();
+    await tx.CommitAsync();
+
+    (await Rows(id)).Should().Be(0);
+    // and the erased user cannot save a new one
+    await using var after = LogtoUserDeletionJobsPostgresTests.NewDb();
+    (await Repo(after).Upsert(id, "Tan Wei Ming", "+6591234567")).FailureOrDefault()
+      .Should().BeOfType<Domain.Exceptions.NotFoundException>();
+  }
+
   [Fact]
   public async Task Deleting_the_user_row_cascades_to_the_profile()
   {

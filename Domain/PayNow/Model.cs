@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using CSharp_Result;
@@ -59,18 +60,28 @@ public static partial class PayNowLegalName
 {
   public const string Message = "Enter your full legal name as shown on your bank account";
 
+  // counted in Unicode characters (runes), not UTF-16 units: a letter outside the BMP counts once
   public const int MinLength = 2;
   public const int MaxLength = 140;
 
   // generous bound before any work is done on a hostile string
   private const int MaxInput = 1000;
 
-  [GeneratedRegex("^[\\p{L}\\p{M} .,'\\-/@()]+$")]
-  private static partial Regex Allowed();
+  private const string Punctuation = " .,'-/@()";
 
-  // a name is not just punctuation or stray combining marks
-  [GeneratedRegex("\\p{L}")]
-  private static partial Regex HasLetter();
+  private static bool IsLetter(Rune r) =>
+    Rune.GetUnicodeCategory(r)
+      is UnicodeCategory.UppercaseLetter
+        or UnicodeCategory.LowercaseLetter
+        or UnicodeCategory.TitlecaseLetter
+        or UnicodeCategory.ModifierLetter
+        or UnicodeCategory.OtherLetter;
+
+  private static bool IsMark(Rune r) =>
+    Rune.GetUnicodeCategory(r)
+      is UnicodeCategory.NonSpacingMark
+        or UnicodeCategory.SpacingCombiningMark
+        or UnicodeCategory.EnclosingMark;
 
   // trim, collapse runs of whitespace to one space, 2..140 chars of letters / marks / space . , ' - / @ ( )
   public static string? Normalize(string? raw)
@@ -79,12 +90,18 @@ public static partial class PayNowLegalName
       return null;
     var words = raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
     var collapsed = string.Join(' ', words);
-    // the character check first: it also rejects lone surrogates, which Normalize would throw on
-    if (!Allowed().IsMatch(collapsed))
+    // the character check first: a lone surrogate enumerates as U+FFFD (a symbol, rejected), and
+    // Normalize would throw on one
+    if (!AllAllowed(collapsed))
       return null;
     var name = collapsed.Normalize(NormalizationForm.FormC);
-    if (name.Length is < MinLength or > MaxLength)
+    var runes = name.EnumerateRunes().Count();
+    if (runes is < MinLength or > MaxLength)
       return null;
-    return HasLetter().IsMatch(name) ? name : null;
+    // a name is not just punctuation or stray combining marks
+    return name.EnumerateRunes().Any(IsLetter) ? name : null;
   }
+
+  private static bool AllAllowed(string s) =>
+    s.EnumerateRunes().All(r => IsLetter(r) || IsMark(r) || (r.IsAscii && Punctuation.Contains((char)r.Value)));
 }

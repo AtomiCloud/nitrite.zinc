@@ -99,6 +99,34 @@ public class PayNowNormalizeTests
     PayNowLegalName.Normalize(raw).Should().BeNull();
   }
 
+  // letters outside the BMP are two UTF-16 units but ONE character
+  [Theory]
+  [InlineData("\U00020BB7野家", "\U00020BB7野家")] // CJK extension B letter
+  [InlineData("\U0001D4D0 \U0001D4D1", "\U0001D4D0 \U0001D4D1")] // mathematical script letters
+  [InlineData("A\U0001E944", "A\U0001E944")] // letter + supplementary combining mark (Adlam)
+  public void Legal_name_accepts_letters_and_marks_outside_the_bmp(string raw, string expected)
+  {
+    PayNowLegalName.Normalize(raw).Should().Be(expected);
+  }
+
+  [Theory]
+  [InlineData("\U0001F600\U0001F600")] // emoji
+  [InlineData("Tan \U0001F600")]
+  [InlineData("\U0001E944\U0001E944")] // only supplementary marks, no letter
+  [InlineData("\U00020BB7")] // one character is too short
+  public void Legal_name_rejects_supplementary_symbols_and_short_or_letterless_names(string raw)
+  {
+    PayNowLegalName.Normalize(raw).Should().BeNull();
+  }
+
+  [Fact]
+  public void Legal_name_length_counts_characters_not_utf16_units()
+  {
+    var han = char.ConvertFromUtf32(0x20BB7);
+    PayNowLegalName.Normalize(string.Concat(Enumerable.Repeat(han, 140))).Should().NotBeNull();
+    PayNowLegalName.Normalize(string.Concat(Enumerable.Repeat(han, 141))).Should().BeNull();
+  }
+
   [Fact]
   public void Legal_name_length_is_two_to_one_forty_after_collapsing()
   {

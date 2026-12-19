@@ -291,6 +291,22 @@ public class PayNowProfileEndpointTests
     repo.Row.Should().NotBeNull();
   }
 
+  [Fact]
+  public async Task Every_profile_response_is_no_store()
+  {
+    var (c, _, http) = Make(Owner, [], Stored());
+    await c.GetPayNowProfile(Owner);
+    http.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+
+    var (c2, _, http2) = Make(Owner, []);
+    await c2.SetPayNowProfile(Owner, new SetPayNowProfileReq("Tan Wei Ming", "91234567"), new SetPayNowProfileReqValidator());
+    http2.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+
+    var (c3, _, http3) = Make(Owner, [], Stored());
+    await c3.DeletePayNowProfile(Owner);
+    http3.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+  }
+
   // ---- routes ----
 
   [Theory]

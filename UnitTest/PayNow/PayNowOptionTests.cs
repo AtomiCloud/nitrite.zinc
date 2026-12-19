@@ -76,6 +76,21 @@ public class PayNowOptionTests
     PaymentOption.PayNowHasProvider(o).Should().Be(valid);
   }
 
+  [Theory]
+  [InlineData(0, false)]
+  [InlineData(-5, false)]
+  [InlineData(1, true)]
+  [InlineData(10, true)]
+  [InlineData(120, true)]
+  [InlineData(121, false)]
+  public void The_order_ttl_is_range_checked_at_startup(int minutes, bool valid)
+  {
+    var o = new PaymentOption { PayNow = new PayNowOption { OrderTtlMinutes = minutes } };
+
+    PaymentOption.PayNowTtlInRange(o).Should().Be(valid);
+    PaymentOption.PayNowTtlMessage.Should().Contain("Payment:PayNow:OrderTtlMinutes");
+  }
+
   [Fact]
   public void The_validation_message_names_both_settings()
   {
