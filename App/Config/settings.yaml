@@ -222,6 +222,8 @@ Booking:
   PassportKeySecret: ''
   SlotClosingBufferMinutes: 120 # keep equal to tin buffers.closing
   SafetySweepMinutes: 5
+  # tin's proof-backed "KTMB did not take the money" resolution (POST Booking/machine/ktmb-not-paid); off = 409 feature_disabled
+  KtmbNotPaidEnabled: false
 
 Payment:
   Airwallex:

@@ -32,6 +32,7 @@ The diagram shows the main paths. Rules the diagram leaves out:
 - `manual-intervention` is refused from an end state.
 
 - A **feature row** (multi-slot or party) never goes back to `Pending` once the pay fence is set (`PayStartedAt`): `revert`, `recover-revert`, `duplicate`, `refund` and `cancel` answer 409 `pay_started`. An admin ends a fenced row stuck in `RequireManualIntervention` with `refund` or `cancel` and `acceptLoss=true`, or completes it with a verified ticket. See [multi-slot booking](../features/multi-slot.mdx) and [robot endpoints](../surfaces/robot-endpoints.mdx).
+- A fenced feature row parked in `Recovering` with an unclear payment can return to `Pending` only through `POST /machine/ktmb-not-paid/{id}` (flag `Booking:KtmbNotPaidEnabled`, off by default): tin's proof that the KTMB wallet did not move and no ticket exists, with no attempt evidence of any kind. It clears the fence, voids that attempt's card authorisation and appends a `not_paid` line to the payment-check audit trail. See [robot endpoints](../surfaces/robot-endpoints.mdx).
 - `Pending` rows of a feature row end `Refunded` when their **deadline time** (`LastSlotTime`, else `Time`) has passed, not when the first choice has.
 
 | Status group | Statuses                                              |

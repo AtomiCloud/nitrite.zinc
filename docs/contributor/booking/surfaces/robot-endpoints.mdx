@@ -14,6 +14,7 @@ Routes under `api/v1/Booking`, policy `AdminOrTin`. Admins can call them too.
 | KTMB money      | `GET /ktmb-cost/current`, `GET /ktmb-cost/missing`, `POST /{id}/ktmb-cost`, `GET /ktmb-refund/missing`, `POST /{id}/ktmb-refund`, `POST /{id}/ktmb-cancellation-confirmed` |
 | KTMB check      | `POST /ktmb-check/{checkId}/result`                                                                                                                                        |
 | Multi-slot      | `GET /machine/capabilities`, `POST /machine/paying/{id}`, `POST /machine/pay-not-sent/{id}`, `GET` and `POST /machine/attempt-evidence/{id}`                               |
+| Unclear payment | `GET` and `POST /machine/payment-check/{id}`, `POST /machine/ktmb-not-paid/{id}`                                                                                           |
 
 `POST /{id}/ktmb-cancellation-confirmed` (body `{"attemptId": "<1-64 of A-Za-z0-9_->"}`) is how the terminator reports that KTMB cancelled the ticket of a Terminated booking. It is the only thing that makes a card refund payable: a refund-policy quote (`POST /{id}/ktmb-refund`) or a backfill never does. It is idempotent (repeat it until a 2xx; never cancel again to repeat it), answers `{"id", "refundStatus"}` (`null` when nothing is owed to a card), and answers a domain problem body with a stable `code`: 404 `booking_not_found` (an unknown booking, distinguishable from a missing route), 409 `booking_not_terminated` (retryable: the producer commits Terminated before it enqueues), 400 for a malformed `attemptId`.
 
@@ -35,6 +36,33 @@ A **feature row** is a booking with `slotOptions` or a `partyId` (see [multi-slo
 | `POST /machine/complete/{id}` (multipart)                  | Adds form fields `time` (the ticket's train, required for a feature row; must be an effective option) and `payToken`. Writes `Time = train` and the party pin atomically. A completion without `payToken` and without a `verified` evidence record is refused. 409 `stale` is **not** success: write the evidence and keep the pay intent.                                                                                                                                               |
 | `POST /machine/attempt-evidence/{id}?attemptId=&payToken=` | Body `{time, ktmbBookingNo, ktmbTicketNo, kind}`, `kind` `verified` or `observed`. Append-only, no status guard, never changes status or voids a charge. Only the holder of the attempt's grant (`attemptId` + `payToken`) can write `verified`; anything else is stored as `observed`. A late or stale ticket is recorded here before tin drops its item.                                                                                                                               |
 | `GET /machine/attempt-evidence/{id}?attemptId=`            | The evidence of one attempt, for the recoverer.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+## Unclear payments: the audit trail and the not-paid resolution
+
+When tin cannot tell whether KTMB took the money of a fenced attempt, the row is parked in `Recovering` with its fence set. Tin then checks our KTMB e-wallet and ticket list on a backoff schedule. Two routes record and resolve what it finds. Both are for feature rows only; an ordinary row answers 409 `feature_required` (payment check) or 409 `stale` (resolution).
+
+| Route                                                   | What it does                                                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `POST /machine/payment-check/{id}?attemptId=`           | Appends one line to the audit trail. 201 with the line.                               |
+| `GET /machine/payment-check/{id}?attemptId=`            | The lines of that attempt, ordered by `checkedAt`, then `id`.                         |
+| `GET /api/v1/Booking/{id}/payment-checks[?attemptId=]`  | Admin only. The whole history of the booking, or of one attempt, in the same order.   |
+| `POST /machine/ktmb-not-paid/{id}?attemptId=&payToken=` | The not-paid resolution (below). Answers the `BookingPrincipal`, like `pay-not-sent`. |
+
+**Payment check.** The trail (`BookingPaymentChecks`) is append-only: nothing updates or deletes a line, and a database trigger refuses it. Body `{"outcome", "reason", "detail"}`: `outcome` is `waiting`, `paid`, `not_paid`, `money_taken`, `unclear` or `limit_reached`; `reason` matches `^[a-z0-9_]{1,64}$`; `detail` is a JSON object of at most 4096 bytes. It works in any status and for any attempt of the row (not only the current one); `attemptId` must be non-empty. `checkedAt` is the server clock. The line is `{id, bookingId, attemptId, checkedAt, outcome, reason, detail}`. Errors: 400 `invalid_payment_check`, 404 unknown booking, 409 `feature_required`. It never changes the row, and a retry appends another line.
+
+**Not-paid resolution.** It is behind `Booking:KtmbNotPaidEnabled` (default `false`: 409 `feature_disabled`, nothing changes) and reopens the fenced `Recovering` row as `Pending` on KTMB-backed proof.
+
+The not-paid body, all fields required: `walletBeforeCents`, `walletAfterCents`, `fareCents`, `otherDebitsCents` (long), `readingAt`, `holdExpiresAt`, `firstCleanScanAt`, `lastCleanScanAt` (timestamps with an offset) and `cleanScans` (int).
+
+Under the row lock, in this order, each refusal changing nothing:
+
+1. 409 `stale`: not a feature row, not `Recovering`, has a booking number, `BuyAttemptId` is not `attemptId`, `PayStartedAt` is null, `PayToken` is not `payToken`, or the booking's card was captured (or is being captured).
+2. 409 `evidence_exists`: **any** `BookingAttemptEvidence` row, verified or observed, exists for this booking and attempt. A ticket was seen, so humans decide.
+3. 400 `invalid_proof`: `fareCents > 0`; `otherDebitsCents >= 0`; `walletAfterCents == walletBeforeCents - otherDebitsCents` (the wallet did not move by the fare); `cleanScans >= 2`; `PayStartedAt <= holdExpiresAt <= firstCleanScanAt <= lastCleanScanAt <= now + 1 min`; the clean scans span at least 10 minutes; `holdExpiresAt <= readingAt <= now + 1 min`.
+
+Then, in **one** READ COMMITTED transaction like `pay-not-sent`: an audit line (`not_paid`, `ktmb_wallet_unchanged`, `detail` = the proof) is appended, the fence is cleared (`PayToken` and `PayStartedAt` null), exactly this attempt's card authorisation is claimed for voiding (cancelled at the gateway after the commit) and the status returns to `Pending`. As with `pay-not-sent` and every other feature-row move, the status write commits the CDC outbox row in the same transaction, and the background publisher tells tin the booking is pending again; nothing else is needed. A repeat is 409 `stale` (the row is no longer `Recovering`). The recovery retry counter is **not** incremented (this is not a `recover-revert`); the existing recovery window still ends a recycled row as `Duplicate` when it runs out.
+
+Zinc checks the arithmetic and the timing of the proof, not KTMB: the figures are tin's. A ticket recorded after the resolution (the row is `Pending` again, its grant gone) is stored as an unreconciled `observed` evidence that holds the passenger until staff look.
 
 Every machine transition of a feature row (`paying`, `complete`, `revert`, `recovering`, `recover-revert`, `manual-intervention`, `pay-not-sent`) must carry the **current** `attemptId`, else 409 `stale`. The one exception is helium's non-force `revert`, which sends none: it is accepted only for a `Buying`, uncaptured, **unfenced** row stuck more than 5 minutes.
 

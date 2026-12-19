@@ -55,7 +55,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     public Task<Result<bool>> Exists(string key) => Task.FromResult((Result<bool>)true);
   }
 
-  private sealed record World(MainDbContext Db, BookingService Svc, FakePayGateway Gateway, L.Events Events);
+  internal sealed record World(MainDbContext Db, BookingService Svc, FakePayGateway Gateway, L.Events Events);
 
   private sealed class ThrowingCdc(bool persistent) : IBookingCdcRepository
   {
@@ -135,7 +135,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     (await publisher.PublishOne(eventId: added[0])).Should().BeTrue();
   }
 
-  private static async Task<World> NewWorld()
+  internal static async Task<World> NewWorld()
   {
     var db = L.NewDb();
     await L.GuardOn(db);
@@ -164,10 +164,10 @@ public class MultiSlotPaymentLifecyclePostgresTests
     return new World(db, svc, gateway, events);
   }
 
-  private sealed record Bought(BookingData Booking, Guid Attempt, Guid Token);
+  internal sealed record Bought(BookingData Booking, Guid Attempt, Guid Token);
 
   // a feature booking taken to Buying by the real card buyer (the attempt id is the charge id)
-  private static async Task<Bought> Buy(
+  internal static async Task<Bought> Buy(
     World w,
     TimeOnly? time = null,
     string? passport = null,
@@ -188,7 +188,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     return new Bought(b, bought.Get()!.PaymentAttemptId!.Value, Guid.NewGuid());
   }
 
-  private static async Task<Bought> Fenced(World w, TimeOnly? time = null, string? passport = null, bool party = false)
+  internal static async Task<Bought> Fenced(World w, TimeOnly? time = null, string? passport = null, bool party = false)
   {
     var b = await Buy(w, time, passport, party: party);
     var granted = await w.Svc.Paying(b.Booking.Id, b.Attempt, b.Token);

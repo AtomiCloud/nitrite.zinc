@@ -38,6 +38,17 @@ public interface IBookingRepository
   Task<Result<IReadOnlyList<BookingAttemptEvidence>>> AttemptEvidence(Guid id, Guid attemptId) =>
     Task.FromResult<Result<IReadOnlyList<BookingAttemptEvidence>>>(Array.Empty<BookingAttemptEvidence>());
 
+  // Append-only payment-check audit trail (feature rows). Defaults keep a repository without a database working.
+  Task<Result<BookingPaymentCheck>> RecordPaymentCheck(Guid id, Guid attemptId, BookingPaymentCheckRequest request) =>
+    Task.FromResult<Result<BookingPaymentCheck>>(new NotSupportedException());
+
+  Task<Result<IReadOnlyList<BookingPaymentCheck>>> PaymentChecks(Guid id, Guid? attemptId) =>
+    Task.FromResult<Result<IReadOnlyList<BookingPaymentCheck>>>(Array.Empty<BookingPaymentCheck>());
+
+  // Under the row lock: no attempt evidence of any kind, a valid proof; then the audit row and the cleared fence.
+  Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof) =>
+    Task.FromResult<Result<Unit>>(new NotSupportedException());
+
   // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction
   // must not decide on the previous attempt's snapshot); a repository without a cache has nothing to drop
   void ForgetTracked() { }
