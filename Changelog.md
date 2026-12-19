@@ -1,3 +1,10 @@
+## [1.87.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.86.0...v1.87.0) (2026-12-19)
+
+
+### ✨ Features ✨
+
+* **payment:** Airwallex TargetLandscape defaults to App:Landscape ([#41](https://github.com/AtomiCloud/nitrite.zinc/issues/41)) ([548f274](https://github.com/AtomiCloud/nitrite.zinc/commit/548f274da3f6723b75b85cfecff863095f32ca61))
+
 ## [1.86.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.85.0...v1.86.0) (2026-12-19)
 
 
