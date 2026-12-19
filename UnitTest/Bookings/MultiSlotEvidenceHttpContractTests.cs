@@ -1,8 +1,10 @@
 using System.Text.Json;
 using CSharp_Result;
+using Domain;
 using Domain.Booking;
 using Domain.Passenger;
 using Domain.Timings;
+using Domain.User;
 using UnitTest.Cards;
 using UnitTest.Pii;
 
@@ -16,6 +18,42 @@ public class MultiSlotEvidenceHttpContractTests
   private const string TinPayload = """
     {"kind":"verified","ktmbBookingNo":"KTMB-BOOKING-1","ktmbTicketNo":"KTMB-TICKET-1","time":"08:30:00","source":"buyer-complete"}
     """;
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task EvidenceRequiresAnExplicitTimeButAcceptsExplicitMidnight(bool supplied)
+  {
+    var service = Stub<IBookingService>.Make(out var stub);
+    stub.Handlers[nameof(IBookingService.RecordAttemptEvidence)] = args =>
+    {
+      var request = (BookingAttemptEvidenceRequest)args[3]!;
+      request.Train.Should().Be(TimeOnly.MinValue);
+      return Task.FromResult(new BookingAttemptEvidence(Guid.NewGuid(), (Guid)args[0]!, (Guid)args[1]!,
+        request.Train, request.BookingNumber, request.TicketNumber, "observed", DateTimeOffset.UtcNow, false).ToResult());
+    };
+    await using var host = await PiiHost.Start(service);
+    var payload = new Dictionary<string, object>
+    { ["ktmbBookingNo"] = "BK", ["ktmbTicketNo"] = "TK", ["kind"] = "observed" };
+    if (supplied) payload["time"] = "00:00:00";
+    var (status, body, raw, _) = await host.Send(HttpMethod.Post,
+      $"/api/v1/Booking/machine/attempt-evidence/{Guid.NewGuid()}?attemptId={Guid.NewGuid()}", "tin-worker", "tin", payload);
+    status.Should().Be(supplied ? 200 : 400, raw);
+    if (supplied) body.GetProperty("time").GetString().Should().Be("00:00:00");
+    else stub.Calls.Should().BeEmpty("omitting the time must not append an observation");
+  }
+
+  [Fact]
+  public async Task UserHardDeleteReportsRetainedEvidenceAsADomainRefusal()
+  {
+    var users = Stub<IUserService>.Make(out var stub);
+    stub.Handlers[nameof(IUserService.Delete)] = _ => Task.FromResult((Result<Unit?>)
+      MultiSlotBooking.Refuse("feature_protected", "Retained booking attempt evidence prevents hard deletion; erase personal data instead"));
+    await using var host = await PiiHost.Start(users);
+    var (status, _, raw, _) = await host.Send(HttpMethod.Delete, "/api/v1/User/account", "operator", "admin");
+    status.Should().Be(409, raw);
+    raw.Should().Contain("feature_protected");
+  }
 
   [Theory]
   [InlineData(false)]

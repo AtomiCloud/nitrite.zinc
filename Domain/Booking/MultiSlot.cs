@@ -18,7 +18,7 @@ public record BookingAttemptEvidence(
 );
 
 public record BookingAttemptEvidenceRequest(
-  [property: JsonPropertyName("time")] TimeOnly Train,
+  [property: JsonPropertyName("time"), JsonRequired] TimeOnly Train,
   [property: JsonPropertyName("ktmbBookingNo")] string BookingNumber,
   [property: JsonPropertyName("ktmbTicketNo")] string TicketNumber,
   string Kind = "observed"

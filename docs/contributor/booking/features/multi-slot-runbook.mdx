@@ -24,6 +24,8 @@ A **feature row** is a booking with `SlotOptions` or `PartyId` set. Every other 
 
 The `AddMultiSlotBookings` migration is forward-only (`Down` throws). It also backfills `KtmbTickets` from every booking that carries both KTMB numbers; duplicates are marked ambiguous.
 
+Hard deletion of an account with retained attempt evidence returns `409 feature_protected`. Use personal-data erasure for that account; the append-only evidence and its booking remain retained.
+
 KTMB ownership keys stay case-sensitive and trim the same explicit Unicode whitespace set in C# and PostgreSQL, including tabs and non-breaking spaces. The rerunnable ticket backfill first reconciles older ownership keys, merging aliases for the same booking while retaining every distinct owner. Activation refuses non-canonical ownership rows until that repair completes.
 
 `NormalizeKtmbTicketIdentifiers` installs or updates the normalization function under the migration role. The API backfill only repairs data; the runtime role needs table access and function execution, never ownership of the migration function or permission to replace it.
@@ -160,9 +162,9 @@ Before activation, verify `Payment:Card:Enabled`, `Payment:Card:BookingsEnabled`
 
 1. Set `Booking:MultiSlotEnabled` and `Booking:PartyTogetherEnabled` to false and deploy. New feature submits stop; existing feature rows keep their rules.
 2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time. A `termination_unconfirmed` row never clears through the sweep: keep zinc's cancellation publisher and tin's terminator running until KTMB positively confirms cancellation through [the cancellation-confirmation endpoint](../surfaces/robot-endpoints.mdx). Departure alone cannot clear that drain row.
-3. Wait for `SELECT count(*) FROM "BookingCdcOutbox";` to return zero, keeping the outbox publisher and Redis running. Then `POST multi-slot-guard/off` (refused while the drain list is not empty).
-4. Quiesce every feature writer, including tin's buyer/recoverer/terminator and staff mutations. Keep the new zinc sweep and outbox publisher running, and wait for in-flight requests to finish. Late evidence remains durable even with the guard off; it can add new unreconciled work after the earlier checks.
-5. With those writers stopped, check `GET multi-slot-drain` again and require `SELECT count(*) FROM "BookingCdcOutbox";` to return zero again. If late evidence added work, retain the new release until staff or the deadline sweep resolves it and the outbox drains. If writers must resume to resolve it, repeat the quiescence and final checks.
+3. Keep the guard **on** while quiescing every feature writer, including tin's buyer/recoverer/terminator and staff mutations. Keep the new zinc sweep, outbox publisher and Redis running, and wait for in-flight requests to finish. The guard still protects ordinary claims from any late feature evidence during this step.
+4. With those writers stopped, require `GET multi-slot-drain` to be empty and `SELECT count(*) FROM "BookingCdcOutbox";` to return zero. If late evidence added work, retain the guard and new release until staff or the deadline sweep resolves it. If writers must resume to resolve it, repeat quiescence and both checks.
+5. Only then `POST multi-slot-guard/off` (also refused while the drain list is not empty). With writers still stopped, repeat both drain and outbox checks after guard-off.
 6. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list or CDC outbox is not empty. The migration cannot be reverted.
 
 Config flags never turn the guard off; only the admin endpoint does.

@@ -229,7 +229,8 @@ public class MainDbContext(
     var ktmbTicket = modelBuilder.Entity<KtmbTicketData>();
     ktmbTicket.HasIndex(x => new { x.BookingNumber, x.TicketNumber, x.BookingId }).IsUnique();
     ktmbTicket.HasIndex(x => x.BookingId);
-    // cascade: deleting a booking (admin delete, user deletion) must keep working exactly as today
+    // Ownership follows permitted booking/user deletion. Retained attempt
+    // evidence below separately protects its booking from hard deletion.
     ktmbTicket.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Cascade);
     var evidence = modelBuilder.Entity<BookingAttemptEvidenceData>();
     evidence.HasIndex(x => new { x.BookingId, x.AttemptId });
@@ -237,6 +238,8 @@ public class MainDbContext(
       .HasIndex(x => x.BookingId)
       .HasFilter("\"Unreconciled\"")
       .HasDatabaseName("IX_BookingAttemptEvidence_Unreconciled");
+    // User hard deletion returns feature_protected; personal-data erasure
+    // remains available without removing append-only attempt evidence.
     evidence.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
 
     var submission = modelBuilder.Entity<BookingSubmissionData>();

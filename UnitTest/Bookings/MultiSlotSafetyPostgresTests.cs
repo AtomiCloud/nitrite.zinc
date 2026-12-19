@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using App.Modules.Bookings;
 using App.Modules.Bookings.Data;
 using App.Modules.Cards.Data;
@@ -15,6 +16,7 @@ using Domain.Exceptions;
 using Domain.Timings;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -40,10 +42,10 @@ public class MultiSlotSafetyPostgresTests
     public IDisposable? OnChange(Action<Dictionary<string, DatabaseOption>, string?> listener) => null;
   }
 
-  private static MainDbContext NewDb()
+  private static MainDbContext NewDb(params IInterceptor[] interceptors)
   {
     var conn = new NpgsqlConnectionStringBuilder(Conn!);
-    return new MainDbContext(new Monitor(new()
+    var options = new Monitor(new()
     {
       [MainDbContext.Key] = new DatabaseOption
       {
@@ -53,7 +55,129 @@ public class MultiSlotSafetyPostgresTests
         User = conn.Username!,
         Password = conn.Password ?? "",
       },
-    }), NullLoggerFactory.Instance);
+    });
+    return interceptors.Length == 0 ? new MainDbContext(options, NullLoggerFactory.Instance)
+      : new InterceptedDb(options, interceptors);
+  }
+
+  private sealed class InterceptedDb(IOptionsMonitor<Dictionary<string, DatabaseOption>> options,
+    IInterceptor[] interceptors) : MainDbContext(options, NullLoggerFactory.Instance)
+  {
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+      base.OnConfiguring(optionsBuilder);
+      optionsBuilder.AddInterceptors(interceptors);
+    }
+  }
+
+  private sealed class FailCleanup : DbCommandInterceptor
+  {
+    public int Calls;
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+      CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+      if (command.CommandText.Contains("SET \"PassportKey\" = NULL", StringComparison.Ordinal))
+      {
+        this.Calls++;
+        throw new InvalidOperationException("Injected erased-key cleanup failure");
+      }
+      return ValueTask.FromResult(result);
+    }
+  }
+
+  [Fact]
+  public async Task AFailedErasedKeyCleanupStillRechecksAndWithdrawsStaleReadiness()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var erased = await Insert(setup, user, Passport(), Past(), new Seed(T(8), BookStatus.Refunded));
+    await setup.Bookings.Where(x => x.Id == erased).ExecuteUpdateAsync(s => s.SetProperty(x => x.Passenger.PassportNumber, ""));
+    await Insert(setup, user, Passport(), Future(), new Seed(T(8), KeyedBy: OtherKeyer));
+    await SetGuard(true);
+    await setup.MultiSlotSafety.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.PassportBackfillAt, DateTime.UtcNow));
+    try
+    {
+      var failure = new FailCleanup();
+      await using var pod = NewDb(failure);
+      var service = new MultiSlotSafetyService(pod, new FailingStamp(), NullLogger<MultiSlotSafetyService>.Instance);
+      var result = await service.Sweep(Now);
+      failure.Calls.Should().Be(1);
+      result.KeysCleared.Should().Be(0);
+      (await service.State()).PassportBackfillAt.Should().BeNull();
+      (await setup.Bookings.AsNoTracking().SingleAsync(x => x.Id == erased)).PassportKey.Should().NotBeNull();
+    }
+    finally { await SetGuard(false); }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task UserHardDeletionPreservesRetainedAttemptEvidenceAndOrdinaryDeletionStillWorks(bool retained)
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var id = await Insert(setup, user, Passport(), Future(), new Seed(T(8),
+      Options: retained ? [T(8), T(9)] : null));
+    if (retained)
+    {
+      setup.BookingAttemptEvidence.Add(new BookingAttemptEvidenceData
+      {
+        Id = Guid.NewGuid(), BookingId = id, AttemptId = Guid.NewGuid(), Kind = "observed", Train = T(8),
+        BookingNumber = "retained", TicketNumber = "retained", CreatedAt = DateTime.UtcNow, Unreconciled = true,
+      });
+      await setup.SaveChangesAsync();
+    }
+    await using var deleting = NewDb();
+    var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
+    if (retained)
+      Code(result).Should().Be("feature_protected");
+    else
+      result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().Be(retained);
+    (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().Be(retained);
+    (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(retained ? 1 : 0);
+  }
+
+  private sealed class EvidenceAfterDeleteProbe(Guid booking) : DbCommandInterceptor
+  {
+    public bool Inserted;
+    public override async ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command,
+      CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+    {
+      if (!this.Inserted && command.CommandText.Contains("FROM \"BookingAttemptEvidence\"", StringComparison.Ordinal))
+      {
+        // The preflight SELECT already has its statement snapshot. Commit a
+        // separate reporter before the later DELETE reaches its FK check.
+        this.Inserted = true;
+        await using var reporter = NewDb();
+        reporter.BookingAttemptEvidence.Add(new BookingAttemptEvidenceData
+        {
+          Id = Guid.NewGuid(), BookingId = booking, AttemptId = Guid.NewGuid(), Kind = "observed", Train = T(8),
+          BookingNumber = "raced", TicketNumber = "raced", CreatedAt = DateTime.UtcNow, Unreconciled = true,
+        });
+        await reporter.SaveChangesAsync(cancellationToken);
+      }
+      return result;
+    }
+  }
+
+  [Fact]
+  public async Task EvidenceCommittingAfterTheDeletePreflightStillRefusesDeletionAndSurvives()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var id = await Insert(setup, user, Passport(), Future(), new Seed(T(8), Options: [T(8), T(9)]));
+    var race = new EvidenceAfterDeleteProbe(id);
+    await using var deleting = NewDb(race);
+    var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
+    race.Inserted.Should().BeTrue();
+    Code(result).Should().Be("feature_protected");
+    (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
+    (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().BeTrue();
+    (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(1);
   }
 
   // synthetic test secrets only
@@ -770,6 +894,7 @@ public class MultiSlotSafetyPostgresTests
     var live = await Insert(db, user, Passport(), Future(), new Seed(T(8), Options: [T(8), T(9)]));
     var service = new MultiSlotSafetyService(db, Keyer, NullLogger<MultiSlotSafetyService>.Instance);
     var unconfigured = new MultiSlotSafetyService(db, new PassportKeyer(Options.Create(new BookingOption())), NullLogger<MultiSlotSafetyService>.Instance);
+    await SetGuard(false);
     try
     {
       Code((await unconfigured.GuardOn("test", Now))).Should().Be("passport_key_unconfigured");

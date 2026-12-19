@@ -371,7 +371,15 @@ public sealed class MultiSlotSafetyService(
       }
     }
 
-    var cleared = await this.ClearEndedKeys(now, ct);
+    var cleared = 0;
+    try
+    {
+      cleared = await this.ClearEndedKeys(now, ct);
+    }
+    catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+    {
+      logger.LogError(e, "Multi-slot erased-key cleanup failed; retrying next run");
+    }
     var keyed = 0;
     try
     {

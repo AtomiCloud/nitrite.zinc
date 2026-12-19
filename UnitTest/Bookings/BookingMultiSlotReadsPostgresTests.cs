@@ -44,21 +44,18 @@ public class BookingMultiSlotReadsPostgresTests
 
   private static MainDbContext NewDb()
   {
-    var p = Conn!
-      .Split(';', StringSplitOptions.RemoveEmptyEntries)
-      .Select(x => x.Split('=', 2))
-      .ToDictionary(x => x[0].Trim(), x => x[1].Trim(), StringComparer.OrdinalIgnoreCase);
+    var p = new Npgsql.NpgsqlConnectionStringBuilder(Conn!);
     return new MainDbContext(
       new Monitor(
         new Dictionary<string, DatabaseOption>
         {
           [MainDbContext.Key] = new()
           {
-            Host = p["Host"],
-            Port = int.Parse(p["Port"]),
-            Database = p["Database"],
-            User = p["Username"],
-            Password = p.GetValueOrDefault("Password") ?? "",
+            Host = p.Host!,
+            Port = p.Port,
+            Database = p.Database!,
+            User = p.Username!,
+            Password = p.Password ?? "",
           },
         }
       ),
@@ -178,6 +175,7 @@ public class BookingMultiSlotReadsPostgresTests
   {
     await using var db = NewDb();
     var r = await Repo(db).Reserve(TrainDirection.WToJ, date, time, exclude, slotAware, after);
+    r.IsSuccess().Should().BeTrue(r.FailureOrDefault()?.ToString());
     return r.SuccessOrDefault()?.Id;
   }
 

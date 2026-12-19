@@ -357,7 +357,7 @@ public class MultiSlotSubmitPostgresTests : IAsyncLifetime
     (await Blocked(db, user, Line(date, "WALLET", T(8)))).Should().BeFalse();
     // once its departure has passed the old ticket cannot be live on that train any more
     var past = new DateOnly(2020, 1, 1);
-    await Insert(db, user, "GONE", past, new Seed(T(8), BookStatus.Terminated, BookingNo: "B"));
+    await Insert(db, user, "GONE", past, new Seed(T(8), BookStatus.Terminated, BookingNo: "B", Method: PaymentMethod.Wallet));
     (await Blocked(db, user, Line(past, "GONE", T(9), [T(9), T(8)]))).Should().BeFalse();
   }
 
