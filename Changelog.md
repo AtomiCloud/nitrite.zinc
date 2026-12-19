@@ -1,3 +1,10 @@
+## [1.89.4](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.3...v1.89.4) (2026-12-19)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **user:** refuse a blocked hard delete with 409 user_has_records ([#55](https://github.com/AtomiCloud/nitrite.zinc/issues/55)) ([e7357b6](https://github.com/AtomiCloud/nitrite.zinc/commit/e7357b6bd313443b7f3fc49bfce8dba88bdb7eb1))
+
 ## [1.89.3](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.89.2...v1.89.3) (2026-12-19)
 
 
