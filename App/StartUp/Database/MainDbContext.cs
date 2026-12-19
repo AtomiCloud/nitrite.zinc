@@ -196,6 +196,11 @@ public class MainDbContext(
     passenger.HasIndex(x => new { x.UserId, x.PassportNumber }).IsUnique();
 
     var booking = modelBuilder.Entity<BookingData>();
+    // A booking is a money and audit record: it never goes with a deleted
+    // account. The database itself refuses that DELETE, not only the check in
+    // UserRepository.Delete, so a booking committed after the check cannot be
+    // cascaded away either. Forward-only migration KeepBookingsOnUserDelete.
+    booking.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
     // every pre-card booking is a wallet booking
     booking.Property(x => x.PaymentMethod).HasDefaultValue((byte)0);
     booking.HasIndex(x => x.SubmissionId);
@@ -229,8 +234,9 @@ public class MainDbContext(
     var ktmbTicket = modelBuilder.Entity<KtmbTicketData>();
     ktmbTicket.HasIndex(x => new { x.BookingNumber, x.TicketNumber, x.BookingId }).IsUnique();
     ktmbTicket.HasIndex(x => x.BookingId);
-    // Ownership follows permitted booking/user deletion. Retained attempt
-    // evidence below separately protects its booking from hard deletion.
+    // Ownership follows permitted booking deletion (a booking never goes with
+    // a deleted account). Retained attempt evidence below separately protects
+    // its booking from hard deletion.
     ktmbTicket.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Cascade);
     var evidence = modelBuilder.Entity<BookingAttemptEvidenceData>();
     evidence.HasIndex(x => new { x.BookingId, x.AttemptId });
@@ -238,8 +244,9 @@ public class MainDbContext(
       .HasIndex(x => x.BookingId)
       .HasFilter("\"Unreconciled\"")
       .HasDatabaseName("IX_BookingAttemptEvidence_Unreconciled");
-    // User hard deletion returns feature_protected; personal-data erasure
-    // remains available without removing append-only attempt evidence.
+    // A booking with attempt evidence is never hard-deleted: the evidence is
+    // append-only, and this foreign key keeps the booking it refers to.
+    // Personal-data erasure stays available without removing the evidence.
     evidence.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
 
     var submission = modelBuilder.Entity<BookingSubmissionData>();
