@@ -61,6 +61,7 @@ New nullable columns on `Bookings`:
 | `LastSlotTime`             | `time without time zone`   | `max(SlotOptions)`, stored at submit so SQL can find the booking's eligibility deadline. NULL for a normal booking.                                               |
 | `PartyId`                  | `uuid` → `BookingParties`  | Passengers of one submit who must travel on the same train (§7). NULL = independent.                                                                              |
 | `BuyAttemptId`             | `uuid`                     | New id for every Pending → Buying of a multi-slot/party booking (card: equals the charge id). Returned as `paymentAttemptId`.                                     |
+| `PassportKey`              | `bytea`                    | HMAC of the normalized passport, kept through erasure until protection ends (§4.3).                                                                               |
 | `PayStartedAt`, `PayToken` | `timestamptz`, `uuid`      | Set by `machine/paying` for the current attempt (§4.4); cleared only by `pay-not-sent` with the same token. NULL = Pay not begun.                                 |
 | `FenceResolvedAt`          | `timestamptz`              | Set only by the fence sweep once the **latest requested departure** (`LastSlotTime`, else `Time`, immutable; never the pin) has passed (§4.4). Never set by hand. |
 
@@ -152,18 +153,31 @@ IS NULL` (old tin never sees the new rows). With `slotAware=true`: `Accepts(x, t
   (re-checked again at `paying`), else 409 `slot_not_acceptable`, or
   `party_pinned` when the party is pinned to another time. Nothing moves.
 - **Same passport, any account (feature rows):** submit only checks the caller's own account (privacy rule: a quote
-  never reveals another account's bookings). So at `buying` of a feature row, zinc additionally refuses (409
-  `passenger_busy`, a hand-off code, never shown to customers) when **any** other booking of the same passport, date
-  and direction — any account — is in `Buying`, `Recovering` or `RequireManualIntervention`, holds a ticket on an
-  overlapping time, or has an unresolved fence on one. The same check guards `buying` of an ordinary row against a
-  feature row of that passport. So two attempts for one passport and overlapping trains are never in flight at once,
-  and a ticket can never be adopted by the wrong booking. Two accounts holding tickets on **different, non-overlapping**
-  trains stays possible, exactly as today.
-- **Ticket ownership is unique:** a unique index on (`BookingNumber`, `TicketNumber`) across all bookings and
-  evidence makes a second attach of the same KTMB ticket fail atomically before any settlement (capture).
+  never reveals another account's bookings). So every `buying` of a feature row, and every `buying` of an ordinary
+  row whose passport has a live feature row, takes a **passport lock** — a transaction advisory lock on
+  hash(`PassportKey`, date, direction) — in the one lock order **user → party → passport → booking**, then re-reads
+  with a fresh snapshot (read committed, like submit-lines' slot locks) and refuses (409 `passenger_busy`, a hand-off
+  code, never shown to customers) when **any** other booking of that passport, date and direction — any account — on
+  an overlapping time:
+  - is `Buying`, `Recovering` or `RequireManualIntervention`, or holds a ticket, or has an unresolved fence; or
+  - is an **ordinary** row without a booking number that ever entered `Buying` (`LastBuyingAt` set) — in any
+    status, incl. recycled `Pending` and ended rows — while its departure has not passed (an ordinary row has no
+    fence, so a reverted ordinary attempt may still have a Pay in flight).
+    Two concurrent claims for one passport therefore serialize on the passport lock, and a ticket can never be adopted by
+    the wrong booking. Two accounts holding tickets on **different, non-overlapping** trains stays possible, as today.
+- **`PassportKey`** = a keyed hash (HMAC, server secret) of the normalized passport number, stored on every booking at
+  submit. Erasure blanks the passport but keeps `PassportKey` until the booking's protection ends (latest requested
+  departure passed and no unresolved fence), then a sweep clears it. The guard and the passport lock use only
+  `PassportKey`, so erasure cannot open a hole.
+- **Ticket ownership is one table:** `KtmbTickets(BookingNumber, TicketNumber) PK, BookingId, AttemptId,
+CreatedAt`. Completion and `verified` evidence **claim** the row (insert, or confirm the same owner) in the same
+  transaction, before any capture; a second owner fails atomically. Evidence and completion by the same owner coexist.
+  The migration backfills it from `Completed`/`Terminated` bookings; pre-existing duplicates (if any) are logged and
+  left unclaimed, and a feature completion against an unclaimed duplicate is refused for staff to resolve.
 - Not `Pending` any more (taken on another time) → 409 `booking_not_pending` **for feature rows only**; an ordinary
   row keeps today's generic 409, so tin keeps releasing the seat for it exactly as today.
-- Lock order for every transition of a party booking: **user row → party row (`FOR UPDATE`) → booking row**. The wallet
+- Lock order for every transition of a party or feature booking: **user row → party row (`FOR UPDATE`) → passport
+  lock → booking row**. The wallet
   path does the check and the `Time = time` + Pending → Buying write in one transaction. The card path checks in
   `Open` and **re-checks in `AuthorizeAndStartBuying`** under the same locks; a lost race (booking taken, or party
   pinned elsewhere) takes the existing "booking changed" branch, which voids the authorisation
@@ -295,8 +309,7 @@ Runbook (in the zinc PR's docs):
    feature row can exist).
 2. Deploy tin; `buyer.slotAware: true`; confirm tin logs "slot-aware mode on" (capabilities seen).
 3. Set `SlotAwareBuyerConfirmed`, then the two flags.
-4. Rolling back tin or zinc: flags off, wait until no feature row is active (`GET Booking?multiSlot=true&active=true`
-   is empty), then roll back.
+4. Rolling back tin or zinc: flags off, wait until `GET Booking/admin/multi-slot-drain` is empty — it lists feature rows (multi-slot **or** party-only) that are active, hold an unresolved fence, carry unreconciled stale proof, or are `Terminated` without a confirmed cancellation — then roll back.
 
 ## 5. Tin changes
 
@@ -394,7 +407,7 @@ What it needs, and why it is not in this build:
   says "none of 08:30, 09:00, 09:30 freed up".
 - **Copy:** new keys under `purchaseFlow.multiSlot.*`, `bookings.slots.*` in `{en,ms,zh}.json`, added to
   `CUSTOMER_NAMESPACES`; catalog integrity/ICU tests cover them.
-- Gate: shown only when `Payment/features.multiSlot` is true (admins see it as today's flags allow).
+- Gate: the **pick-times UI** (creating a multi-time booking) shows only when `Payment/features.multiSlot` is true. Existing multi-time bookings always render from their own fields, whatever the flags.
 
 ## 9. Cancellation, termination, admin
 
@@ -456,9 +469,15 @@ What it needs, and why it is not in this build:
 - flags off: `Payment/features` JSON byte-identical to today.
 - **cross-account:** a feature `buying` while another account's booking of the same passport is Buying / Recovering /
   RMI / ticketed / fenced on an overlapping time → 409 `passenger_busy`, nothing moves; same for an ordinary `buying`
-  against such a feature row; a second attach of the same KTMB booking+ticket numbers fails (unique index).
+  against such a feature row.
 - recoverer completes from zinc's `verified` evidence after a crash before parking; Redis-only link without grant
   token → parked.
+- **passport lock:** two accounts, same passport, identical options, two connections `buying` 08:30 and 09:00 at
+  once → exactly one Buying, the other `passenger_busy` (200 runs); an ordinary row reverted by helium while its Pay
+  may be in flight (LastBuyingAt set, no booking number) blocks a feature claim on an overlapping time until departure;
+  erasure of a fenced/completed row keeps `PassportKey` and the guard still holds.
+- ticket ownership: second owner of the same KTMB booking+ticket refused before capture; owner's evidence + completion
+  coexist; backfill leaves pre-existing duplicates unclaimed.
 - attempt ids: every machine transition of a feature row without the current `BuyAttemptId` → 409 `stale`.
 - CDC: pin change and revert each add one CDC event.
 - deadline: `RefundList` uses pin / `LastSlotTime`; `Refund` re-checks under lock (pin set between list and refund).
