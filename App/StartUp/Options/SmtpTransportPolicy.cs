@@ -36,6 +36,7 @@ public static class SmtpTransportPolicy
   // so the raw section is checked too. Unset (no value, no children) is valid.
   public static string? RelayLandscapesRawShape(IConfigurationSection section)
   {
+    // an empty value (a bare or quoted-empty YAML scalar, or an empty env var) is "unset": the narrow default
     if (!string.IsNullOrEmpty(section.Value))
       return "App:SmtpRelayLandscapes must be a list, not a single value (use App:SmtpRelayLandscapes:0)";
     var children = section.GetChildren().ToArray();

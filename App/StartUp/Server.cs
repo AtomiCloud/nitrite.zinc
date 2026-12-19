@@ -205,7 +205,8 @@ public class Server(
     var webapp = builder.Build();
 
     if (app.CurrentValue.GenerateConfig)
-      File.WriteAllText("Config/schema.json", Utils.OptionSchema.ActualSchema.ToJson());
+      lock (Utils.OptionSchemaGate)
+        File.WriteAllText("Config/schema.json", Utils.OptionSchema.ActualSchema.ToJson());
 
     switch (app.CurrentValue.Mode)
     {
