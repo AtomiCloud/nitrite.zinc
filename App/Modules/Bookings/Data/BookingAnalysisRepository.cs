@@ -157,6 +157,13 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
   }
 
   // month-bucketed internal-fee ledger sums
+  private sealed class MonthSumDto
+  {
+    public DateOnly Month { get; set; }
+
+    public decimal Sum { get; set; }
+  }
+
   private sealed class LedgerMonthDto
   {
     public DateOnly Month { get; set; }
@@ -359,16 +366,30 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
 
       // a PayNow boost is paid inside the QR, not through the PriorityFee ledger: it is earned when the booking ends
       // with its ticket bought (Completed, or Terminated: the termination refund never returns the boost)
-      var payNowMethod = (byte)PaymentMethod.PayNow;
-      var payNowBoosts = await db
-        .Bookings.Where(b =>
-          b.PaymentMethod == payNowMethod
-          && b.Priority
-          && (b.Status == (byte)BookStatus.Completed || b.Status == (byte)BookStatus.Terminated)
-          && b.CompletedAt >= afterUtc
-          && b.CompletedAt < beforeUtc
+      // grouped per SGT month of the booking's end, like the ledger rows, so the range summary and the monthly
+      // rollup agree
+      var payNowMethod = (short)PaymentMethod.PayNow;
+      var boostCompleted = (short)BookStatus.Completed;
+      var boostTerminated = (short)BookStatus.Terminated;
+      var payNowBoostMonths = await db
+        .Database.SqlQuery<MonthSumDto>(
+          $"""
+          SELECT
+            CAST(date_trunc(
+              'month', b."CompletedAt" AT TIME ZONE 'UTC' + INTERVAL '8 hours'
+            ) AS date) AS "Month",
+            SUM(COALESCE(b."PriorityFee", 0)) AS "Sum"
+          FROM "Bookings" b
+          WHERE b."PaymentMethod" = {payNowMethod}
+            AND b."Priority"
+            AND b."Status" IN ({boostCompleted}, {boostTerminated})
+            AND b."CompletedAt" >= {afterUtc}
+            AND b."CompletedAt" < {beforeUtc}
+          GROUP BY 1
+          """
         )
-        .SumAsync(b => (decimal?)b.PriorityFee);
+        .ToArrayAsync();
+      var payNowBoosts = payNowBoostMonths.Sum(x => x.Sum);
 
       decimal LedgerSum(TransactionType type, string? to = null) =>
         ledgerMonths
@@ -382,7 +403,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         PriorityFeesCharged = LedgerSum(
           TransactionType.PriorityFee,
           Accounts.PriorityFee.DisplayName
-        ) + (payNowBoosts ?? 0m),
+        ) + payNowBoosts,
         PriorityFeesRefunded = LedgerSum(
           TransactionType.PriorityFee,
           Accounts.Usable.DisplayName
@@ -416,6 +437,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       var external = gatewayMonths
         .Select(x => BookingAnalysisCalculator.MonthKey(x.Month))
         .Concat(ledgerMonths.Select(x => BookingAnalysisCalculator.MonthKey(x.Month)))
+        .Concat(payNowBoostMonths.Select(x => BookingAnalysisCalculator.MonthKey(x.Month)))
         .Distinct()
         .ToDictionary(
           m => m,
@@ -444,7 +466,8 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
                 MonthLedger(TransactionType.DepositFee)
                 + MonthLedger(TransactionType.WithdrawFee)
                 + MonthLedger(TransactionType.PriorityFee, Accounts.PriorityFee.DisplayName)
-                - MonthLedger(TransactionType.PriorityFee, Accounts.Usable.DisplayName),
+                - MonthLedger(TransactionType.PriorityFee, Accounts.Usable.DisplayName)
+                + payNowBoostMonths.Where(x => BookingAnalysisCalculator.MonthKey(x.Month) == m).Sum(x => x.Sum),
             };
           }
         );
@@ -918,10 +941,14 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
             CAST(0 AS int) AS "CompletedWithActual",
             CAST(COUNT(*) AS int) AS "TerminatedCount",
             SUM(
-              t."Amount"
-              + CASE
-                WHEN b."Priority" AND COALESCE(b."PriorityFee", 0) > 0 THEN b."PriorityFee"
-                ELSE 0
+              CASE
+                -- a PayNow booking collected exactly its whole-cent share of the QR charge
+                WHEN b."PaymentMethod" = 2 AND b."PayNowShare" IS NOT NULL THEN b."PayNowShare"
+                ELSE t."Amount"
+                  + CASE
+                    WHEN b."Priority" AND COALESCE(b."PriorityFee", 0) > 0 THEN b."PriorityFee"
+                    ELSE 0
+                  END
               END
             ) AS "TerminatedCollected",
             CAST(0 AS numeric) AS "TerminationRefunds",

@@ -349,4 +349,28 @@ public class PayNowPostgresTests
     (await bookings.Cancel(user, boosted.Id)).IsSuccess().Should().BeTrue();
     (await orders.ForBooking(boosted.Id)).Get()!.Amount.Should().Be(12.35m);
   }
+
+  [Fact]
+  public async Task A_PayNow_boost_is_priority_revenue_in_the_range_AND_its_month()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var date = Slot();
+    var request = new BookingSubmitRequest([Line(date, "PN456", true)], "12");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    // completed in a month nothing else in the shared test database ends in
+    var month = new DateOnly(2150, 1, 1).AddMonths(Random.Shared.Next(0, 600));
+    var completedAt = new DateTime(month.Year, month.Month, 10, 4, 0, 0, DateTimeKind.Utc);
+    await db.Bookings.Where(b => b.SubmissionId == made.OrderId).ExecuteUpdateAsync(u => u
+      .SetProperty(b => b.Status, (byte)BookStatus.Completed)
+      .SetProperty(b => b.CompletedAt, completedAt));
+
+    var repo = new BookingAnalysisRepository(NewDb(), NullLogger<BookingAnalysisRepository>.Instance);
+    var a = (await repo.Analyze(new BookingAnalysisQuery { After = month, Before = month.AddMonths(1).AddDays(-1) })).Get();
+
+    a.Summary.InternalFees.Priority.Should().Be(2m);
+    a.Monthly.Should().ContainSingle().Which.InternalFees.Should().Be(2m);
+  }
 }
