@@ -1,3 +1,12 @@
+## [1.89.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.88.0...v1.89.0) (2026-12-19)
+
+
+### ✨ Features ✨
+
+* **payment:** GET Payment/features reports multiTripSubmit (cart gate) ([#44](https://github.com/AtomiCloud/nitrite.zinc/issues/44)) ([5d39f7e](https://github.com/AtomiCloud/nitrite.zinc/commit/5d39f7e1f9f0e4fed0cb8f9dd86df66a648bd978))
+* **booking:** multi-slot booking (one booking, up to 3 same-day times) ([#51](https://github.com/AtomiCloud/nitrite.zinc/issues/51)) ([90b4280](https://github.com/AtomiCloud/nitrite.zinc/commit/90b4280884e0d12ad547ccdad32e5f216185217f))
+* **paynow:** send PayNow booking refunds by PayNow transfer, with refund emails ([#50](https://github.com/AtomiCloud/nitrite.zinc/issues/50)) ([cf4a2e7](https://github.com/AtomiCloud/nitrite.zinc/commit/cf4a2e7b1de7b1dc4c41e5f9ea04a92cc88e528e))
+
 ## [1.88.0](https://github.com/AtomiCloud/nitrite.zinc/compare/v1.87.0...v1.88.0) (2026-12-19)
 
 
