@@ -36,8 +36,13 @@ public static class AirwallexEndpointPolicy
       return "HttpClient:Airwallex is required when Payment:Airwallex:Enabled";
     if (!SameOrigin(a.BaseAddress, client.BaseAddress))
       return "Payment:Airwallex:BaseAddress must equal HttpClient:Airwallex:BaseAddress (the endpoint adapters call)";
-    if (!string.Equals(a.TargetLandscape, landscape, StringComparison.OrdinalIgnoreCase))
-      return $"Payment:Airwallex:TargetLandscape must equal App:Landscape ('{landscape}'): the binding must be target-owned";
+    // unset/empty follows App:Landscape (so a landscape change needs no extra config); an explicit value
+    // must still equal it, so a wrong value keeps failing closed
+    if (
+      !string.IsNullOrEmpty(a.TargetLandscape)
+      && !string.Equals(a.TargetLandscape, landscape, StringComparison.OrdinalIgnoreCase)
+    )
+      return $"Payment:Airwallex:TargetLandscape must equal App:Landscape ('{landscape}') or be left unset: the binding must be target-owned";
     if (a.AllowLive && !LandscapePolicy.IsServing(landscape))
       return $"Payment:Airwallex:AllowLive is only valid in a serving landscape ('{landscape}' is not)";
     switch (a.Binding)

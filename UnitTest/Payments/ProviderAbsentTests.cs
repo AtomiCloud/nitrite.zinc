@@ -141,7 +141,8 @@ public class AirwallexEndpointPolicyTests
       // the binding must be target-owned
       { Demo, Demo, "sandbox", "raichu", false, "pichu", false },
       { Demo, Demo, "", "pichu", false, "pichu", false },
-      { Demo, Demo, "sandbox", "", false, "pichu", false },
+      // an unset target follows App:Landscape (ProviderAbsentTests.Unset_target_follows_the_landscape pins the rest)
+      { Demo, Demo, "sandbox", "", false, "pichu", true },
       // binding kind must match the endpoint actually called
       { Demo, Demo, "fixture", "pichu", false, "pichu", false },
       { Fixture, Fixture, "sandbox", "local", false, "local", false },
@@ -164,6 +165,62 @@ public class AirwallexEndpointPolicyTests
     (AirwallexEndpointPolicy.Violation(Payment(pay, binding, target, true, live), Clients(client), landscape) is null)
       .Should()
       .Be(ok);
+  }
+
+  // TargetLandscape unset/empty/null follows App:Landscape; every other fence is unchanged
+  [Theory]
+  [InlineData("")]
+  [InlineData(null)]
+  public void Unset_target_follows_the_landscape(string? unset)
+  {
+    PaymentOption P(string address, string binding, bool live = false) => Payment(address, binding, unset!, true, live);
+    bool Ok(PaymentOption p, string client, string landscape) =>
+      AirwallexEndpointPolicy.Violation(p, Clients(client), landscape) is null;
+
+    // any landscape, with no TargetLandscape at all
+    foreach (var l in new[] { "pichu", "pikachu", "tauros", "lapras", "raichu" })
+      Ok(P(Demo, "sandbox"), Demo, l).Should().BeTrue(l);
+    Ok(P(Fixture, "fixture"), Fixture, "local").Should().BeTrue();
+    Ok(P(Live, "live", live: true), Live, "raichu").Should().BeTrue();
+
+    // binding / endpoint / live fences are untouched by an unset target
+    Ok(P(Live, "live", live: false), Live, "raichu").Should().BeFalse();
+    Ok(P(Live, "live", live: true), Live, "pikachu").Should().BeFalse();
+    Ok(P(Demo, "sandbox", live: true), Demo, "pikachu").Should().BeFalse();
+    Ok(P(Fixture, "fixture"), Fixture, "pikachu").Should().BeFalse();
+    Ok(P(Demo, "fixture"), Demo, "pichu").Should().BeFalse();
+    Ok(P(Demo, ""), Demo, "pichu").Should().BeFalse();
+    Ok(P(Demo, "sandbox"), Live, "pichu").Should().BeFalse();
+    AirwallexEndpointPolicy.Violation(P(Demo, "sandbox"), new Dictionary<string, HttpClientOption>(), "pichu")
+      .Should().NotBeNull();
+  }
+
+  [Theory]
+  [InlineData("pikachu", "pikachu", true)]
+  [InlineData("PIKACHU", "pikachu", true)]
+  [InlineData("raichu", "pikachu", false)]
+  [InlineData("pichu", "pikachu", false)]
+  [InlineData(" ", "pikachu", false)]
+  [InlineData("pikachu ", "pikachu", false)]
+  public void An_explicit_target_must_still_equal_the_landscape(string target, string landscape, bool ok)
+  {
+    (AirwallexEndpointPolicy.Violation(Payment(Demo, "sandbox", target), Clients(Demo), landscape) is null)
+      .Should().Be(ok);
+  }
+
+  [Fact]
+  public void Default_is_empty_and_no_checked_in_profile_pins_a_foreign_target()
+  {
+    new AirwallexOption().TargetLandscape.Should().BeEmpty();
+    var dir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config");
+    foreach (var file in Directory.GetFiles(dir, "settings*.yaml"))
+    {
+      var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddYamlFile(file).Build();
+      // a profile either leaves it unset or pins it to its OWN landscape (what the policy accepts)
+      var target = cfg["Payment:Airwallex:TargetLandscape"];
+      (string.IsNullOrEmpty(target) || string.Equals(target, cfg["App:Landscape"], StringComparison.OrdinalIgnoreCase))
+        .Should().BeTrue(Path.GetFileName(file));
+    }
   }
 
   [Fact]
