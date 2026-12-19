@@ -13,7 +13,8 @@ public static class BookingEmailPolicy
         or BookingEmailNotificationType.CardDeclined
         or BookingEmailNotificationType.CardRefundSent
         // money was taken: the receipt is transactional
-        or BookingEmailNotificationType.PayNowReceipt;
+        or BookingEmailNotificationType.PayNowReceipt
+        or BookingEmailNotificationType.PayNowRefundSent;
 
   // Only a VERIFIED address is ever mailed (the identity provider verifies the address with a code).
   // This holds for every type, including the always-sent transactional ones: null (never reported)

@@ -1296,8 +1296,18 @@ namespace App.Migrations
                     b.Property<int>("Generation")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ManualReference")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("PayableAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("PayeeLegalName")
                         .IsRequired()
@@ -1311,6 +1321,9 @@ namespace App.Migrations
 
                     b.Property<byte>("Reason")
                         .HasColumnType("smallint");
+
+                    b.Property<DateTime?>("SettledAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<byte>("Status")
                         .HasColumnType("smallint");

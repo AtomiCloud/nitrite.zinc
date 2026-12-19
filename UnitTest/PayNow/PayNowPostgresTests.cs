@@ -373,4 +373,56 @@ public class PayNowPostgresTests
     a.Summary.InternalFees.Priority.Should().Be(2m);
     a.Monthly.Should().ContainSingle().Which.InternalFees.Should().Be(2m);
   }
+
+  [Fact]
+  public async Task Refund_rows_move_only_from_the_state_and_generation_the_sender_saw()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, bookings) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot())], "10");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    await orders.ActivateBookings(made.OrderId);
+    db.ChangeTracker.Clear();
+    var id = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == made.OrderId)).Id;
+    (await bookings.Cancel(user, id)).IsSuccess().Should().BeTrue();
+
+    var repo = new PayNowRefundRepository(NewDb(), TimeProvider.System, NullLogger<PayNowRefundRepository>.Instance);
+    var r = (await orders.ForBooking(id)).Get()!;
+    r.PayableAt.Should().NotBeNull("a cancelled booking's refund is payable at once");
+    (await repo.ListSendable(DateTime.UtcNow.AddSeconds(1), 50)).Get().Should().Contain(x => x.Id == r.Id);
+
+    (await repo.BeginAttempt(r.Id, 0, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeTrue();
+    (await repo.BeginAttempt(r.Id, 0, DateTime.UtcNow.AddMinutes(5))).Get().Should().BeFalse("backing off");
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.InFlight, transferId: "tr_1")).Get().Should().BeTrue();
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.InFlight)).Get().Should().BeFalse("already moved");
+    (await repo.Move(r.Id, PayNowRefundStatus.InFlight, 0, PayNowRefundStatus.Due, failure: "payout_failed",
+      nextGeneration: true)).Get().Should().BeTrue();
+    var now = (await repo.Get(r.Id)).Get()!;
+    now.Generation.Should().Be(1);
+    now.Attempts.Should().Be(0);
+    now.TransferId.Should().BeNull();
+    now.RequestId.Should().Be($"ssp_{r.Id:N}_1");
+    (await repo.Move(r.Id, PayNowRefundStatus.Due, 0, PayNowRefundStatus.ManuallyPaid)).Get().Should()
+      .BeFalse("a stale generation never moves it");
+  }
+
+  [Fact]
+  public async Task A_terminated_PayNow_refund_becomes_payable_only_when_KTMB_confirms()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot())], "10");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, () => Ok(Payee), TimeSpan.FromMinutes(10), "SGD")).Get();
+    var id = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == made.OrderId)).Id;
+    (await orders.Owe(id, 7m, PayNowRefundReason.Terminated)).Get()!.PayableAt.Should().BeNull();
+
+    var repo = new PayNowRefundRepository(NewDb(), TimeProvider.System, NullLogger<PayNowRefundRepository>.Instance);
+    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), 50)).Get().Should().NotContain(x => x.BookingId == id);
+    (await repo.MakePayable(id, DateTime.UtcNow)).Get()!.PayableAt.Should().NotBeNull();
+    (await repo.ListSendable(DateTime.UtcNow.AddMinutes(1), 50)).Get().Should().Contain(x => x.BookingId == id);
+  }
 }

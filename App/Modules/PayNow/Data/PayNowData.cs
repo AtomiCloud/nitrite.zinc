@@ -110,6 +110,19 @@ public class PayNowRefundData
 
   public DateTime? EmailSentAt { get; set; }
 
+  // when the refund may be sent: at once for a booking that never got a ticket; for a Terminated one, when KTMB
+  // confirmed the cancellation. null = not yet payable.
+  public DateTime? PayableAt { get; set; }
+
+  // back-off: the sender leaves it alone until then
+  public DateTime? NextAttemptAt { get; set; }
+
+  public DateTime? SettledAt { get; set; }
+
+  // admin "paid by hand": the bank reference of that payment
+  [MaxLength(128)]
+  public string? ManualReference { get; set; }
+
   public DateTime CreatedAt { get; set; }
 
   public DateTime UpdatedAt { get; set; }

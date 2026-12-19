@@ -20,7 +20,8 @@ public class AirwallexWebhookService(
   ILogger<AirwallexWebhookService> logger,
   Domain.Card.ICardSettlement? cardSettlement = null,
   Domain.Card.ICardRefunds? cardRefunds = null,
-  Domain.PayNow.IPayNowOrderService? payNowOrders = null
+  Domain.PayNow.IPayNowOrderService? payNowOrders = null,
+  Domain.PayNow.IPayNowRefundService? payNowRefunds = null
 )
 {
   // Entry point for the HTTP endpoint: the signature is checked against the
@@ -233,6 +234,10 @@ public class AirwallexWebhookService(
     // that parses as a GUID is ever looked up, and the withdrawal repository logs that lookup like any withdrawal read
     // (a parsed GUID, never free text); the key names are the provider's, bounded in depth and length
     logger.LogInformation("Airwallex payout event '{Name}' routed to {Route}: keys [{Layout}]", evt.Name, WebhookRoute.PayoutTransfer, shape.Layout);
+
+    // a PayNow booking refund ("ssp_"): a poke for that refund only (the payout is re-read from the gateway)
+    if (payNowRefunds != null && Domain.PayNow.PayNowRefundService.RefundId(requestId) != null)
+      return await payNowRefunds.OnPayoutEvent(requestId!);
 
     // a request id of ours is only a hint of WHICH withdrawal to look at: Poke is PayNow-only, so a missing, foreign
     // or non-PayNow (card refund) target falls back to the bounded open-payout recheck like a body naming nothing

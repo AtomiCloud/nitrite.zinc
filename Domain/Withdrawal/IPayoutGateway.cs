@@ -15,6 +15,9 @@ public record PayoutRequest
 
   // the payee's legal name (the gateway requires an account name); null = a neutral placeholder
   public string? LegalName { get; init; }
+
+  // what the payee's bank shows; null = "<brand> Withdrawal"
+  public string? Reference { get; init; }
 }
 
 // Confirmation of a created payout; Id is the gateway's transfer identifier and

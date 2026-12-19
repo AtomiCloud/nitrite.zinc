@@ -212,6 +212,10 @@ public record PayNowRefund
   public string? FailureReason { get; init; }
   public int Attempts { get; init; }
   public DateTime? EmailSentAt { get; init; }
+  public DateTime? PayableAt { get; init; }
+  public DateTime? NextAttemptAt { get; init; }
+  public DateTime? SettledAt { get; init; }
+  public string? ManualReference { get; init; }
   public DateTime CreatedAt { get; init; }
   public DateTime UpdatedAt { get; init; }
 

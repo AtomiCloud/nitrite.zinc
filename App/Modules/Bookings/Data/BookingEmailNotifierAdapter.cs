@@ -205,6 +205,26 @@ public class BookingEmailNotifierAdapter(
           priorityFee = l.PriorityFee.ToString("0.00"),
         }).ToArray(),
       }),
+      BookingEmailNotificationType.PayNowRefundSent when request.PayNowRefund is { } refund => emailRenderer.RenderEmail("paynow-refund-sent", new
+      {
+        baseUrl = o.SiteUrl,
+        brandName = o.Name,
+        logoUrl = o.LogoUrl,
+        tagline = o.Tagline,
+        whatsappUrl = o.WhatsAppUrl,
+        telegramUrl = o.TelegramUrl,
+        supportEmail = o.SupportEmail,
+        userName = request.User.Record.Username.CapitalizeUsername(),
+        userEmail = request.User.Record.Email,
+        bookingId = request.Booking.Id,
+        direction = request.Booking.Record.Direction == TrainDirection.JToW ? "Johor Bahru → Singapore" : "Singapore → Johor Bahru",
+        bookingDate = request.Booking.Record.Date.ToString("ddd, MMM dd yyyy"),
+        bookingTime = request.Booking.Record.Time.ToString("HH:mm"),
+        reason = Domain.PayNow.PayNowRefundReasons.Sentence(refund.Reason),
+        refundAmount = refund.Amount.ToString("0.00"),
+        payeePhone = refund.PayeePhoneMasked,
+        refundDate = refund.SentAt.AddHours(8).ToString("ddd, MMM dd yyyy"),
+      }),
       _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
     };
 
@@ -223,6 +243,7 @@ public class BookingEmailNotifierAdapter(
         BookingEmailNotificationType.CardRefundSent => $"{o.Name} - Your refund is on its way",
         BookingEmailNotificationType.CardDeclined => $"Your card was declined: your {o.Name} booking is paused",
         BookingEmailNotificationType.PayNowReceipt => $"{o.Name} - PayNow receipt",
+        BookingEmailNotificationType.PayNowRefundSent => $"{o.Name} - Your PayNow refund was sent",
         _ => throw new ArgumentOutOfRangeException(nameof(request.Type), request.Type, null)
       };
       return (subject, x);

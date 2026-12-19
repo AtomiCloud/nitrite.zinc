@@ -1,0 +1,69 @@
+---
+title: 'PayNow refunds'
+description: 'What a PayNow-paid booking is owed back is sent by PayNow transfer to the payer, with a refund email'
+date: 2026-12-19
+status: stable
+tags: [payment, paynow, refund, payout, airwallex]
+concepts:
+  - ../concepts/payment-gateway.mdx
+algorithms: []
+surfaces:
+  - ../surfaces/payment-endpoints.mdx
+  - ../surfaces/webhook.mdx
+---
+
+A PayNow order is paid up front (see [PayNow orders](./paynow-orders.mdx)). Each booking that ends without a ticket has **one** `PayNowRefunds` row. This page is how that money goes back: an Airwallex **payout** (transfer) to the payer's PayNow mobile, in the payer's legal name.
+
+Code: `Domain/PayNow/Refunds.cs` (`PayNowRefundService`), `App/Modules/PayNow/Data/PayNowRefundRepository.cs`, `App/Modules/PayNow/PayNowRefundWorker.cs`.
+
+## Switches
+
+| Setting                            | Default | Effect                                                                                  |
+| ---------------------------------- | ------- | --------------------------------------------------------------------------------------- |
+| `Payment:PayNow:Enabled`           | false   | The worker runs at all.                                                                 |
+| `Payment:PayNow:AutoRefundEnabled` | false   | Due refunds are SENT automatically. Off: they wait for an admin (retry / paid by hand). |
+
+A payout that already left is always followed to its end, whatever `AutoRefundEnabled` says.
+
+## When a refund is payable
+
+| Booking ends                          | Payable                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------- |
+| Cancelled, Refunded, Duplicate        | at once                                                                          |
+| Order `LatePaid`                      | at once                                                                          |
+| Terminated (ticket cancelled at KTMB) | when tin reports KTMB **confirmed** the cancellation (`ConfirmKtmbCancellation`) |
+
+## States
+
+```
+Due --payout created--> InFlight --gateway: paid--> Settled (+ email)
+                               \--gateway: failed--> Due, next request id   (3rd failure: RequireManualIntervention)
+Due / Failed / RequireManualIntervention --admin "paid by hand"--> ManuallyPaid (+ email)
+```
+
+- Request id: `ssp_<refundId>` (generation 0), then `ssp_<refundId>_1`, `_2`. A new id is minted **only** after Airwallex itself says the previous payout failed. A create that timed out is resolved by reading the payout by its request id: found = `InFlight`, not found = stays `Due` and is retried with the **same** id. So a refund is never paid twice.
+- A refund with no payee (the account was erased) or 10 unresolved create attempts is parked (`RequireManualIntervention`).
+- The bank shows the reference "SnatcherSeal Refund".
+
+## Webhook and worker
+
+- `payout.transfer.*` with a request id starting `ssp_` is a poke for that refund: the payout is read from Airwallex. The body is never trusted.
+- The worker (every 30 s) sends due refunds (when `AutoRefundEnabled`), re-reads payouts in flight, and sends refund emails that did not go out.
+
+## Email
+
+One **"Your PayNow refund was sent"** email per refund, when it is `Settled` or `ManuallyPaid`. It says why (one sentence per reason), how much, and the masked PayNow number. It is transactional (sent even with booking emails off), to a verified address only.
+
+## Admin endpoints
+
+| Endpoint                                              | Does                                                                                                                                                       |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET Booking/paynow-refunds?status&userId&limit&skip` | List refunds. The payee is always masked; reveal it through the audited PII reveal.                                                                        |
+| `POST Booking/paynow-refunds/{id}/retry`              | Send again, to the customer's **current** PayNow details. Reads the old payout first: alive = follow it; failed = next request id; never landed = same id. |
+| `POST Booking/paynow-refunds/{id}/manual-paid`        | Body `{ "reference": "<bank ref>" }`. Refused (`409 payout_alive`) while a payout of ours is alive at Airwallex.                                           |
+
+Errors: `409 refund_not_retryable`, `409 refund_not_open`, `409 payout_alive`, `409 refund_moved`, `400 invalid_reference`, `502 payout_unavailable`.
+
+## Fees
+
+SnatcherSeal absorbs the Airwallex payout fee: the customer receives the full amount owed.

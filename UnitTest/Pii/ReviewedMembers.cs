@@ -46,6 +46,14 @@ internal static class ReviewedMembers
     "WithdrawalRefundRes.AcquirerReferenceNumber",
     "WithdrawalRefundRes.GatewayStatus",
     "WithdrawalRefundRes.LastError",
+    // admin-only PayNow refund list: the payee is masked in the mapper (PiiMask.Name / Phone) for every viewer; the
+    // failure is a code of ours; the manual reference is the bank reference an admin typed for their own payment
+    "PayNowRefundRes.PayeeNameMasked",
+    "PayNowRefundRes.PayeePhoneMasked",
+    "PayNowRefundRes.FailureReason",
+    "PayNowRefundRes.ManualReference",
+    "PayNowRefundRes.Reason",
+    "PayNowRefundRes.Status",
     // an enum / state word of ours
     "PayNowOrderRes.Status",
     "BookingKtmbCheckRes.Status",

@@ -29,7 +29,8 @@ public class BookingService(
   Domain.Card.ICardSettlement? settlement = null,
   Domain.Card.ICardRefunds? cardRefunds = null,
   IBookingCancellationOutbox? cancellations = null,
-  Domain.PayNow.IPayNowRefundLedger? payNowRefunds = null
+  Domain.PayNow.IPayNowRefundLedger? payNowRefunds = null,
+  Domain.PayNow.IPayNowRefundRepository? payNowRefundRows = null
 ) : IBookingService, IBookingCreateCore
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -999,6 +1000,14 @@ public class BookingService(
                 var confirmed = await cancellations.Confirm(id);
                 if (confirmed.IsFailure())
                   return confirmed.FailureOrDefault()!;
+              }
+              // a PayNow booking: KTMB's confirmation makes its PayNow refund payable (the sender pays it out)
+              if (IsPayNow(b) && payNowRefundRows != null)
+              {
+                var payable = await payNowRefundRows.MakePayable(id, this.Clock.GetUtcNow().UtcDateTime);
+                if (payable.IsFailure())
+                  return payable.FailureOrDefault()!;
+                return new KtmbCancellationConfirmation { RefundStatus = payable.Get()?.Status.ToString() };
               }
               if (!IsCard(b) || cardRefunds == null)
                 return new KtmbCancellationConfirmation { RefundStatus = null };
