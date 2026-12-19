@@ -388,22 +388,46 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
     try
     {
       logger.LogInformation("Deleting User '{Id}'", id);
-      var a = await db.Users.Where(x => x.Id == id).FirstOrDefaultAsync();
-      if (a == null)
+      // The checks only read. Nothing that belongs to the account may become
+      // tracked here: a save through the change tracker would let EF settle
+      // kept rows its own way (it blanks a nullable reference instead of
+      // refusing) and would flush whatever else the context is holding.
+      if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == id))
         return (Unit?)null;
 
       if (await db.BookingAttemptEvidence.AnyAsync(e => db.Bookings.Any(b => b.Id == e.BookingId && b.UserId == id)))
         return RetainedEvidence();
-      db.Users.Remove(a);
-      await db.SaveChangesAsync();
-      return new Unit();
+      // A booking is a money and audit record, so it must not go with a
+      // deleted account. The database would still cascade it, so it is
+      // refused here.
+      if (await db.Bookings.AnyAsync(b => b.UserId == id))
+        return UserHasRecords();
+
+      // One DELETE statement, straight to the database: it saves nothing else
+      // the context holds and the database alone decides which rows are kept.
+      // No row affected means another request deleted the account meanwhile:
+      // the same not-found as any unknown id, not an error.
+      // So it is not for an explicit transaction (a refused statement aborts
+      // it: there is no savepoint, as SaveChanges would have), and it detaches
+      // nothing: a copy of the account the context tracked stays tracked.
+      var gone = await db.Users.Where(x => x.Id == id).ExecuteDeleteAsync();
+      return gone == 1 ? new Unit() : (Unit?)null;
     }
     catch (Exception e) when (IsEvidenceConstraint(e))
     {
-      // Evidence may commit after the preflight. The FK rolls the deletion
-      // back atomically; preserve its append-only history and name the refusal.
-      db.ChangeTracker.Clear();
+      // A booking and its evidence may both commit after the checks above.
+      // The FK refuses the statement; preserve its append-only history and
+      // name the refusal.
       return RetainedEvidence();
+    }
+    catch (Exception e) when (ForeignKeyViolation(e) is { } refused)
+    {
+      // A kept row still points at this account (a booking submission, a
+      // party, a withdrawal this user completed, ...). The statement changed
+      // nothing; the wipe is the erasure path that keeps those records.
+      logger.LogWarning("Refused to delete User '{Id}': foreign key '{Constraint}' still references it", id,
+        refused.ConstraintName);
+      return UserHasRecords();
     }
     catch (Exception e)
     {
@@ -415,12 +439,25 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   private static BookingSubmitException RetainedEvidence() => MultiSlotBooking.Refuse("feature_protected",
     "This account has retained booking attempt evidence; erase its personal data instead of deleting it");
 
-  private static bool IsEvidenceConstraint(Exception error)
+  // The refusal for an account that owns a booking, or that other kept rows
+  // still reference. Public and pure so the text staff read is pinned by unit
+  // tests: it names the erasure endpoint to use instead.
+  public static BookingSubmitException UserHasRecords() => MultiSlotBooking.Refuse("user_has_records",
+    "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe");
+
+  private static bool IsEvidenceConstraint(Exception error) =>
+    ForeignKeyViolation(error)?.ConstraintName == "FK_BookingAttemptEvidence_Bookings_BookingId";
+
+  // The foreign key Postgres refused inside the failed DELETE: a bare
+  // PostgresException for that single statement (EF's exception processor
+  // wraps only saves). Null for every other failure (a unique or check
+  // violation, a lost connection, ...): only a real FK violation means
+  // "records still reference this row".
+  public static PostgresException? ForeignKeyViolation(Exception error)
   {
     for (Exception? e = error; e != null; e = e.InnerException)
-      if (e is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation,
-        ConstraintName: "FK_BookingAttemptEvidence_Bookings_BookingId" })
-        return true;
-    return false;
+      if (e is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation } fk)
+        return fk;
+    return null;
   }
 }

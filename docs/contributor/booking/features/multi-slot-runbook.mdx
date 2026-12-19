@@ -24,7 +24,7 @@ A **feature row** is a booking with `SlotOptions` or `PartyId` set. Every other 
 
 The `AddMultiSlotBookings` migration is forward-only (`Down` throws). It also backfills `KtmbTickets` from every booking that carries both KTMB numbers; duplicates are marked ambiguous.
 
-Hard deletion of an account with retained attempt evidence returns `409 feature_protected`. Use personal-data erasure for that account; the append-only evidence and its booking remain retained.
+Hard deletion of an account with retained attempt evidence returns `409 feature_protected`. Use personal-data erasure for that account; the append-only evidence and its booking remain retained. Any other booking blocks hard deletion as well, with `409 user_has_records`: a booking is a money record, so it is refused too. That is a check made before the `DELETE`, not a database rule, so it does not cover a booking that appears in the instant before the `DELETE` without an audit row (see [account deletion](../../auth/features/logto-account-deletion.mdx)).
 
 KTMB ownership keys stay case-sensitive and trim the same explicit Unicode whitespace set in C# and PostgreSQL, including tabs and non-breaking spaces. The rerunnable ticket backfill first reconciles older ownership keys, merging aliases for the same booking while retaining every distinct owner. Activation refuses non-canonical ownership rows until that repair completes.
 
