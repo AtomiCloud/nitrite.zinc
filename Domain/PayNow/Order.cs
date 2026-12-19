@@ -1,0 +1,265 @@
+using CSharp_Result;
+
+namespace Domain.PayNow;
+
+// A PayNow order: ONE Airwallex PaymentIntent (one QR) that pays for 1..N bookings up front. The id is the
+// booking submission's id (the bookings carry it as SubmissionId).
+public enum PayNowOrderStatus : byte
+{
+  // QR shown (or being made); the bookings wait in BookStatus.AwaitingPayment, invisible to the buyer
+  AwaitingPayment = 0,
+
+  // the money arrived in time: the bookings entered the buying queue together
+  Paid = 1,
+
+  // nobody paid before the QR expired: the intent was cancelled, the bookings cancelled, no money moved
+  Expired = 2,
+
+  // the user abandoned the QR (or the gateway could not make one): no money moved
+  Cancelled = 3,
+
+  // the money arrived after the order had expired / was cancelled: every booking is refunded in full
+  LatePaid = 4,
+
+  // the gateway says paid, but not what we asked for (amount / currency): nothing is queued, a human decides
+  RequireManualIntervention = 5,
+}
+
+public record PayNowPayee(string LegalName, string Phone);
+
+public record PayNowOrder
+{
+  public required Guid Id { get; init; }
+  public required string UserId { get; init; }
+  public required decimal Amount { get; init; }
+  public required string Currency { get; init; }
+  public required PayNowOrderStatus Status { get; init; }
+  public string? IntentId { get; init; }
+  public string? ClientSecret { get; init; }
+  public string? QrCode { get; init; }
+  public string? QrPageUrl { get; init; }
+  public required DateTime ExpiresAt { get; init; }
+  public DateTime? PaidAt { get; init; }
+  public decimal? PaidAmount { get; init; }
+
+  // the refund target, snapshotted from the user's PayNow profile when the order was made
+  public required string PayeeLegalName { get; init; }
+  public required string PayeePhone { get; init; }
+  public DateTime? ReceiptEmailSentAt { get; init; }
+  public DateTime? LastCheckedAt { get; init; }
+  public required DateTime CreatedAt { get; init; }
+  public required DateTime UpdatedAt { get; init; }
+  public IReadOnlyList<Guid> BookingIds { get; init; } = [];
+
+  // gateway idempotency: the intent is created with this request id and merchant order id; every later call on the
+  // intent uses it plus a suffix, so every payment_intent.* event of an order keeps the "ssn_" route
+  public string RequestId => PayNowIds.Request(this.Id);
+
+  public bool IsOpen => this.Status == PayNowOrderStatus.AwaitingPayment;
+
+  // what the QR asks for: SGD has cents, the quote may carry more precision (a percentage priority fee)
+  public decimal GatewayAmount => PayNowAmounts.Gateway(this.Amount);
+}
+
+public static class PayNowAmounts
+{
+  public static decimal Gateway(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
+}
+
+public static class PayNowIds
+{
+  public const string Prefix = "ssn_";
+
+  public static string Request(Guid orderId) => $"{Prefix}{orderId:N}";
+
+  public static string Confirm(Guid orderId) => $"{Prefix}{orderId:N}_c";
+
+  public static string Cancel(Guid orderId) => $"{Prefix}{orderId:N}_x";
+
+  // "ssn_<32 hex>" with any suffix -> the order id; anything else -> null
+  public static Guid? OrderId(string? requestId)
+  {
+    if (string.IsNullOrEmpty(requestId) || !requestId.StartsWith(Prefix, StringComparison.Ordinal))
+      return null;
+    var rest = requestId[Prefix.Length..];
+    if (rest.Length < 32)
+      return null;
+    return Guid.TryParseExact(rest[..32], "N", out var id) ? id : null;
+  }
+}
+
+// ---- gateway ----
+
+public enum PayNowIntentState
+{
+  // created / confirmed, waiting for the payer
+  Open,
+
+  // paid (captured)
+  Succeeded,
+
+  // cancelled at the gateway: it can no longer be paid
+  Cancelled,
+}
+
+public record PayNowIntentView
+{
+  public required string IntentId { get; init; }
+  public required PayNowIntentState State { get; init; }
+  public required decimal? Amount { get; init; }
+  public required decimal CapturedAmount { get; init; }
+  public required string Currency { get; init; }
+}
+
+public record PayNowQr
+{
+  public required PayNowIntentView Intent { get; init; }
+  public string? ClientSecret { get; init; }
+
+  // the EMV PayNow payload (render it as a QR); null once the intent is no longer open
+  public string? QrCode { get; init; }
+  public string? QrPageUrl { get; init; }
+
+  // when the gateway stops accepting this QR (payment attempt expiry)
+  public DateTime? ExpiresAt { get; init; }
+}
+
+public interface IPayNowGateway
+{
+  // create (request id ssn_<orderId>) and confirm with PayNow; both idempotent, so a retry returns the same QR
+  Task<Result<PayNowQr>> CreateQr(Guid orderId, decimal amount, string currency);
+
+  // null when the gateway has no such intent
+  Task<Result<PayNowIntentView?>> Get(string intentId);
+
+  // by merchant order id (the intent id was never stored: a crash between create and save); null = none
+  Task<Result<PayNowIntentView?>> FindByOrder(Guid orderId);
+
+  // cancel the intent so it can no longer be paid. The returned view is the gateway's truth AFTER the call: it may
+  // say Succeeded (the payer won the race), which the caller must honour
+  Task<Result<PayNowIntentView>> Cancel(string intentId, Guid orderId);
+}
+
+// ---- refunds owed (sent by PayNow transfer: see PayNowRefund) ----
+
+public enum PayNowRefundReason : byte
+{
+  Cancelled = 0,
+  Refunded = 1,
+  Duplicate = 2,
+  Terminated = 3,
+  LatePaid = 4,
+}
+
+public enum PayNowRefundStatus : byte
+{
+  // owed, not yet sent
+  Due = 0,
+  InFlight = 1,
+  Settled = 2,
+  Failed = 3,
+  RequireManualIntervention = 4,
+  ManuallyPaid = 5,
+}
+
+public record PayNowRefund
+{
+  public required Guid Id { get; init; }
+  public required Guid BookingId { get; init; }
+  public required Guid OrderId { get; init; }
+  public required string UserId { get; init; }
+  public required decimal Amount { get; init; }
+  public required PayNowRefundReason Reason { get; init; }
+  public required PayNowRefundStatus Status { get; init; }
+  public required string PayeeLegalName { get; init; }
+  public required string PayeePhone { get; init; }
+  public int Generation { get; init; }
+  public string? TransferId { get; init; }
+  public string? FailureReason { get; init; }
+  public int Attempts { get; init; }
+  public DateTime? EmailSentAt { get; init; }
+  public DateTime CreatedAt { get; init; }
+  public DateTime UpdatedAt { get; init; }
+
+  public const string Prefix = "ssp_";
+
+  public string RequestId => this.Generation == 0 ? $"{Prefix}{this.Id:N}" : $"{Prefix}{this.Id:N}_{this.Generation}";
+}
+
+// Records what a PayNow booking is owed, INSIDE the transaction that ends the booking (one per booking: a repeat is
+// a no-op). Sending it is the refund sender's job, after the commit.
+public interface IPayNowRefundLedger
+{
+  // amount null = everything the booking's order paid for it (ticket + priority fee)
+  Task<Result<PayNowRefund?>> Owe(Guid bookingId, decimal? amount, PayNowRefundReason reason);
+
+  Task<Result<PayNowRefund?>> ForBooking(Guid bookingId);
+
+  // the refunds of these bookings (booking reads: the trips page)
+  Task<Result<IReadOnlyDictionary<Guid, PayNowRefund>>> ForBookings(IReadOnlyList<Guid> bookingIds);
+}
+
+// ---- orders ----
+
+public record PayNowOrderCreate
+{
+  public required Guid Id { get; init; }
+  public required string UserId { get; init; }
+  public required decimal Amount { get; init; }
+  public required string Currency { get; init; }
+  public required DateTime ExpiresAt { get; init; }
+  public required PayNowPayee Payee { get; init; }
+}
+
+public interface IPayNowOrderRepository
+{
+  Task<Result<Unit>> Create(PayNowOrderCreate order);
+
+  Task<Result<PayNowOrder?>> Get(Guid id, string? userId = null);
+
+  // SELECT ... FOR UPDATE inside the caller's transaction
+  Task<Result<PayNowOrder?>> Lock(Guid id);
+
+  Task<Result<PayNowOrder?>> FindByIntent(string intentId);
+
+  Task<Result<Unit>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt);
+
+  Task<Result<Unit>> SetStatus(Guid id, PayNowOrderStatus status, DateTime now, decimal? paidAmount = null);
+
+  Task<Result<Unit>> MarkChecked(Guid id, DateTime at);
+
+  Task<Result<Unit>> MarkReceiptSent(Guid id, DateTime at);
+
+  // open orders that expired, or were not checked at the gateway since `checkedBefore`
+  Task<Result<IReadOnlyList<PayNowOrder>>> ListOpen(DateTime now, DateTime checkedBefore, int limit);
+
+  // the order's bookings AwaitingPayment -> Pending; returns the moved ids
+  Task<Result<IReadOnlyList<Guid>>> ActivateBookings(Guid id);
+
+  // the order's bookings AwaitingPayment -> Cancelled
+  Task<Result<int>> CancelBookings(Guid id, DateTime now);
+
+  // paid orders whose receipt was not sent (paid before `paidBefore`, so a live send is not raced)
+  Task<Result<IReadOnlyList<PayNowOrder>>> ListReceiptsDue(DateTime paidBefore, int limit);
+
+  // admin list
+  Task<Result<IReadOnlyList<PayNowOrder>>> Search(PayNowOrderStatus? status, string? userId, int limit, int skip);
+}
+
+// What staff and emails see of a payee (the owner sees their own details unmasked)
+public static class PayNowMask
+{
+  // "+6591234567" -> "+65 ****4567"
+  public static string Phone(string? phone)
+  {
+    if (string.IsNullOrEmpty(phone))
+      return "";
+    var digits = new string(phone.Where(char.IsDigit).ToArray());
+    var last4 = digits.Length >= 4 ? digits[^4..] : digits;
+    return $"+65 ****{last4}";
+  }
+
+  // "Tan Wei Ming" -> "T** W** M**"
+  public static string Name(string? name) =>
+    string.Join(' ', (name ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(w => $"{w[0]}**"));
+}

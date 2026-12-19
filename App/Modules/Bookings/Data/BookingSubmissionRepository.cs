@@ -49,10 +49,10 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
       && b.Passenger.PassportNumber.ToUpper() == passport
       && (b.Status == (byte)BookStatus.Pending || b.Status == (byte)BookStatus.Buying
         || b.Status == (byte)BookStatus.Completed || b.Status == (byte)BookStatus.Recovering
-        || b.Status == (byte)BookStatus.RequireManualIntervention));
+        || b.Status == (byte)BookStatus.RequireManualIntervention || b.Status == (byte)BookStatus.AwaitingPayment));
   });
 
-  public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid cardId,
+  public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid? cardId,
     StoredBookingSubmission response) => Run<Unit>(async () =>
   {
     db.BookingSubmissions.Add(new BookingSubmissionData

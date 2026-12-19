@@ -39,6 +39,7 @@ public class PiiInventoryTests
     typeof(WithdrawalCompleteRes),
     typeof(TransactionPrincipalRes),
     typeof(BookingBoostRes),
+    typeof(App.Modules.PayNow.API.V1.PayNowPayeeRes),
   ];
 
   // carry real values ON PURPOSE: they only ever leave through an audited door

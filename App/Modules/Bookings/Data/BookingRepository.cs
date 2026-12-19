@@ -400,12 +400,21 @@ public class BookingRepository(
     }
   }
 
-  public async Task<Result<BookingPrincipal>> Create(
+  public Task<Result<BookingPrincipal>> Create(
     string userId,
     Guid transactionId,
     BookingRecord record,
     BookingPriceBreakdown? breakdown,
     PaymentMethod paymentMethod = PaymentMethod.Wallet
+  ) => this.Create(userId, transactionId, record, breakdown, paymentMethod, BookStatus.Pending);
+
+  public async Task<Result<BookingPrincipal>> Create(
+    string userId,
+    Guid transactionId,
+    BookingRecord record,
+    BookingPriceBreakdown? breakdown,
+    PaymentMethod paymentMethod,
+    BookStatus initialStatus
   )
   {
     try
@@ -418,6 +427,7 @@ public class BookingRepository(
         UserId = userId,
         TransactionId = transactionId,
         PaymentMethod = (byte)paymentMethod,
+        Status = (byte)initialStatus,
       };
       data = data.UpdateData(record);
       data.PriceBreakdown = breakdown?.ToData();
@@ -625,7 +635,7 @@ public class BookingRepository(
     try
     {
       // same queued statuses as the queue itself — completed/cancelled
-      // boosts free their slot up again
+      // boosts free their slot up again; an unpaid PayNow booking holds its place until its order expires
       return await db.Bookings.CountAsync(x =>
         x.Direction == direction.ToData()
         && x.Date == date
@@ -635,6 +645,7 @@ public class BookingRepository(
           x.Status == (byte)BookStatus.Pending
           || x.Status == (byte)BookStatus.Buying
           || x.Status == (byte)BookStatus.Recovering
+          || x.Status == (byte)BookStatus.AwaitingPayment
         )
       );
     }

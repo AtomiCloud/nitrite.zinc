@@ -28,7 +28,8 @@ public class BookingService(
   Domain.User.ITicketDeletionJobs? ticketJobs = null,
   Domain.Card.ICardSettlement? settlement = null,
   Domain.Card.ICardRefunds? cardRefunds = null,
-  IBookingCancellationOutbox? cancellations = null
+  IBookingCancellationOutbox? cancellations = null,
+  Domain.PayNow.IPayNowRefundLedger? payNowRefunds = null
 ) : IBookingService, IBookingCreateCore
 {
   private TimeProvider Clock { get; } = timeProvider ?? TimeProvider.System;
@@ -132,21 +133,35 @@ public class BookingService(
       )
       // the slot lock + duplicate guard every queue writer shares (the cutoff above is the last thing checked first)
       .ThenAwait(w => this.GuardSlotThen(userId, record, w))
-      // a card booking moves NO wallet money: the card is charged only when a seat is secured
+      // a card / PayNow booking moves NO wallet money: the card is charged only when a seat is secured, a PayNow
+      // order is paid up front outside the wallet
       .ThenAwait(x =>
-        paymentMethod == PaymentMethod.Card
+        paymentMethod != PaymentMethod.Wallet
           ? Task.FromResult(x.Principal.ToResult())
           : walletRepo.BookStart(x.Principal.Id, cost).NullToError(userId)
       )
       .ThenAwait(w =>
         transactionRepo.Create(
           w.Id,
-          paymentMethod == PaymentMethod.Card
-            ? transactionGenerator.CreateCardBooking(cost, record)
-            : transactionGenerator.CreateBooking(cost, record)
+          paymentMethod switch
+          {
+            PaymentMethod.Card => transactionGenerator.CreateCardBooking(cost, record),
+            PaymentMethod.PayNow => transactionGenerator.CreatePayNowBooking(cost, record),
+            _ => transactionGenerator.CreateBooking(cost, record),
+          }
         )
       )
-      .ThenAwait(x => repo.Create(userId, x.Id, record, breakdown, paymentMethod));
+      // a PayNow booking waits outside the queue until its order is paid
+      .ThenAwait(x =>
+        repo.Create(
+          userId,
+          x.Id,
+          record,
+          breakdown,
+          paymentMethod,
+          paymentMethod == PaymentMethod.PayNow ? BookStatus.AwaitingPayment : BookStatus.Pending
+        )
+      );
   }
 
   // updating a booking, should only be allowed by admin
@@ -206,7 +221,10 @@ public class BookingService(
             BookingOperations.Buy
           );
         return await cardBuyer.Buy(id);
+      // a PayNow booking was paid up front: buying it is the same guarded status move as a wallet booking (the
+      // money moves happen at end states, which PayNow skips)
       case PaymentMethod.Wallet:
+      case PaymentMethod.PayNow:
         break;
       default:
         return new InvalidBookingOperationException(
@@ -590,6 +608,8 @@ public class BookingService(
                   or BookStatus.Refunded
                   or BookStatus.Terminated
                   or BookStatus.Duplicate
+                  // an unpaid PayNow booking was never queued: its order expires or is paid, nothing to park
+                  or BookStatus.AwaitingPayment
                 )
               )
                 return Task.FromResult((Result<int>)0);
@@ -764,8 +784,11 @@ public class BookingService(
               .DoAwait(
                 DoType.MapErrors,
                 b =>
-                  (walletBooking = !IsCard(b)) == false
-                    ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
+                  (walletBooking = IsWallet(b)) == false
+                    // a PayNow booking was paid up front: delivering the ticket moves no money
+                    ? IsCard(b)
+                      ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
+                      : Task.FromResult((Result<int>)0)
                     // the user row BEFORE the wallet row, like the purchase and prioritize: the ticket attach below
                     // takes the user row too, and Wallets-then-Users here would deadlock with them (40P01)
                     : repo
@@ -779,7 +802,7 @@ public class BookingService(
               )
               // Create transaction from original transaction and booking
               .ThenAwait(b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Transaction.ToResult())
                   : transactionRepo.Create(
                     b.Wallet.Id,
@@ -1189,7 +1212,7 @@ public class BookingService(
               DoType.MapErrors,
               b =>
                 // a queued card booking was never charged: nothing to release (D7)
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Wallet.ToResult())
                   : walletRepo
                     .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
@@ -1199,7 +1222,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Transaction.ToResult())
                   : transactionRepo.Create(
                     b.Wallet.Id,
@@ -1209,6 +1232,8 @@ public class BookingService(
             // return the priority fee: the user backed out before delivery,
             // so the paid-for queue jump was never consumed
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
+            // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Cancelled))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1300,7 +1325,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Wallet.ToResult())
                   : walletRepo
                     .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
@@ -1310,7 +1335,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Transaction.ToResult())
                   : transactionRepo.Create(
                     b.Wallet.Id,
@@ -1322,6 +1347,8 @@ public class BookingService(
             // and Cancel (Duplicate is terminal; keeping the fee would be a
             // silent, unledgered retention)
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
+            // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Duplicate))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1418,6 +1445,9 @@ public class BookingService(
               t =>
                 IsCard(t.Booking)
                   ? this.RecordCardRefundDue(t.Booking, t.Refund, r => due = r)
+                // a PayNow booking is owed the same amount by PayNow transfer, sent once KTMB confirms the cancel
+                : IsPayNow(t.Booking)
+                  ? this.OwePayNow(t.Booking, t.Refund, Domain.PayNow.PayNowRefundReason.Terminated)
                   : walletRepo
                     .Deposit(t.Booking.Wallet.Id, t.Refund)
                     .NullToError(t.Booking.Wallet.Id.ToString())
@@ -1429,7 +1459,7 @@ public class BookingService(
               DoType.MapErrors,
               async t =>
               {
-                if (!IsCard(t.Booking) || cancellations == null)
+                if (IsWallet(t.Booking) || cancellations == null)
                   return (Result<int>)0;
                 var recorded = await cancellations.Record(id);
                 return recorded.IsFailure() ? recorded.FailureOrDefault()! : 0;
@@ -1439,7 +1469,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               t =>
-                IsCard(t.Booking)
+                !IsWallet(t.Booking)
                   ? Task.FromResult(t.Booking.Transaction.ToResult())
                   : transactionRepo.Create(
                     t.Booking.Wallet.Id,
@@ -1476,6 +1506,9 @@ public class BookingService(
               await cardRefunds.NotifyTerminated(b, due);
             return new Unit().ToResult();
           }
+          // a PayNow booking hears from the refund instead (the PayNow refund email names the amount sent)
+          if (IsPayNow(b))
+            return new Unit().ToResult();
           return await notificationService.NotifyBookingTerminated(b);
         },
         Errors.MapNone
@@ -1488,7 +1521,7 @@ public class BookingService(
   private async Task<Result<Unit>> PublishCancellation(Booking b)
   {
     var termination = new BookingTermination(b.Principal.Complete.BookingNumber!, b.Principal.Complete.TicketNumber!, b.Principal.Id);
-    if (!IsCard(b) || cancellations == null)
+    if (IsWallet(b) || cancellations == null)
       return await terminatorRepository.Terminate(termination);
     try
     {
@@ -1576,7 +1609,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Wallet.ToResult())
                   : walletRepo
                     .BookEnd(b.Wallet.Id, b.Transaction.Record.Amount, 0)
@@ -1586,7 +1619,7 @@ public class BookingService(
             .DoAwait(
               DoType.MapErrors,
               b =>
-                IsCard(b)
+                !IsWallet(b)
                   ? Task.FromResult(b.Transaction.ToResult())
                   : transactionRepo.Create(
                     b.Wallet.Id,
@@ -1596,6 +1629,8 @@ public class BookingService(
             // return the priority fee: zinc failed to secure the ticket, so
             // the paid-for queue jump delivered nothing
             .DoAwait(DoType.MapErrors, this.RefundPriorityFeeIfAny)
+            // a PayNow booking paid up front: it is owed everything it paid (ticket + priority fee)
+            .DoAwait(DoType.MapErrors, b => this.OwePayNow(b, PayNowPaid(b), Domain.PayNow.PayNowRefundReason.Refunded))
             // update the booking
             .ThenAwait(x =>
               repo.Update(
@@ -1648,6 +1683,30 @@ public class BookingService(
   }
 
   private static bool IsCard(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Card;
+
+  private static bool IsPayNow(Booking b) => b.Principal.PaymentMethod == PaymentMethod.PayNow;
+
+  // only a wallet booking ever moves wallet money (card: charged at seat time; PayNow: paid up front)
+  private static bool IsWallet(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Wallet;
+
+  // what a PayNow booking's order paid for it: the ticket plus the priority fee chosen at checkout
+  private static decimal PayNowPaid(Booking b) => b.Transaction.Record.Amount + (b.Principal.PriorityFee ?? 0m);
+
+  // Records the PayNow refund a booking is owed, in the caller's transaction (no-op for any other booking; one per
+  // booking). Fails closed: a PayNow booking can never end without its refund being recorded.
+  private async Task<Result<int>> OwePayNow(Booking b, decimal amount, Domain.PayNow.PayNowRefundReason reason)
+  {
+    if (!IsPayNow(b) || amount <= 0)
+      return 0;
+    if (payNowRefunds == null)
+      return new InvalidBookingOperationException(
+        "PayNow refunds are not available",
+        b.Principal.Status.Status,
+        BookingOperations.Refund
+      );
+    var owed = await payNowRefunds.Owe(b.Principal.Id, amount, reason);
+    return owed.IsFailure() ? owed.FailureOrDefault()! : 0;
+  }
 
   // a robot transition says which buy attempt it was decided for (card bookings; wallet ignores it). Decided
   // inside the booking transaction under the per-user lock: a stale item for an old attempt can never move or
@@ -1827,12 +1886,12 @@ public class BookingService(
   // corrupting the wallet reserve.
   private static Task<Result<int>> WalletOnly(Booking b, string operation)
   {
-    if (!IsCard(b))
+    if (IsWallet(b))
       return Task.FromResult((Result<int>)0);
     return Task.FromResult(
       (Result<int>)
         new InvalidBookingOperationException(
-          "This operation is not available for card bookings yet",
+          IsPayNow(b) ? "This operation is not available for PayNow bookings yet" : "This operation is not available for card bookings yet",
           b.Principal.Status.Status,
           operation
         )
@@ -1845,8 +1904,9 @@ public class BookingService(
   // the fee: the queue jump was consumed (a ticket was secured).
   private Task<Result<int>> RefundPriorityFeeIfAny(Booking b)
   {
-    // a card booking never paid the fee from the wallet: it is charged with the seat
-    if (IsCard(b))
+    // a card booking never paid the fee from the wallet: it is charged with the seat; a PayNow booking paid it in
+    // its order, and gets it back with the booking's PayNow refund
+    if (!IsWallet(b))
       return Task.FromResult((Result<int>)0);
     if (!b.Principal.Priority || b.Principal.PriorityFee is not > 0)
       return Task.FromResult((Result<int>)0);
@@ -2166,6 +2226,15 @@ public class BookingService(
               t =>
                 IsCard(t.b)
                   ? Task.FromResult((Result<int>)0)
+                // a PayNow booking was paid in full up front: a later PAID boost has nothing to charge (a free one is fine)
+                : IsPayNow(t.b) && t.e.Fee > 0
+                  ? Task.FromResult(
+                    (Result<int>)new InvalidBookingOperationException(
+                      "A paid boost is not available for a PayNow booking: choose priority when you pay",
+                      t.b.Principal.Status.Status,
+                      BookingOperations.Prioritize
+                    )
+                  )
                 : t.e.Fee > 0 && !allowWalletDebit
                   ? Task.FromResult(
                     (Result<int>)new NotFoundException("Feature disabled", typeof(Booking), id.ToString())

@@ -1,0 +1,109 @@
+using System.ComponentModel.DataAnnotations;
+using App.Modules.Bookings.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace App.Modules.PayNow.Data;
+
+// One PayNow order (Domain.PayNow): ONE PaymentIntent / QR paying for the bookings whose SubmissionId = Id.
+// Status: 0 AwaitingPayment, 1 Paid, 2 Expired, 3 Cancelled, 4 LatePaid, 5 RequireManualIntervention.
+public class PayNowOrderData
+{
+  // = the booking submission's id
+  public Guid Id { get; set; }
+
+  [MaxLength(128)]
+  public string UserId { get; set; } = string.Empty;
+
+  // the quoted total of all lines (ticket + priority fee each)
+  [Precision(16, 8)]
+  public decimal Amount { get; set; }
+
+  [MaxLength(3)]
+  public string Currency { get; set; } = "SGD";
+
+  public byte Status { get; set; }
+
+  [MaxLength(128)]
+  public string? IntentId { get; set; }
+
+  // the intent's client secret (Airwallex element fallback); only ever shown to the order's owner
+  [MaxLength(1024)]
+  public string? ClientSecret { get; set; }
+
+  // EMV PayNow payload
+  [MaxLength(1024)]
+  public string? QrCode { get; set; }
+
+  [MaxLength(1024)]
+  public string? QrPageUrl { get; set; }
+
+  public DateTime ExpiresAt { get; set; }
+
+  public DateTime? PaidAt { get; set; }
+
+  [Precision(16, 8)]
+  public decimal? PaidAmount { get; set; }
+
+  // the refund target, snapshotted from the user's PayNow profile when the order was made
+  [MaxLength(140)]
+  public string PayeeLegalName { get; set; } = string.Empty;
+
+  [MaxLength(16)]
+  public string PayeePhone { get; set; } = string.Empty;
+
+  public DateTime? ReceiptEmailSentAt { get; set; }
+
+  public DateTime? LastCheckedAt { get; set; }
+
+  public DateTime CreatedAt { get; set; }
+
+  public DateTime UpdatedAt { get; set; }
+}
+
+// What ONE PayNow booking is owed (unique BookingId), sent by PayNow transfer to the order's payee.
+// Status: 0 Due, 1 InFlight, 2 Settled, 3 Failed, 4 RequireManualIntervention, 5 ManuallyPaid.
+// The gateway request id is derived ("ssp_{Id:N}", "_{Generation}" after an authoritative failure).
+public class PayNowRefundData
+{
+  public Guid Id { get; set; }
+
+  public Guid BookingId { get; set; }
+
+  public BookingData? Booking { get; set; }
+
+  public Guid OrderId { get; set; }
+
+  public PayNowOrderData? Order { get; set; }
+
+  [MaxLength(128)]
+  public string UserId { get; set; } = string.Empty;
+
+  [Precision(16, 8)]
+  public decimal Amount { get; set; }
+
+  public byte Reason { get; set; }
+
+  public byte Status { get; set; }
+
+  [MaxLength(140)]
+  public string PayeeLegalName { get; set; } = string.Empty;
+
+  [MaxLength(16)]
+  public string PayeePhone { get; set; } = string.Empty;
+
+  public int Generation { get; set; }
+
+  [MaxLength(128)]
+  public string? TransferId { get; set; }
+
+  [MaxLength(256)]
+  public string? FailureReason { get; set; }
+
+  public int Attempts { get; set; }
+
+  public DateTime? EmailSentAt { get; set; }
+
+  public DateTime CreatedAt { get; set; }
+
+  public DateTime UpdatedAt { get; set; }
+}
