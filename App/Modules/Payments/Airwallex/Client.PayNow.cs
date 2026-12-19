@@ -121,7 +121,9 @@ public partial class AirWallexClient
     if (!(first.IsFailure() && first.FailureOrDefault() is AirwallexCardApiException { IsReplay: true }))
       return first;
     var found = await this.ListPayNowIntents(req.MerchantOrderId, ct);
-    if (found.IsSuccess() && found.SuccessOrDefault()!.Items.FirstOrDefault() is { } i)
+    // only an intent the gateway itself ties to THIS order id is ours
+    if (found.IsSuccess()
+      && found.SuccessOrDefault()!.Items.FirstOrDefault(x => x.MerchantOrderId == req.MerchantOrderId) is { } i)
       return i.ToResult();
     return first;
   }

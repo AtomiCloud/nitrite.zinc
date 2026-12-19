@@ -128,14 +128,15 @@ Query `status`, `userId`, `limit` (1 to 200, default 50), `skip`. Payees are mas
 
 ### Booking reads
 
-`paymentMethod` is `"paynow"`. `status` may be `"AwaitingPayment"`. `paymentState` is `AwaitingPayment` or `Paid`. `refundState` is `None`, `Pending` (owed or being sent), `Settled` or `Failed`, with `refundAmount`.
+`paymentMethod` is `"paynow"`. `status` may be `"AwaitingPayment"`. `paymentState` comes from the booking's order: `AwaitingPayment` (QR open), `Paid` (paid in time, or paid late and owed back), `Unpaid` (the QR expired or was abandoned: no money moved) or `UnderReview` (paid, but not what was asked). `refundState` is `None`, `Pending` (owed or being sent), `Settled` or `Failed`, with `refundAmount`.
 
 ## Webhook and safety nets
 
 - `payment_intent.*` with a request id starting `ssn_` routes to the order. Every call we make on an order's intent uses `ssn_<orderId>` plus a suffix (`_c` confirm, `_x` cancel).
 - The body is only a poke: zinc asks Airwallex for the intent. Only `SUCCEEDED` with the exact amount and currency marks the order paid. That happens under the order's row lock, in one transaction with moving every booking to `Pending`. Redeliveries are no-ops.
+- An order closed while its QR was being made (a cancel that ran before the intent existed) never shows that QR: the QR is saved only while the order is still open, otherwise the new intent is cancelled at once (paid meanwhile = `LatePaid`, owed back). An intent is only ever taken as the order's when Airwallex itself ties it to `ssn_<orderId>` (`merchant_order_id`).
 - Expiry always cancels the intent at Airwallex first and acts on its answer. A payment that won the race is honoured. If the cancel fails, the order stays open and is retried.
-- A worker (every 30 s, only while `Payment:PayNow:Enabled`) expires due orders. It re-reads open orders whose webhook may be lost (not checked for 60 s). It also sends any receipt the paid path could not.
+- A worker (every 30 s, only while `Payment:PayNow:Enabled`) expires due orders. It re-reads open orders whose webhook may be lost (not checked for 60 s). It also sends any receipt the paid path could not (one sender at a time: a receipt is claimed for 5 minutes before it is sent).
 
 ## Money owed back
 
@@ -148,6 +149,8 @@ Each end state that delivers no ticket records **one** refund per booking (`PayN
 | Order `LatePaid`                                      | ticket + priority fee, every booking             |
 | `Completed`                                           | nothing                                          |
 
+Amounts are whole cents. The QR charges the order total rounded to cents. Each booking's share of that charge is split in whole cents (largest remainder, the same split every time), so the shares add up to exactly what was charged. A refund is that share (full refunds) or the part owed rounded down to cents, never more than the share. Receipts show the same shares.
+
 A paid boost (`prioritize`) is refused for a PayNow booking: choose priority when paying. Sending the refunds by PayNow transfer is described in the PayNow refunds feature.
 
 ## Emails
@@ -156,4 +159,4 @@ A paid boost (`prioritize`) is refused for a PayNow booking: choose priority whe
 
 ## Erasure
 
-An account cannot be erased while it has an unpaid order, a queued PayNow booking, or a refund not yet paid (`paynow_activity_unsettled`). Otherwise the payee name and number are blanked on its orders and refunds.
+An account cannot be erased while it has an unpaid order, a queued PayNow booking, a bought PayNow ticket whose train has not left (it can still be cancelled, which owes a refund), or a refund not yet paid (`paynow_activity_unsettled`). Otherwise the payee name and number are blanked on its orders and refunds.

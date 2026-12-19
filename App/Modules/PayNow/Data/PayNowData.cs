@@ -53,6 +53,9 @@ public class PayNowOrderData
 
   public DateTime? ReceiptEmailSentAt { get; set; }
 
+  // a sender holds the receipt until then (two workers never both send it; a crashed sender's claim runs out)
+  public DateTime? ReceiptClaimUntil { get; set; }
+
   public DateTime? LastCheckedAt { get; set; }
 
   public DateTime CreatedAt { get; set; }

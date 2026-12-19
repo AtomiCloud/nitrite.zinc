@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using App.Modules.Bookings.Data;
 using Microsoft.EntityFrameworkCore.Migrations;
 
@@ -37,7 +37,7 @@ namespace App.Migrations
             // use, so the two sides cannot drift. CREATE ... WITH DATA
             // populates the view here, so the first read after deploy can go
             // straight to REFRESH CONCURRENTLY.
-            migrationBuilder.Sql(BookingStatsView.CreateSql());
+            migrationBuilder.Sql(BookingStatsView.CreateSql(payNow: false));
         }
 
         /// <inheritdoc />

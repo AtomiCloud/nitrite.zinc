@@ -560,14 +560,17 @@ public class BookingRepository(
 
   // CARD-V1 section 1, the ONE pickable rule used by Reserve and the demand Count:
   //  - wallet booking: Pending (unchanged);
+  //  - PayNow booking: Pending (it is only ever Pending once its order was paid; an unpaid one is AwaitingPayment);
   //  - card booking: Pending AND the user's current card is Active AND the
   //    booking has no charge in Authorizing / Unknown / Authorized.
   // A paused booking keeps its place: ordering is untouched, it is only skipped.
   private Expression<Func<BookingData, bool>> Pickable =>
     x =>
-      x.PaymentMethod == 0
+      x.PaymentMethod == (byte)PaymentMethod.Wallet
+      || x.PaymentMethod == (byte)PaymentMethod.PayNow
       || (
-        db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
+        x.PaymentMethod == (byte)PaymentMethod.Card
+        && db.SavedCards.Any(c => c.UserId == x.UserId && c.Status == 1)
         && !db.CardCharges.Any(c =>
           c.BookingId == x.Id && (c.State == 0 || c.State == 3 || c.State == 1 || c.State == 9)
         )

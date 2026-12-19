@@ -61,8 +61,16 @@ public static class BookingStatsView
   private const string DepartureUtc =
     "((b.\"Date\" + b.\"Time\" - INTERVAL '8 hours') AT TIME ZONE 'UTC')";
 
-  public static string CreateSql()
+  // payNow: only count a PayNow booking whose order was PAID (an unpaid / expired QR is not demand). false = the
+  // original definition, for the migration that ran before the PayNowOrders table existed
+  public static string CreateSql(bool payNow = true)
   {
+    var paidOnly = payNow
+      ? """
+        WHERE b."PaymentMethod" <> 2
+          OR EXISTS (SELECT 1 FROM "PayNowOrders" o WHERE o."Id" = b."SubmissionId" AND o."Status" = 1)
+        """
+      : "";
     var lead = BookingStats.CaseSql(
       "s.\"LeadHours\"",
       BookingStats.LeadLadder,
@@ -122,6 +130,7 @@ public static class BookingStatsView
             EXTRACT(EPOCH FROM ({DepartureUtc} - b."CompletedAt")) / 3600.0 AS "DeliveryHours",
             COUNT(*) OVER (PARTITION BY b."Date", b."Time", b."Direction") AS "SlotCount"
           FROM "Bookings" b
+          {paidOnly}
         ) s
       ) t
       GROUP BY

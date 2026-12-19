@@ -37,7 +37,7 @@ public class SubmitService(
       .ThenAwait(_ => this.Evaluate(userId, lines, callerTokenRoles, null, payNow));
 
   public async Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
-    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Domain.PayNow.PayNowPayee payee,
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Domain.PayNow.PayNowPayee? payee,
     TimeSpan ttl, string currency)
   {
     var validKey = ValidateKey(key);
@@ -58,6 +58,11 @@ public class SubmitService(
       if (previous.Get() is { } stored)
         return Replayed(stored, requestHash)
           .Then(r => new PayNowSubmitted(r.Deserialize<BookingSubmitResponse>()!.SubmissionId, false), Errors.MapNone);
+
+      // a NEW order needs somewhere to send refunds (a replay keeps the payee snapshotted on its order)
+      if (payee == null)
+        return new BookingSubmitException(422, "paynow_profile_required",
+          "Add your PayNow details (legal name and mobile number) first: refunds are sent there");
 
       var count = ValidateCount(request.Lines.Count, maxLines);
       if (count.IsFailure()) return count.FailureOrDefault()!;

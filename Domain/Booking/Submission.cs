@@ -69,7 +69,7 @@ public interface IBookingSubmitService
   // The database half of a PayNow order under the SAME rules as Submit (user lock, slot locks, quote check, one
   // commit, replay or 409 per Idempotency-Key). The bookings are created AwaitingPayment, outside the queue.
   Task<Result<PayNowSubmitted>> SubmitPayNow(string userId, string key, string requestHash,
-    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Domain.PayNow.PayNowPayee payee,
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Domain.PayNow.PayNowPayee? payee,
     TimeSpan ttl, string currency);
   Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines);

@@ -71,14 +71,12 @@ public class PayNowOrderService(
   public async Task<Result<PayNowOrder>> Create(string userId, string key, string requestHash,
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines)
   {
+    // read now, checked by the submit AFTER the key replay (a replay never needs the live profile)
     var payee = await payees.Get(userId);
     if (payee.IsFailure())
       return payee.FailureOrDefault()!;
-    if (payee.Get() is not { } target)
-      return new BookingSubmitException(422, "paynow_profile_required",
-        "Add your PayNow details (legal name and mobile number) first: refunds are sent there");
 
-    var submitted = await submit.SubmitPayNow(userId, key, requestHash, request, callerTokenRoles, maxLines, target,
+    var submitted = await submit.SubmitPayNow(userId, key, requestHash, request, callerTokenRoles, maxLines, payee.Get(),
       settings.Ttl, settings.Currency);
     if (submitted.IsFailure())
       return submitted.FailureOrDefault()!;
@@ -102,7 +100,10 @@ public class PayNowOrderService(
       logger.LogError("PayNow order {OrderId}: the gateway could not make a QR ({Type})", order.Id,
         qr.FailureOrDefault()?.GetType().Name ?? "no qr code");
       // nobody saw a QR: close the order (no money moved). If even that fails, the sweeper expires it.
-      await this.Close(order, PayNowOrderStatus.Cancelled);
+      var closed = await this.Close(order, PayNowOrderStatus.Cancelled);
+      // the close found the order paid after all (a payment that won): that is the answer, not an error
+      if (closed.IsSuccess() && closed.Get().Status is not (PayNowOrderStatus.Cancelled or PayNowOrderStatus.AwaitingPayment))
+        return closed;
       return new BookingSubmitException(502, "paynow_unavailable",
         "PayNow is not available right now. Nothing was charged; please try again");
     }
@@ -111,6 +112,8 @@ public class PayNowOrderService(
     var saved = await orders.SetQr(order.Id, made, expires);
     if (saved.IsFailure())
       return saved.FailureOrDefault()!;
+    if (!saved.Get())
+      return await this.Orphan(order, made.Intent);
     if (made.Intent.State == PayNowIntentState.Succeeded)
     {
       var settled = await this.Settle(order with { IntentId = made.Intent.IntentId }, made.Intent);
@@ -294,6 +297,28 @@ public class PayNowOrderService(
   }
 
   // Cancels the intent FIRST and acts on the gateway's answer: a payment that won the race is settled, never lost.
+  // The order was closed while its QR was being made (a cancel / expiry that ran before the intent existed): the
+  // intent must not stay payable. Cancel it at the gateway; one that was paid meanwhile settles (LatePaid: owed back).
+  private async Task<Result<PayNowOrder>> Orphan(PayNowOrder order, PayNowIntentView intent)
+  {
+    logger.LogWarning("PayNow order {OrderId} closed while its QR was made: cancelling the new intent", order.Id);
+    var view = intent;
+    if (intent.State == PayNowIntentState.Open)
+    {
+      var cancelled = await gateway.Cancel(intent.IntentId, order.Id);
+      if (cancelled.IsFailure())
+        return cancelled.FailureOrDefault()!;
+      view = cancelled.Get();
+    }
+    if (view.State == PayNowIntentState.Succeeded)
+    {
+      var settled = await this.Settle(order with { IntentId = intent.IntentId }, view);
+      if (settled.IsFailure())
+        return settled.FailureOrDefault()!;
+    }
+    return await this.Read(order.Id);
+  }
+
   internal async Task<Result<PayNowOrder>> Close(PayNowOrder order, PayNowOrderStatus to)
   {
     if (!order.IsOpen)
@@ -350,6 +375,10 @@ public class PayNowOrderService(
     {
       var read = await orders.Get(orderId);
       if (read.IsFailure() || read.Get() is not { Status: PayNowOrderStatus.Paid, ReceiptEmailSentAt: null } order)
+        return;
+      // one sender at a time; a sender that dies mid-send lets the claim run out and the sweep sends it again
+      var claimed = await orders.ClaimReceipt(orderId, this.Now, this.Now + TimeSpan.FromMinutes(5));
+      if (claimed.IsFailure() || !claimed.Get())
         return;
       var sent = await notifier.Receipt(order);
       if (sent.IsSuccess())

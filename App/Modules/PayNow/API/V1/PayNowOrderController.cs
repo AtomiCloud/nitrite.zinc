@@ -2,6 +2,7 @@ using System.Net.Mime;
 using App.Modules.Bookings.API.V1;
 using App.Modules.Common;
 using App.Modules.Payments;
+using App.Modules.Pii;
 using App.StartUp.Options;
 using App.StartUp.Registry;
 using App.StartUp.Services.Auth;
@@ -37,7 +38,8 @@ public class PayNowOrderController(
     string userId,
     [FromBody] SubmitBookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
-    [FromHeader(Name = BookingIdempotency.Header)] string? idempotencyKey
+    [FromHeader(Name = BookingIdempotency.Header)] string? idempotencyKey,
+    [FromServices] Domain.Discount.IDiscountService? discounts = null
   )
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
@@ -58,6 +60,9 @@ public class PayNowOrderController(
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
         bookingOptions.Value.MaxLinesPerSubmit))
       .Then(o => o.ToRes(), Errors.MapNone);
+    // the failure's price lines (line_problems, price_changed) hide targeted discount names from staff, as submit-lines
+    if (this.Sub() != userId && result.FailureOrDefault() is BookingSubmitException bse)
+      result = (Result<PayNowOrderRes>)bse.HideDiscountNames(await BookingController.PublicDiscountNames(discounts));
     return this.ReturnResult(Gateway(result));
   }
 

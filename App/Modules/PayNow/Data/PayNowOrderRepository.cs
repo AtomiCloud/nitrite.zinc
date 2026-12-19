@@ -110,11 +110,11 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       return row == null ? (PayNowOrder?)null : (await this.Map([row]))[0];
     });
 
-  public Task<Result<Unit>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt) =>
-    this.Run<Unit>("set qr", async () =>
+  public Task<Result<bool>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt) =>
+    this.Run<bool>("set qr", async () =>
     {
       var now = this.Now;
-      await db.PayNowOrders.Where(o => o.Id == id).ExecuteUpdateAsync(u => u
+      var n = await db.PayNowOrders.Where(o => o.Id == id && o.Status == Open).ExecuteUpdateAsync(u => u
         .SetProperty(o => o.IntentId, qr.Intent.IntentId)
         .SetProperty(o => o.ClientSecret, qr.ClientSecret)
         .SetProperty(o => o.QrCode, qr.QrCode)
@@ -122,7 +122,7 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
         .SetProperty(o => o.ExpiresAt, expiresAt)
         .SetProperty(o => o.LastCheckedAt, now)
         .SetProperty(o => o.UpdatedAt, now));
-      return new Unit();
+      return n == 1;
     });
 
   public Task<Result<Unit>> SetStatus(Guid id, PayNowOrderStatus status, DateTime now, decimal? paidAmount = null) =>
@@ -144,6 +144,17 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
     {
       await db.PayNowOrders.Where(o => o.Id == id).ExecuteUpdateAsync(u => u.SetProperty(o => o.LastCheckedAt, at));
       return new Unit();
+    });
+
+  public Task<Result<bool>> ClaimReceipt(Guid id, DateTime now, DateTime until) =>
+    this.Run<bool>("claim receipt", async () =>
+    {
+      var paid = (byte)PayNowOrderStatus.Paid;
+      var n = await db.PayNowOrders
+        .Where(o => o.Id == id && o.Status == paid && o.ReceiptEmailSentAt == null
+          && (o.ReceiptClaimUntil == null || o.ReceiptClaimUntil < now))
+        .ExecuteUpdateAsync(u => u.SetProperty(o => o.ReceiptClaimUntil, until));
+      return n == 1;
     });
 
   public Task<Result<Unit>> MarkReceiptSent(Guid id, DateTime at) =>
@@ -225,15 +236,18 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
       var order = await db.PayNowOrders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId);
       if (order == null)
         return new InvalidOperationException("A PayNow refund needs the booking's PayNow order");
-      var paid = amount;
-      if (paid == null)
-      {
-        var ticket = await db.Transactions.AsNoTracking()
-          .Where(t => t.Id == booking.TransactionId)
-          .Select(t => t.Amount)
-          .SingleAsync();
-        paid = ticket + (booking.PriorityFee ?? 0m);
-      }
+      // what THIS booking paid, in whole cents: its share of what the QR actually charged (the order's parts add up
+      // to the charge exactly). A refund is never more than that share, and is always whole cents.
+      var lines = await db.Bookings.AsNoTracking()
+        .Where(b => b.SubmissionId == orderId)
+        .Join(db.Transactions, b => b.TransactionId, t => t.Id, (b, t) => new { b.Id, t.Amount, b.PriorityFee })
+        .ToListAsync();
+      var charged = order.PaidAmount ?? PayNowAmounts.Gateway(order.Amount);
+      var shares = PayNowAmounts.Allocate(charged, lines.Select(l => (l.Id, l.Amount + (l.PriorityFee ?? 0m))).ToList());
+      var share = shares.TryGetValue(bookingId, out var s) ? s : 0m;
+      decimal? paid = amount is { } part
+        ? Math.Min(share, Math.Max(0m, decimal.Round(part, 2, MidpointRounding.ToZero)))
+        : share;
       if (paid <= 0)
         return (PayNowRefund?)null;
       var now = this.Now;
@@ -261,6 +275,17 @@ public class PayNowOrderRepository(MainDbContext db, TimeProvider clock, ILogger
     {
       var row = await db.PayNowRefunds.AsNoTracking().SingleOrDefaultAsync(r => r.BookingId == bookingId);
       return row == null ? (PayNowRefund?)null : ToDomain(row);
+    });
+
+  public Task<Result<IReadOnlyDictionary<Guid, PayNowOrderStatus>>> StatusForBookings(IReadOnlyList<Guid> bookingIds) =>
+    this.Run<IReadOnlyDictionary<Guid, PayNowOrderStatus>>("order status for bookings", async () =>
+    {
+      var rows = await db.Bookings.AsNoTracking()
+        .Where(b => bookingIds.Contains(b.Id) && b.SubmissionId != null)
+        .Join(db.PayNowOrders, b => b.SubmissionId, o => o.Id, (b, o) => new { b.Id, o.Status })
+        .ToListAsync();
+      return rows.ToDictionary(r => r.Id, r => (PayNowOrderStatus)r.Status)
+        .ToResult<IReadOnlyDictionary<Guid, PayNowOrderStatus>>();
     });
 
   public Task<Result<IReadOnlyDictionary<Guid, PayNowRefund>>> ForBookings(IReadOnlyList<Guid> bookingIds) =>

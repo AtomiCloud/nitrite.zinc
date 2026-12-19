@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -30,6 +30,7 @@ namespace App.Migrations
                     PayeeLegalName = table.Column<string>(type: "character varying(140)", maxLength: 140, nullable: false),
                     PayeePhone = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: false),
                     ReceiptEmailSentAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    ReceiptClaimUntil = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     LastCheckedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     UpdatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
@@ -119,11 +120,47 @@ namespace App.Migrations
                 name: "IX_PayNowRefunds_UserId",
                 table: "PayNowRefunds",
                 column: "UserId");
+
+            // a PayNow booking was paid up front like a wallet one: it earned its ticket, and collected ticket + boost.
+            // (an unpaid one never completes, so it never reaches a revenue query)
+            migrationBuilder.Sql(@"DROP VIEW IF EXISTS ""BookingRevenue"";");
+            migrationBuilder.Sql(
+                @"CREATE VIEW ""BookingRevenue"" AS
+                SELECT b.""Id"" AS ""BookingId"",
+                  CASE WHEN b.""PaymentMethod"" IN (0, 2) THEN t.""Amount""
+                       ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Revenue"",
+                  CASE WHEN b.""PaymentMethod"" IN (0, 2)
+                         THEN t.""Amount"" + CASE WHEN b.""Priority"" AND COALESCE(b.""PriorityFee"", 0) > 0 THEN b.""PriorityFee"" ELSE 0 END
+                       ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Collected""
+                FROM ""Bookings"" b
+                JOIN ""Transactions"" t ON t.""Id"" = b.""TransactionId""
+                LEFT JOIN ""CardCharges"" cc ON cc.""BookingId"" = b.""Id"" AND cc.""State"" IN (6, 8);"
+            );
+
+            // booking_stats: a PayNow booking counts only once its order was PAID (an unpaid / expired QR is not demand)
+            migrationBuilder.Sql(App.Modules.Bookings.Data.BookingStatsView.DropSql());
+            migrationBuilder.Sql(App.Modules.Bookings.Data.BookingStatsView.CreateSql(payNow: true));
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql(App.Modules.Bookings.Data.BookingStatsView.DropSql());
+            migrationBuilder.Sql(App.Modules.Bookings.Data.BookingStatsView.CreateSql(payNow: false));
+            migrationBuilder.Sql(@"DROP VIEW IF EXISTS ""BookingRevenue"";");
+            migrationBuilder.Sql(
+                @"CREATE VIEW ""BookingRevenue"" AS
+                SELECT b.""Id"" AS ""BookingId"",
+                  CASE WHEN b.""PaymentMethod"" = 0 THEN t.""Amount""
+                       ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Revenue"",
+                  CASE WHEN b.""PaymentMethod"" = 0
+                         THEN t.""Amount"" + CASE WHEN b.""Priority"" AND COALESCE(b.""PriorityFee"", 0) > 0 THEN b.""PriorityFee"" ELSE 0 END
+                       ELSE COALESCE(cc.""CapturedAmount"", 0) END AS ""Collected""
+                FROM ""Bookings"" b
+                JOIN ""Transactions"" t ON t.""Id"" = b.""TransactionId""
+                LEFT JOIN ""CardCharges"" cc ON cc.""BookingId"" = b.""Id"" AND cc.""State"" IN (6, 8);"
+            );
+
             migrationBuilder.DropTable(
                 name: "PayNowRefunds");
 

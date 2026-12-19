@@ -70,8 +70,14 @@ public sealed class FakePayNowOrders : IPayNowOrderRepository, IPayNowRefundLedg
   public Task<Result<PayNowOrder?>> FindByIntent(string intentId) =>
     Task.FromResult((Result<PayNowOrder?>)this.Orders.Values.FirstOrDefault(o => o.IntentId == intentId));
 
-  public Task<Result<Unit>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt)
+  // test hook: runs just before the QR is saved (e.g. a cancel that wins the race)
+  public Action<Guid>? BeforeSetQr;
+
+  public Task<Result<bool>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt)
   {
+    this.BeforeSetQr?.Invoke(id);
+    if (this.Orders[id].Status != PayNowOrderStatus.AwaitingPayment)
+      return Task.FromResult(false.ToResult());
     this.Orders[id] = this.Orders[id] with
     {
       IntentId = qr.Intent.IntentId,
@@ -80,8 +86,20 @@ public sealed class FakePayNowOrders : IPayNowOrderRepository, IPayNowRefundLedg
       QrPageUrl = qr.QrPageUrl,
       ExpiresAt = expiresAt,
     };
-    return Task.FromResult(new Unit().ToResult());
+    return Task.FromResult(true.ToResult());
   }
+
+  public readonly HashSet<Guid> ReceiptClaims = [];
+
+  public Task<Result<bool>> ClaimReceipt(Guid id, DateTime now, DateTime until) =>
+    Task.FromResult(this.ReceiptClaims.Add(id).ToResult());
+
+  public Task<Result<IReadOnlyDictionary<Guid, PayNowOrderStatus>>> StatusForBookings(IReadOnlyList<Guid> bookingIds) =>
+    Task.FromResult(this.Orders.Values
+      .SelectMany(o => o.BookingIds.Select(b => (b, o.Status)))
+      .Where(x => bookingIds.Contains(x.b))
+      .ToDictionary(x => x.b, x => x.Status)
+      .ToResult<IReadOnlyDictionary<Guid, PayNowOrderStatus>>());
 
   public Task<Result<Unit>> SetStatus(Guid id, PayNowOrderStatus status, DateTime now, decimal? paidAmount = null)
   {

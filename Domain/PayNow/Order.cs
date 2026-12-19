@@ -64,6 +64,37 @@ public record PayNowOrder
 public static class PayNowAmounts
 {
   public static decimal Gateway(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
+
+  // What each booking of an order PAID, in whole cents, so the parts add up to exactly what the QR charged ("charged")
+  // even when line prices carry more decimals. Largest remainder: every line gets its price cut down to cents, then the
+  // cents left over go one each to the lines with the largest cut-off fractions (ties: booking id order).
+  // Deterministic: the same order always splits the same way, whenever a refund is computed.
+  public static IReadOnlyDictionary<Guid, decimal> Allocate(decimal charged, IReadOnlyList<(Guid Id, decimal Price)> lines)
+  {
+    var result = new Dictionary<Guid, decimal>();
+    if (lines.Count == 0)
+      return result;
+    var sorted = lines.OrderBy(l => l.Id).ToList();
+    var target = (long)decimal.Round(charged * 100m, 0, MidpointRounding.AwayFromZero);
+    var floors = sorted.Select(l => (long)decimal.Floor(Math.Max(0m, l.Price) * 100m)).ToArray();
+    var left = target - floors.Sum();
+    var order = sorted
+      .Select((l, i) => (i, frac: Math.Max(0m, l.Price) * 100m - floors[i]))
+      .OrderByDescending(x => x.frac)
+      .ThenBy(x => x.i)
+      .Select(x => x.i)
+      .ToArray();
+    // left is 0..n-1 when charged = the rounded sum; a smaller charge takes cents back from the same lines
+    for (var k = 0; left != 0 && k < order.Length * 1000; k++)
+    {
+      var i = order[k % order.Length];
+      if (left > 0) { floors[i]++; left--; }
+      else if (floors[i] > 0) { floors[i]--; left++; }
+    }
+    for (var i = 0; i < sorted.Count; i++)
+      result[sorted[i].Id] = floors[i] / 100m;
+    return result;
+  }
 }
 
 public static class PayNowIds
@@ -222,11 +253,15 @@ public interface IPayNowOrderRepository
 
   Task<Result<PayNowOrder?>> FindByIntent(string intentId);
 
-  Task<Result<Unit>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt);
+  // only while the order is still AwaitingPayment; false = it was closed meanwhile (the QR must not be shown)
+  Task<Result<bool>> SetQr(Guid id, PayNowQr qr, DateTime expiresAt);
 
   Task<Result<Unit>> SetStatus(Guid id, PayNowOrderStatus status, DateTime now, decimal? paidAmount = null);
 
   Task<Result<Unit>> MarkChecked(Guid id, DateTime at);
+
+  // take the receipt for sending until "until" (false = sent already, or another sender holds it)
+  Task<Result<bool>> ClaimReceipt(Guid id, DateTime now, DateTime until);
 
   Task<Result<Unit>> MarkReceiptSent(Guid id, DateTime at);
 
@@ -244,6 +279,9 @@ public interface IPayNowOrderRepository
 
   // admin list
   Task<Result<IReadOnlyList<PayNowOrder>>> Search(PayNowOrderStatus? status, string? userId, int limit, int skip);
+
+  // the status of the order each booking belongs to (bookings without one are left out)
+  Task<Result<IReadOnlyDictionary<Guid, PayNowOrderStatus>>> StatusForBookings(IReadOnlyList<Guid> bookingIds);
 }
 
 // What staff and emails see of a payee (the owner sees their own details unmasked)

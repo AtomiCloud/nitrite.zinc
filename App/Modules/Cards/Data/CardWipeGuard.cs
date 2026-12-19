@@ -53,14 +53,22 @@ public class CardWipeGuard(MainDbContext db, TimeProvider clock, ILogger<CardWip
     (byte)Domain.PayNow.PayNowRefundStatus.RequireManualIntervention,
   ];
 
-  private async Task<bool> HasPayNowUnsettled(string userId) =>
-    await db.Bookings.AnyAsync(x =>
+  // A PayNow ticket that was bought can still be cancelled (Terminated) until its train leaves, and that refund needs
+  // the payee: erasure waits until the last such train has left (SGT date)
+  private async Task<bool> HasPayNowUnsettled(string userId)
+  {
+    var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime.AddHours(8));
+    return await db.Bookings.AnyAsync(x =>
       x.UserId == userId && x.PaymentMethod == (byte)PaymentMethod.PayNow && PayNowLive.Contains(x.Status))
+    || await db.Bookings.AnyAsync(x =>
+      x.UserId == userId && x.PaymentMethod == (byte)PaymentMethod.PayNow
+      && x.Status == (byte)BookStatus.Completed && x.Date >= today)
     || await db.PayNowOrders.AnyAsync(x =>
       x.UserId == userId
       && (x.Status == (byte)Domain.PayNow.PayNowOrderStatus.AwaitingPayment
         || x.Status == (byte)Domain.PayNow.PayNowOrderStatus.RequireManualIntervention))
     || await db.PayNowRefunds.AnyAsync(x => x.UserId == userId && PayNowRefundOpen.Contains(x.Status));
+  }
 
   private Task<bool> HasUnsettled(string userId) =>
     db.CardCharges.AnyAsync(x => x.UserId == userId && Unsettled.Contains(x.State))

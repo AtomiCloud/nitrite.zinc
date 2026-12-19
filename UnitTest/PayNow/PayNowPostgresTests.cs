@@ -217,4 +217,108 @@ public class PayNowPostgresTests
     (await orders.Get(made.OrderId)).Get()!.Status.Should().Be(PayNowOrderStatus.Expired);
     (await orders.ListOpen(DateTime.UtcNow, DateTime.UtcNow, 10)).Get().Should().NotContain(o => o.Id == made.OrderId);
   }
+
+  [Fact]
+  public async Task A_paid_PayNow_booking_is_offered_to_the_buyer_without_any_saved_card()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var date = Slot();
+    var request = new BookingSubmitRequest([Line(date)], "10");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    (await orders.ActivateBookings(made.OrderId)).Get().Should().HaveCount(1);
+
+    await using var check = NewDb();
+    (await check.SavedCards.AnyAsync(c => c.UserId == user)).Should().BeFalse();
+    var row = await check.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == made.OrderId);
+    var repo = new BookingRepository(check, NullLogger<BookingRepository>.Instance, new Cdc());
+    (await repo.Reserve(BookingSubmitTests.Line().Booking.Direction, date, row.Time)).Get()!.Id.Should().Be(row.Id);
+  }
+
+  [Fact]
+  public async Task A_new_order_needs_a_payee_but_a_replay_does_not()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, _, _) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot())], "10");
+
+    (await submit.SubmitPayNow(user, "new", Hash(request), request, null, 10, null, TimeSpan.FromMinutes(10), "SGD"))
+      .FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("paynow_profile_required");
+
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    // the profile was deleted since: the same key + body still answers the same order
+    var again = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, null, TimeSpan.FromMinutes(10), "SGD")).Get();
+    again.OrderId.Should().Be(made.OrderId);
+  }
+
+  [Fact]
+  public async Task A_part_refund_is_whole_cents_and_never_more_than_what_the_booking_paid()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot())], "10");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var id = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == made.OrderId)).Id;
+
+    (await orders.Owe(id, 7.4567m, PayNowRefundReason.Terminated)).Get()!.Amount.Should().Be(7.45m);
+
+    var other = new BookingSubmitRequest([Line(Slot())], "10");
+    var second = (await submit.SubmitPayNow(user, "k2", Hash(other), other, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    var id2 = (await db.Bookings.AsNoTracking().SingleAsync(b => b.SubmissionId == second.OrderId)).Id;
+    (await orders.Owe(id2, 99m, PayNowRefundReason.Terminated)).Get()!.Amount.Should().Be(10m, "capped at what it paid");
+  }
+
+  [Fact]
+  public async Task Booking_stats_count_a_PayNow_booking_only_once_its_order_is_paid()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var date = Slot();
+    var open = new BookingSubmitRequest([Line(date)], "10");
+    (await submit.SubmitPayNow(user, "open", Hash(open), open, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).IsSuccess().Should().BeTrue();
+    var expired = new BookingSubmitRequest([Line(date, "PN456")], "10");
+    var x = (await submit.SubmitPayNow(user, "exp", Hash(expired), expired, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    await orders.CancelBookings(x.OrderId, DateTime.UtcNow);
+    await orders.SetStatus(x.OrderId, PayNowOrderStatus.Expired, DateTime.UtcNow);
+    var paid = new BookingSubmitRequest([Line(date, "PN789")], "10");
+    var p = (await submit.SubmitPayNow(user, "paid", Hash(paid), paid, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    await orders.SetStatus(p.OrderId, PayNowOrderStatus.Paid, DateTime.UtcNow, 10m);
+    await orders.ActivateBookings(p.OrderId);
+
+    await using var check = NewDb();
+    await check.Database.ExecuteSqlRawAsync($"REFRESH MATERIALIZED VIEW {BookingStatsView.Name}");
+    var total = await check.Database
+      .SqlQuery<int>($"SELECT CAST(COALESCE(SUM(\"Total\"), 0) AS int) AS \"Value\" FROM booking_stats WHERE \"Date\" = {date}")
+      .SingleAsync();
+    total.Should().Be(1, "only the paid order is demand");
+  }
+
+  [Fact]
+  public async Task Erasure_waits_while_a_bought_PayNow_ticket_can_still_be_cancelled()
+  {
+    if (Conn == null) return;
+    await using var db = NewDb();
+    var user = await NewUser(db);
+    var (submit, orders, _) = Wire(db, new Cdc());
+    var request = new BookingSubmitRequest([Line(Slot())], "10");
+    var made = (await submit.SubmitPayNow(user, "k", Hash(request), request, null, 10, Payee, TimeSpan.FromMinutes(10), "SGD")).Get();
+    await orders.SetStatus(made.OrderId, PayNowOrderStatus.Paid, DateTime.UtcNow, 10m);
+    await db.Bookings.Where(b => b.SubmissionId == made.OrderId)
+      .ExecuteUpdateAsync(u => u.SetProperty(b => b.Status, (byte)BookStatus.Completed));
+
+    var guard = new CardWipeGuard(db, TimeProvider.System, NullLogger<CardWipeGuard>.Instance);
+    (await guard.EnsureSettled(user)).IsFailure().Should().BeTrue("the train has not left: a termination would owe a refund");
+
+    await db.Bookings.Where(b => b.SubmissionId == made.OrderId)
+      .ExecuteUpdateAsync(u => u.SetProperty(b => b.Date, new DateOnly(2000, 1, 1)));
+    (await guard.EnsureSettled(user)).IsSuccess().Should().BeTrue();
+  }
 }

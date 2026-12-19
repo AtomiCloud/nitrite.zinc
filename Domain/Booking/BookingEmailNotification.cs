@@ -21,7 +21,8 @@ public enum BookingEmailNotificationType
   PayNowReceipt,
 }
 
-public record PayNowReceiptLine(BookingRecord Booking, decimal Amount, decimal PriorityFee);
+// Paid = this booking's whole-cent share of the charge (PayNowAmounts.Allocate); null = Amount + PriorityFee
+public record PayNowReceiptLine(BookingRecord Booking, decimal Amount, decimal PriorityFee, decimal? Paid = null);
 
 public record PayNowReceiptDetails
 {

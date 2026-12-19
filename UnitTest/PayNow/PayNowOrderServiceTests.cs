@@ -1,3 +1,4 @@
+using System.Globalization;
 using CSharp_Result;
 using Domain.Booking;
 using Domain.PayNow;
@@ -33,15 +34,76 @@ public class PayNowOrderServiceTests
   private static BookingSubmitRequest Request() => new([], "36");
 
   [Fact]
-  public async Task Create_without_a_PayNow_profile_is_refused_before_anything_is_made()
+  public async Task Create_without_a_PayNow_profile_lets_the_submit_decide_after_its_key_replay_and_makes_no_QR()
   {
     this.payee = null;
-    var r = await this.Service().Create("user-1", "k1", "h", Request(), null, 10);
+    var service = this.Service();
+    this.submitStub!.Handlers["SubmitPayNow"] = _ => Task.FromResult((Result<PayNowSubmitted>)
+      new BookingSubmitException(422, "paynow_profile_required", "Add your PayNow details"));
+
+    var r = await service.Create("user-1", "k1", "h", Request(), null, 10);
 
     r.FailureOrDefault().Should().BeOfType<BookingSubmitException>()
       .Which.Code.Should().Be("paynow_profile_required");
-    this.submitStub!.Calls.Should().BeEmpty();
+    this.submitStub.Calls.Single().Args.OfType<PayNowPayee>().Should().BeEmpty("the live profile (none) is passed; a replay never needs it");
     this.gateway.Calls.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task An_order_closed_while_its_QR_was_made_cancels_the_new_intent_and_shows_no_QR()
+  {
+    var service = this.Service();
+    // a customer cancel / expiry that ran before the intent existed (it found no intent to cancel)
+    this.orders.BeforeSetQr = id =>
+      this.orders.Orders[id] = this.orders.Orders[id] with { Status = PayNowOrderStatus.Cancelled };
+
+    var r = await service.Create("user-1", "k1", "h", Request(), null, 10);
+
+    r.Get().Status.Should().Be(PayNowOrderStatus.Cancelled);
+    r.Get().QrCode.Should().BeNull();
+    this.gateway.Calls.Should().Equal("create", "cancel");
+    this.orders.Owed.Should().BeEmpty();
+  }
+
+  [Fact]
+  public async Task An_orphan_intent_that_was_paid_meanwhile_is_LatePaid_and_owed_back()
+  {
+    var service = this.Service();
+    this.orders.BeforeSetQr = id =>
+      this.orders.Orders[id] = this.orders.Orders[id] with { Status = PayNowOrderStatus.Cancelled };
+    this.gateway.OnCancel = id => FakePayNowGateway.Intent(id, PayNowIntentState.Succeeded, 36m);
+    this.gateway.OnGet = id => FakePayNowGateway.Intent(id, PayNowIntentState.Succeeded, 36m);
+
+    var r = await service.Create("user-1", "k1", "h", Request(), null, 10);
+
+    r.Get().Status.Should().Be(PayNowOrderStatus.LatePaid);
+    this.orders.Owed.Should().HaveCount(2).And.OnlyContain(o => o.Reason == PayNowRefundReason.LatePaid);
+  }
+
+  [Fact]
+  public async Task A_QR_failure_whose_close_finds_the_order_paid_answers_paid_not_502()
+  {
+    var service = this.Service();
+    this.gateway.OnCreate = (_, _) => new HttpRequestException("timeout after the gateway made it");
+    this.gateway.OnFind = _ => FakePayNowGateway.Intent("int_7", PayNowIntentState.Succeeded, 36m);
+    this.gateway.OnGet = id => FakePayNowGateway.Intent(id, PayNowIntentState.Succeeded, 36m);
+
+    var r = await service.Create("user-1", "k1", "h", Request(), null, 10);
+
+    r.Get().Status.Should().Be(PayNowOrderStatus.Paid);
+    r.Get().BookingIds.Should().AllSatisfy(b => this.orders.Bookings[b].Should().Be(BookStatus.Pending));
+  }
+
+  [Fact]
+  public async Task A_receipt_already_claimed_by_another_sender_is_not_sent_twice()
+  {
+    var o = this.orders.Add(PayNowOrderStatus.Paid);
+    this.orders.Orders[o.Id] = this.orders.Orders[o.Id] with { PaidAt = DateTime.UtcNow.AddMinutes(-5) };
+    this.orders.ReceiptClaims.Add(o.Id);
+
+    await this.Service().Sweep(10);
+
+    this.notifier.Receipts.Should().BeEmpty();
   }
 
   [Fact]
@@ -301,6 +363,54 @@ public class PayNowOrderServiceTests
 
 public class PayNowValueTests
 {
+  private static readonly Guid A = Guid.Parse("00000000-0000-0000-0000-00000000000a");
+  private static readonly Guid B = Guid.Parse("00000000-0000-0000-0000-00000000000b");
+  private static readonly Guid C = Guid.Parse("00000000-0000-0000-0000-00000000000c");
+
+  [Fact]
+  public void Fractional_line_prices_split_into_whole_cents_that_add_up_to_the_charge()
+  {
+    // 3 x 10.003333.. = 30.01 charged; each share is whole cents and the shares add up exactly
+    var lines = new List<(Guid, decimal)> { (A, 10.0033333m), (B, 10.0033333m), (C, 10.0033334m) };
+    var charged = 30.01m;
+
+    var shares = PayNowAmounts.Allocate(charged, lines);
+
+    shares.Values.Sum().Should().Be(30.01m);
+    shares.Values.Should().OnlyContain(v => v == decimal.Round(v, 2));
+    shares.Values.Should().BeEquivalentTo([10.01m, 10.00m, 10.00m]);
+    PayNowAmounts.Allocate(charged, [.. lines.AsEnumerable().Reverse()]).Should().BeEquivalentTo(shares,
+      "the same order always splits the same way");
+  }
+
+  [Theory]
+  [InlineData("12.345", "12.35")]
+  [InlineData("12.344", "12.34")]
+  [InlineData("18", "18")]
+  public void One_line_gets_exactly_the_charge(string price, string charge)
+  {
+    var p = decimal.Parse(price, CultureInfo.InvariantCulture);
+    PayNowAmounts.Allocate(PayNowAmounts.Gateway(p), [(A, p)])[A].Should().Be(decimal.Parse(charge, CultureInfo.InvariantCulture));
+  }
+
+  [Fact]
+  public void A_charge_below_the_rounded_sum_takes_cents_back_and_never_goes_negative()
+  {
+    var shares = PayNowAmounts.Allocate(10.00m, [(A, 5.5m), (B, 5.5m)]);
+    shares.Values.Sum().Should().Be(10.00m);
+    shares.Values.Should().OnlyContain(v => v >= 0);
+  }
+
+  [Theory]
+  [InlineData(PayNowOrderStatus.AwaitingPayment, "AwaitingPayment")]
+  [InlineData(PayNowOrderStatus.Paid, "Paid")]
+  [InlineData(PayNowOrderStatus.LatePaid, "Paid")]
+  [InlineData(PayNowOrderStatus.Expired, "Unpaid")]
+  [InlineData(PayNowOrderStatus.Cancelled, "Unpaid")]
+  [InlineData(PayNowOrderStatus.RequireManualIntervention, "UnderReview")]
+  public void The_payment_state_comes_from_the_order(PayNowOrderStatus order, string state) =>
+    App.Modules.Bookings.API.V1.BookingPaymentEnricher.PayNowPaymentState("Cancelled", order).Should().Be(state);
+
   [Theory]
   [InlineData("ssn_0123456789abcdef0123456789abcdef", true)]
   [InlineData("ssn_0123456789abcdef0123456789abcdef_c", true)]

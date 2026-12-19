@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace App.Migrations
 {
     [DbContext(typeof(MainDbContext))]
-    [Migration("20261219065842_AddPayNowOrders")]
+    [Migration("20261219072642_AddPayNowOrders")]
     partial class AddPayNowOrders
     {
         /// <inheritdoc />
@@ -1206,6 +1206,9 @@ namespace App.Migrations
                     b.Property<string>("QrPageUrl")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTime?>("ReceiptClaimUntil")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("ReceiptEmailSentAt")
                         .HasColumnType("timestamp with time zone");

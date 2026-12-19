@@ -351,6 +351,12 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
         )
         .SumAsync(b => (decimal?)b.Transaction.Amount);
 
+      // a PayNow booking's termination refund is not a ledger row: it is its PayNowRefunds row
+      var payNowTerminated = (byte)Domain.PayNow.PayNowRefundReason.Terminated;
+      var payNowTerminationRefunds = await db
+        .PayNowRefunds.Where(r => r.Reason == payNowTerminated && r.CreatedAt >= afterUtc && r.CreatedAt < beforeUtc)
+        .SumAsync(r => (decimal?)r.Amount);
+
       decimal LedgerSum(TransactionType type, string? to = null) =>
         ledgerMonths
           .Where(x => x.TransactionType == (short)type && (to == null || x.To == to))
@@ -369,7 +375,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
           Accounts.Usable.DisplayName
         ),
         TerminatedGross = terminatedGross ?? 0m,
-        TerminationRefunds = LedgerSum(TransactionType.BookingTerminated),
+        TerminationRefunds = LedgerSum(TransactionType.BookingTerminated) + (payNowTerminationRefunds ?? 0m),
       };
 
       // payments-vs-payouts split per GatewayFeeBuckets: account-level fee
@@ -761,6 +767,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       var completedBooking = (byte)BookStatus.Completed;
       var terminatedBooking = (byte)BookStatus.Terminated;
       var terminatedLedger = (short)TransactionType.BookingTerminated;
+      var payNowTerminatedReason = (byte)Domain.PayNow.PayNowRefundReason.Terminated;
       // paymentFees = Payment + AccountFee (deposit-acceptance costs feeding
       // gwRate); payoutFees = Transfer + Refund ONLY — see GatewayFeeBuckets
       var payment = (byte)GatewayFeeSourceType.Payment;
@@ -992,6 +999,33 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
           UNION ALL
 
           SELECT
+            CAST((r."CreatedAt" AT TIME ZONE 'UTC' + INTERVAL '8 hours') AS date) AS "Date",
+            CAST(0 AS numeric) AS "Deposits",
+            CAST(0 AS numeric) AS "PaymentFees",
+            CAST(0 AS numeric) AS "PayoutFees",
+            CAST(0 AS int) AS "CompletedCount",
+            CAST(0 AS numeric) AS "CompletedCollected",
+            CAST(0 AS numeric) AS "CompletedKtmbCost",
+            CAST(0 AS int) AS "CompletedWithActual",
+            CAST(0 AS int) AS "TerminatedCount",
+            CAST(0 AS numeric) AS "TerminatedCollected",
+            SUM(r."Amount") AS "TerminationRefunds",
+            CAST(0 AS numeric) AS "TerminatedKtmbGrossExact",
+            CAST(0 AS numeric) AS "TerminatedKtmbRefund",
+            CAST(0 AS numeric) AS "TerminatedKtmbGrossEstimated",
+            CAST(0 AS int) AS "TerminatedWithExactRefund",
+            CAST(0 AS int) AS "WithdrawalCount",
+            CAST(0 AS numeric) AS "WithdrawalGross",
+            CAST(0 AS numeric) AS "WithdrawalFeeIncome"
+          FROM "PayNowRefunds" r
+          WHERE r."Reason" = {payNowTerminatedReason}
+            AND r."CreatedAt" >= {afterUtc}
+            AND r."CreatedAt" < {beforeUtc}
+          GROUP BY 1
+
+          UNION ALL
+
+          SELECT
             CAST((w."CompletedAt" AT TIME ZONE 'UTC' + INTERVAL '8 hours') AS date) AS "Date",
             CAST(0 AS numeric) AS "Deposits",
             CAST(0 AS numeric) AS "PaymentFees",
@@ -1089,7 +1123,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
           AND b."CompletedAt" < {beforeUtc}
           AND b."PriceBreakdown" IS NOT NULL
           AND (
-            b."PaymentMethod" = 0
+            b."PaymentMethod" IN (0, 2)
             OR EXISTS (SELECT 1 FROM "CardCharges" cc WHERE cc."BookingId" = b."Id" AND cc."State" IN (6, 8))
           )
         GROUP BY 1, 2
@@ -1105,7 +1139,7 @@ public class BookingAnalysisRepository(MainDbContext db, ILogger<BookingAnalysis
       && b.CompletedAt != null
       && b.CompletedAt >= afterUtc
       && b.CompletedAt < beforeUtc
-      && (b.PaymentMethod == 0 || db.CardCharges.Any(c => c.BookingId == b.Id && (c.State == 6 || c.State == 8)))
+      && (b.PaymentMethod == 0 || b.PaymentMethod == 2 || db.CardCharges.Any(c => c.BookingId == b.Id && (c.State == 6 || c.State == 8)))
     );
     var total = await completedInRange.CountAsync();
     var withBreakdown = await completedInRange.Where(b => b.PriceBreakdown != null).CountAsync();

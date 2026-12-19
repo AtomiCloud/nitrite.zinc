@@ -80,7 +80,12 @@ public class AirwallexPayNowGateway(AirWallexClient client, ILogger<AirwallexPay
     if (r.IsFailure())
       return r.FailureOrDefault()!;
     // a paid intent wins over any other the order may have
-    var items = r.Get().Items.Where(i => !string.IsNullOrWhiteSpace(i.Id)).Select(View).ToList();
+    // only an intent the gateway itself ties to THIS order id (the list filter is not trusted alone)
+    var mine = PayNowIds.Request(orderId);
+    var items = r.Get().Items
+      .Where(i => !string.IsNullOrWhiteSpace(i.Id) && i.MerchantOrderId == mine)
+      .Select(View)
+      .ToList();
     return items.FirstOrDefault(i => i.State == PayNowIntentState.Succeeded)
       ?? items.FirstOrDefault(i => i.State == PayNowIntentState.Open)
       ?? items.FirstOrDefault();

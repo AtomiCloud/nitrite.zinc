@@ -844,7 +844,7 @@ public class BookingController(
   }
 
   // names of the discounts that may be shown to anyone: existing and not aimed at users
-  private static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
+  internal static async Task<IReadOnlySet<string>> PublicDiscountNames(IDiscountService? discounts)
   {
     var names = new HashSet<string>();
     if (discounts == null)

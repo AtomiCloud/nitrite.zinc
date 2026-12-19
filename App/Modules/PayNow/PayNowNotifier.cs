@@ -25,6 +25,10 @@ public class PayNowNotifier(IBookingRepository bookings, IBookingEmailNotifier e
       logger.LogWarning("PayNow receipt for order {OrderId}: no bookings found", order.Id);
       return new Unit();
     }
+    var shares = PayNowAmounts.Allocate(order.PaidAmount ?? order.GatewayAmount,
+      lines.Select(l => (l.Booking.Principal.Id, l.Line.Amount + l.Line.PriorityFee)).ToList());
+    lines = lines.Select(l => (l.Booking, l.Line with { Paid = shares.TryGetValue(l.Booking.Principal.Id, out var p) ? p : null }))
+      .ToList();
     var first = lines[0].Booking;
     return await email.SendNotification(
       new BookingEmailNotificationRequest

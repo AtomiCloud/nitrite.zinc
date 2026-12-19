@@ -200,7 +200,7 @@ public class BookingEmailNotifierAdapter(
           time = l.Booking.Time.ToString("HH:mm"),
           // first name only: the full name and passport stay out of email
           passenger = l.Booking.Passenger.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "",
-          amount = (l.Amount + l.PriorityFee).ToString("0.00"),
+          amount = (l.Paid ?? l.Amount + l.PriorityFee).ToString("0.00"),
           priority = l.PriorityFee > 0,
           priorityFee = l.PriorityFee.ToString("0.00"),
         }).ToArray(),
