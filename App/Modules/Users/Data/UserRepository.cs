@@ -394,14 +394,29 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
 
       if (await db.BookingAttemptEvidence.AnyAsync(e => db.Bookings.Any(b => b.Id == e.BookingId && b.UserId == id)))
         return RetainedEvidence();
+      // A booking is a money and audit record, so it must not go with a
+      // deleted account. The database would still cascade it, so it is
+      // refused here.
+      if (await db.Bookings.AnyAsync(b => b.UserId == id))
+        return UserHasRecords();
       db.Users.Remove(a);
       await db.SaveChangesAsync();
       return new Unit();
     }
+    catch (DbUpdateConcurrencyException e) when (IsVanishedAccount(e, id))
+    {
+      // Another request deleted this account between the read and the DELETE,
+      // so nothing was affected. It is gone either way: the same not-found as
+      // any other unknown id, not an error.
+      db.ChangeTracker.Clear();
+      logger.LogInformation("User '{Id}' was already deleted by another request", id);
+      return (Unit?)null;
+    }
     catch (Exception e) when (IsEvidenceConstraint(e))
     {
-      // Evidence may commit after the preflight. The FK rolls the deletion
-      // back atomically; preserve its append-only history and name the refusal.
+      // A booking and its evidence may both commit after the checks above.
+      // The FK rolls the deletion back atomically; preserve its append-only
+      // history and name the refusal.
       db.ChangeTracker.Clear();
       return RetainedEvidence();
     }
@@ -426,11 +441,20 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
   private static BookingSubmitException RetainedEvidence() => MultiSlotBooking.Refuse("feature_protected",
     "This account has retained booking attempt evidence; erase its personal data instead of deleting it");
 
-  // The refusal for an account that other retained rows still reference.
-  // Public and pure so the text staff read is pinned by unit tests: it names
-  // the erasure endpoint to use instead.
+  // The refusal for an account that owns a booking, or that other retained
+  // rows still reference. Public and pure so the text staff read is pinned by
+  // unit tests: it names the erasure endpoint to use instead.
   public static BookingSubmitException UserHasRecords() => MultiSlotBooking.Refuse("user_has_records",
     "This account still has records that are kept (such as bookings), so it cannot be deleted. To erase its personal data (PDPA), use POST /api/v1/User/{id}/wipe");
+
+  // A failed save means "already gone" only when the one statement that
+  // affected no row was this account's own DELETE. A concurrency failure about
+  // anything else is a real error.
+  private static bool IsVanishedAccount(DbUpdateConcurrencyException error, string id) =>
+    error.Entries is [var only]
+    && only.State == EntityState.Deleted
+    && only.Entity is UserData { Id: var row }
+    && row == id;
 
   private static bool IsEvidenceConstraint(Exception error) =>
     ForeignKeyViolation(error)?.ConstraintName == "FK_BookingAttemptEvidence_Bookings_BookingId";

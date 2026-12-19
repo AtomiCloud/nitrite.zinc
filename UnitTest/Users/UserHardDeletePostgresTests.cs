@@ -21,10 +21,12 @@ using UnitTest.Cards;
 namespace UnitTest.Users;
 
 // Opt in with ZINC_TEST_PG, like the other *PostgresTests (skipped without it).
-// Admin DELETE /api/v1/User/{id} against a REAL database. A kept row that still
-// references the account makes Postgres refuse the DELETE (SQLSTATE 23503),
-// which used to escape as a 500: it is the 409 user_has_records now, the
-// database stays untouched, and only a foreign key violation is ever refused.
+// Admin DELETE /api/v1/User/{id} against a REAL database. A booking, or a kept
+// row that still references the account, makes the hard delete a 409
+// (user_has_records): for the kept rows the database refuses the DELETE with
+// SQLSTATE 23503, which used to escape as a 500. Only a foreign key violation
+// is ever refused that way, and an account deleted meanwhile is a plain
+// not-found.
 public class UserHardDeletePostgresTests
 {
   private static readonly string? Conn = Environment.GetEnvironmentVariable("ZINC_TEST_PG");
@@ -59,25 +61,44 @@ public class UserHardDeletePostgresTests
     }
   }
 
-  // fails the account's own DELETE with a database error that is NOT a
-  // foreign key violation; every other command runs normally
-  private sealed class FailDelete(string sqlState) : DbCommandInterceptor
+  // fails the account's own DELETE with a given error; every other command
+  // runs normally
+  private sealed class FailDelete(Func<Exception> error) : DbCommandInterceptor
   {
     public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
       CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
     {
       if (command.CommandText.Contains("DELETE FROM \"Users\"", StringComparison.Ordinal))
-        throw new DbUpdateException("injected failure",
-          new PostgresException($"injected {sqlState}", "ERROR", "ERROR", sqlState));
+        throw error();
       return ValueTask.FromResult(result);
+    }
+  }
+
+  // deletes the account through another context right after this context has
+  // read it: the loser of two admins deleting one account at once
+  private sealed class DeleteAfterRead(string account) : DbCommandInterceptor
+  {
+    public bool Deleted;
+
+    public override async ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command,
+      CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+    {
+      if (this.Deleted || !command.CommandText.Contains("FROM \"Users\"", StringComparison.Ordinal))
+        return result;
+      this.Deleted = true;
+      await using var winner = NewDb();
+      var first = await new UserRepository(winner, NullLogger<UserRepository>.Instance).Delete(account);
+      first.IsSuccess().Should().BeTrue(first.FailureOrDefault()?.ToString());
+      return result;
     }
   }
 
   [Theory]
   [InlineData("booking")]
+  [InlineData("booking without an audit row")]
   [InlineData("party")]
   [InlineData("completed withdrawal")]
-  public async Task An_account_that_a_kept_row_still_references_is_refused_and_nothing_is_deleted(string kept)
+  public async Task An_account_with_a_booking_or_another_kept_row_is_refused_and_nothing_is_deleted(string kept)
   {
     if (Conn == null) return;
     await using var setup = NewDb();
@@ -85,6 +106,7 @@ public class UserHardDeletePostgresTests
     switch (kept)
     {
       case "booking": await AddBooking(setup, account); break;
+      case "booking without an audit row": await AddBooking(setup, account, auditRow: false); break;
       case "party": await AddParty(setup, account); break;
       case "completed withdrawal": await AddCompletedWithdrawal(setup, account); break;
     }
@@ -97,18 +119,18 @@ public class UserHardDeletePostgresTests
     refusal.Code.Should().Be("user_has_records");
     refusal.Message.Should().Contain("POST /api/v1/User/{id}/wipe");
 
-    // the refused DELETE rolled back whole: the account and every kept row survive
+    // the account and every record of it survive
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
     (await check.Wallets.AsNoTracking().AnyAsync(x => x.UserId == account)).Should().BeTrue();
-    (await check.Bookings.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept == "booking" ? 1 : 0);
+    (await check.Bookings.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept.StartsWith("booking") ? 1 : 0);
     (await check.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept == "booking" ? 1 : 0);
     (await check.BookingParties.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept == "party" ? 1 : 0);
     (await check.Withdrawals.AsNoTracking().CountAsync(x => x.CompleterId == account)).Should().Be(kept == "completed withdrawal" ? 1 : 0);
   }
 
   [Fact]
-  public async Task An_account_that_no_kept_row_references_is_still_deleted()
+  public async Task An_account_without_a_booking_or_a_kept_row_is_still_deleted()
   {
     if (Conn == null) return;
     await using var setup = NewDb();
@@ -146,6 +168,20 @@ public class UserHardDeletePostgresTests
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == clean)).Should().BeFalse();
   }
 
+  [Fact]
+  public async Task An_account_another_request_deleted_meanwhile_is_a_not_found()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+
+    await using var loser = NewDb(new DeleteAfterRead(account));
+    var result = await new UserRepository(loser, NullLogger<UserRepository>.Instance).Delete(account);
+
+    result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    result.Get().Should().BeNull("gone either way: the not-found of any unknown id, never an error");
+  }
+
   [Theory]
   [InlineData(PostgresErrorCodes.UniqueViolation)]
   [InlineData(PostgresErrorCodes.CheckViolation)]
@@ -155,11 +191,37 @@ public class UserHardDeletePostgresTests
     await using var setup = NewDb();
     var account = await NewAccount(setup);
 
-    await using var failing = NewDb(new FailDelete(sqlState));
+    await using var failing = NewDb(new FailDelete(() => new DbUpdateException("injected failure",
+      new PostgresException($"injected {sqlState}", "ERROR", "ERROR", sqlState))));
     var repo = new UserRepository(failing, NullLogger<UserRepository>.Instance);
     Func<Task<Result<Unit?>>> delete = () => repo.Delete(account);
     (await delete.Should().ThrowAsync<DbUpdateException>()).Which.InnerException.Should().BeOfType<PostgresException>()
       .Which.SqlState.Should().Be(sqlState);
+    await using var check = NewDb();
+    (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
+  }
+
+  [Fact]
+  public async Task A_concurrency_failure_about_another_row_is_still_an_error()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var account = await NewAccount(setup);
+    var other = await NewAccount(setup);
+    var otherWallet = await setup.Wallets.AsNoTracking().SingleAsync(w => w.UserId == other);
+
+    // a reused context still carries another account's pending wallet delete,
+    // and that row has vanished since
+    await using var reused = NewDb();
+    reused.Wallets.Remove(await reused.Wallets.SingleAsync(w => w.Id == otherWallet.Id));
+    await using (var gone = NewDb())
+      await gone.Wallets.Where(w => w.Id == otherWallet.Id).ExecuteDeleteAsync();
+
+    var repo = new UserRepository(reused, NullLogger<UserRepository>.Instance);
+    Func<Task<Result<Unit?>>> delete = () => repo.Delete(account);
+    var failure = (await delete.Should().ThrowAsync<DbUpdateConcurrencyException>(
+      "only this account's own vanished DELETE is a not-found")).Which;
+    failure.Entries.Should().ContainSingle(e => e.Entity is WalletData);
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
   }
@@ -175,21 +237,27 @@ public class UserHardDeletePostgresTests
     return id;
   }
 
-  // a booking bought through submit/purchase: the idempotency audit row in
-  // BookingSubmissions is kept (RESTRICT), and so is the booking that cites it
-  private static async Task AddBooking(MainDbContext db, string user)
+  // A booking as submit/purchase records it: the idempotency audit row in
+  // BookingSubmissions (kept, RESTRICT) and the booking that cites it. Without
+  // the audit row it is the shape of a purchase that sent no Idempotency-Key,
+  // which the database would still cascade with the account.
+  private static async Task AddBooking(MainDbContext db, string user, bool auditRow = true)
   {
     var wallet = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == user);
-    var submission = new BookingSubmissionData
+    Guid? submission = null;
+    if (auditRow)
     {
-      Id = Guid.NewGuid(),
-      UserId = user,
-      IdempotencyKey = Guid.NewGuid().ToString("N"),
-      LineCount = 1,
-      QuotedTotal = 10m,
-      CreatedAt = DateTime.UtcNow,
-    };
-    db.BookingSubmissions.Add(submission);
+      submission = Guid.NewGuid();
+      db.BookingSubmissions.Add(new BookingSubmissionData
+      {
+        Id = submission.Value,
+        UserId = user,
+        IdempotencyKey = Guid.NewGuid().ToString("N"),
+        LineCount = 1,
+        QuotedTotal = 10m,
+        CreatedAt = DateTime.UtcNow,
+      });
+    }
     var transaction = new TransactionData
     {
       Id = Guid.NewGuid(),
@@ -207,7 +275,7 @@ public class UserHardDeletePostgresTests
       Id = Guid.NewGuid(),
       UserId = user,
       TransactionId = transaction.Id,
-      SubmissionId = submission.Id,
+      SubmissionId = submission,
       CreatedAt = DateTime.UtcNow,
       Date = new DateOnly(2200, 1, 1).AddDays(Random.Shared.Next(5000)),
       Time = new TimeOnly(8, 30),

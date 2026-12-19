@@ -336,10 +336,11 @@ public class UserController(
     );
   }
 
-  // Admin-only hard delete of the row and whatever cascades from it. Rows that
-  // must be kept refuse it with a 409 that points staff at the PDPA wipe above:
-  // user_has_records (another record still references the account) or
-  // feature_protected (retained booking attempt evidence).
+  // Admin-only hard delete of the row and whatever cascades from it. Records
+  // that must be kept refuse it with a 409 that points staff at the PDPA wipe
+  // above: user_has_records (the account owns a booking, or another kept row
+  // still references it) or feature_protected (retained booking attempt
+  // evidence). An account another request deleted meanwhile is a 404.
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpDelete("{id}")]
   public async Task<ActionResult> Delete(string id)
   {

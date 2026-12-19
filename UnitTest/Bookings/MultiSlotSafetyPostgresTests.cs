@@ -113,7 +113,7 @@ public class MultiSlotSafetyPostgresTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
-  public async Task UserHardDeletionPreservesRetainedAttemptEvidenceAndOrdinaryDeletionStillWorks(bool retained)
+  public async Task UserHardDeletionKeepsTheBookingAndNamesTheMoreSpecificRefusal(bool retained)
   {
     if (Conn == null) return;
     await using var setup = NewDb();
@@ -131,12 +131,11 @@ public class MultiSlotSafetyPostgresTests
     }
     await using var deleting = NewDb();
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
-    if (retained)
-      Code(result).Should().Be("feature_protected");
-    else
-      result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
-    (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().Be(retained);
-    (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().Be(retained);
+    // a booking is a money record and never cascades away with its account; retained
+    // attempt evidence on it is the more specific refusal
+    Code(result).Should().Be(retained ? "feature_protected" : "user_has_records");
+    (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
+    (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().BeTrue();
     (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(retained ? 1 : 0);
   }
 
@@ -174,10 +173,52 @@ public class MultiSlotSafetyPostgresTests
     await using var deleting = NewDb(race);
     var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
     race.Inserted.Should().BeTrue();
-    Code(result).Should().Be("feature_protected");
+    // the booking check runs after the evidence check and refuses first, so the
+    // DELETE never runs; the late evidence survives with its booking
+    Code(result).Should().Be("user_has_records");
     (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
     (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == id)).Should().BeTrue();
     (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == id)).Should().Be(1);
+  }
+
+  // commits a feature booking and its evidence on a separate connection right
+  // before the account's DELETE executes: both checks have already seen nothing
+  private sealed class BookingAfterChecksProbe(string user) : DbCommandInterceptor
+  {
+    public Guid Booking;
+
+    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+      CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+      if (this.Booking == default && command.CommandText.Contains("DELETE FROM \"Users\"", StringComparison.Ordinal))
+      {
+        await using var reporter = NewDb();
+        this.Booking = await Insert(reporter, user, Passport(), Future(), new Seed(T(8), Options: [T(8), T(9)]));
+        reporter.BookingAttemptEvidence.Add(new BookingAttemptEvidenceData
+        {
+          Id = Guid.NewGuid(), BookingId = this.Booking, AttemptId = Guid.NewGuid(), Kind = "observed", Train = T(8),
+          BookingNumber = "raced", TicketNumber = "raced", CreatedAt = DateTime.UtcNow, Unreconciled = true,
+        });
+        await reporter.SaveChangesAsync(cancellationToken);
+      }
+      return result;
+    }
+  }
+
+  [Fact]
+  public async Task ABookingAndItsEvidenceCommittingAfterBothChecksStillRefuseDeletionAndSurvive()
+  {
+    if (Conn == null) return;
+    await using var setup = NewDb();
+    var user = await NewUser(setup);
+    var race = new BookingAfterChecksProbe(user);
+    await using var deleting = NewDb(race);
+    var result = await new UserRepository(deleting, NullLogger<UserRepository>.Instance).Delete(user);
+    race.Booking.Should().NotBeEmpty();
+    Code(result).Should().Be("feature_protected", "the evidence FK stops the DELETE that both checks let through");
+    (await setup.Users.AsNoTracking().AnyAsync(x => x.Id == user)).Should().BeTrue();
+    (await setup.Bookings.AsNoTracking().AnyAsync(x => x.Id == race.Booking)).Should().BeTrue();
+    (await setup.BookingAttemptEvidence.AsNoTracking().CountAsync(x => x.BookingId == race.Booking)).Should().Be(1);
   }
 
   // synthetic test secrets only

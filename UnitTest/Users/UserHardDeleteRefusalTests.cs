@@ -56,7 +56,7 @@ public class UserHardDeleteRefusalTests
     Exception[] others =
     [
       new DbUpdateException("connection lost", new IOException("connection lost")),
-      new DbUpdateConcurrencyException("the row vanished", []),
+      new DbUpdateConcurrencyException("the row vanished"),
       new InvalidOperationException("not a database error"),
     ];
 
