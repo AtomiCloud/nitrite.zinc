@@ -102,11 +102,16 @@ public class CardRepository(MainDbContext db, TimeProvider clock, ILogger<CardRe
     }
   }
 
-  public async Task<Result<int>> CountSetupsSince(string userId, DateTime since)
+  public async Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since)
   {
     try
     {
-      return await db.SavedCards.CountAsync(x => x.UserId == userId && x.CreatedAt >= since);
+      var rows = await db
+        .SavedCards.AsNoTracking()
+        .Where(x => x.UserId == userId && x.CreatedAt >= since)
+        .OrderBy(x => x.CreatedAt)
+        .ToListAsync();
+      return ((IReadOnlyList<SavedCard>)rows.Select(x => x.ToDomain()).ToList()).ToResult();
     }
     catch (Exception e)
     {

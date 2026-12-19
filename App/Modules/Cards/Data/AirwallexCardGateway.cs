@@ -90,6 +90,10 @@ public class AirwallexCardGateway(AirWallexClient client, IOptionsMonitor<BrandO
       CustomerId = i.CustomerId,
       SetupRef = i.Metadata != null && i.Metadata.TryGetValue("setup_ref", out var sr) ? sr : null,
       ConsentId = string.IsNullOrWhiteSpace(consent) ? null : consent,
+      // a payment attempt on the intent, or an intent that moved past "waiting for a card", means a card was tried
+      HasAttempt =
+        i.LatestPaymentAttempt is not null
+        || !i.Status.Equals("REQUIRES_PAYMENT_METHOD", StringComparison.OrdinalIgnoreCase),
     };
   }
 

@@ -54,9 +54,11 @@ public interface ICardRepository
   // the user's newest Pending setup
   Task<Result<SavedCard?>> GetLatestPending(string userId);
 
-  Task<Result<int>> CountSetupsSince(string userId, DateTime since);
+  // every setup the user started since `since`, oldest first (any status): the daily limit counts only the ones whose
+  // card was really attempted, which the service decides
+  Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since);
 
-  // ATOMIC per user (advisory lock): refuses (null) once `max` setups were started
+  // ATOMIC per user (advisory lock): refuses (null) once `max` setups of ANY kind were started
   // since `since`, else retires older Pending rows and inserts the one live Pending
   Task<Result<SavedCard?>> TryCreatePending(string userId, DateTime since, int max, string setupRef, string intentId);
 

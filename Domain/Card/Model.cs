@@ -93,6 +93,11 @@ public record SetupIntentView
   // the consent the confirmed intent created (null until then)
   public string? ConsentId { get; init; }
 
+  // the customer really tried a card on this intent (a payment attempt exists, or the intent moved past
+  // REQUIRES_PAYMENT_METHOD). false = the hosted page was opened and left: it never reached the card network.
+  // Unknown is taken as true: the daily limit never loosens on a guess
+  public bool HasAttempt { get; init; } = true;
+
   public bool Succeeded => this.Status.Equals("SUCCEEDED", StringComparison.OrdinalIgnoreCase);
 
   // still being worked on by the customer (not an error: the browser may retry)
@@ -231,11 +236,19 @@ public enum CardFailureKind
 
 // A card operation the caller must be told about (mapped to 404/409/400/429/401/503).
 // Code is a stable machine string for argon.
-public class CardOperationException(CardFailureKind kind, string code, string message, Exception? cause = null)
-  : Exception(message, cause)
+public class CardOperationException(
+  CardFailureKind kind,
+  string code,
+  string message,
+  Exception? cause = null,
+  DateTimeOffset? retryAfter = null
+) : Exception(message, cause)
 {
   public CardFailureKind Kind { get; } = kind;
   public string Code { get; } = code;
+
+  // TooManyRequests only: when the caller may try again (UTC)
+  public DateTimeOffset? RetryAfter { get; } = retryAfter;
 }
 
 public static class CardCodes

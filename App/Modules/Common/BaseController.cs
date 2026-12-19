@@ -97,26 +97,34 @@ public class AtomiControllerBase(IAuthHelper h) : ControllerBase
       ),
       Domain.Booking.BookingSubmitException bse => this.Error(
         (HttpStatusCode)bse.Status, new BookingSubmissionProblem(bse)),
-      CardOperationException coe => this.Error(
-        coe.Kind switch
-        {
-          CardFailureKind.NotFound => HttpStatusCode.NotFound,
-          CardFailureKind.Conflict => HttpStatusCode.Conflict,
-          CardFailureKind.Invalid => HttpStatusCode.BadRequest,
-          CardFailureKind.TooManyRequests => HttpStatusCode.TooManyRequests,
-          CardFailureKind.PaymentRequired => HttpStatusCode.PaymentRequired,
-          CardFailureKind.Unprocessable => HttpStatusCode.UnprocessableEntity,
-          CardFailureKind.Unauthenticated => HttpStatusCode.Unauthorized,
-          _ => HttpStatusCode.ServiceUnavailable,
-        },
-        new CardProblem(coe.Message, coe.Kind, coe.Code)
-      ),
+      CardOperationException coe => this.CardRefusal(coe),
       NotFoundException nfe => this.Error(
         HttpStatusCode.NotFound,
         new EntityNotFound(nfe.Message, nfe.Type, nfe.RequestIdentifier)
       ),
       _ => throw new AggregateException("Unhandled Exception", e),
     };
+  }
+
+  private ActionResult CardRefusal(CardOperationException coe)
+  {
+    // a throttled caller is told how long to wait, in the standard header as well as in the problem
+    if (coe.RetryAfter is { } at)
+      this.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling((at - DateTimeOffset.UtcNow).TotalSeconds)).ToString();
+    return this.Error(
+      coe.Kind switch
+      {
+        CardFailureKind.NotFound => HttpStatusCode.NotFound,
+        CardFailureKind.Conflict => HttpStatusCode.Conflict,
+        CardFailureKind.Invalid => HttpStatusCode.BadRequest,
+        CardFailureKind.TooManyRequests => HttpStatusCode.TooManyRequests,
+        CardFailureKind.PaymentRequired => HttpStatusCode.PaymentRequired,
+        CardFailureKind.Unprocessable => HttpStatusCode.UnprocessableEntity,
+        CardFailureKind.Unauthenticated => HttpStatusCode.Unauthorized,
+        _ => HttpStatusCode.ServiceUnavailable,
+      },
+      new CardProblem(coe.Message, coe.Kind, coe.Code, coe.RetryAfter)
+    );
   }
 
   // also used by PiiInvalidRequestAuditFilter, which answers a throttled malformed request

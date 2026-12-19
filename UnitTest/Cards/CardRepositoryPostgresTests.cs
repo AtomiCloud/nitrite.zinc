@@ -112,7 +112,9 @@ public class CardRepositoryPostgresTests
     // Assert
     (await r.GetById(a.Id)).SuccessOrDefault()!.Status.Should().Be(SavedCardStatus.Failed);
     (await r.GetLatestPending(u)).SuccessOrDefault()!.Id.Should().Be(b.Id);
-    (await r.CountSetupsSince(u, DateTime.UtcNow.AddDays(-1))).SuccessOrDefault().Should().Be(2);
+    var listed = (await r.ListSetupsSince(u, DateTime.UtcNow.AddDays(-1))).SuccessOrDefault()!;
+    listed.Select(x => x.Id).Should().Equal(a.Id, b.Id);
+    (await r.ListSetupsSince(u, DateTime.UtcNow.AddMinutes(1))).SuccessOrDefault()!.Should().BeEmpty();
   }
 
   [Fact]

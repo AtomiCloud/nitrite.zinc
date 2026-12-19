@@ -26,18 +26,70 @@ public class CardService(
 
   // ---- setup ----
 
+  // A setup whose hosted page was opened and left never reached the card network, so it does not use up the daily
+  // allowance (MaxSetupsPerDay counts real card attempts: the card-testing guard). Setups STARTED are still capped at
+  // StartCapFactor x the allowance: an unattempted intent can be confirmed later from a stale tab, so an unlimited
+  // number of them would be an unlimited number of attempts.
+  private const int StartCapFactor = 3;
+
+  private async Task<Result<CardOperationException?>> SetupRefusal(string userId, DateTime now)
+  {
+    var max = settings.MaxSetupsPerDay;
+    var listed = await repo.ListSetupsSince(userId, now.AddDays(-1));
+    if (listed.IsFailure())
+      return listed.FailureOrDefault()!;
+    var started = listed.SuccessOrDefault()!.OrderBy(x => x.CreatedAt).ToList();
+    // fewer started than the allowance: nothing to decide, and no gateway call is made
+    if (started.Count < max)
+      return (CardOperationException?)null;
+
+    var customer = await repo.GetCustomerId(userId);
+    if (customer.IsFailure())
+      return customer.FailureOrDefault()!;
+    var customerId = customer.SuccessOrDefault() ?? "";
+    var verdicts = await Task.WhenAll(started.Select(x => this.CardWasAttempted(x, customerId)));
+    var attempted = started.Where((_, i) => verdicts[i]).ToList();
+
+    // a window that is full frees up when its (n - limit + 1)-th oldest member ages out
+    DateTime? until = null;
+    var cap = max * StartCapFactor;
+    if (attempted.Count >= max)
+      until = attempted[attempted.Count - max].CreatedAt.AddDays(1);
+    if (started.Count >= cap && started[started.Count - cap].CreatedAt.AddDays(1) is var capUntil && (until == null || capUntil > until))
+      until = capUntil;
+    if (until == null)
+      return (CardOperationException?)null;
+    return new CardOperationException(
+      CardFailureKind.TooManyRequests,
+      CardCodes.SetupLimit,
+      $"At most {max} card setups per day",
+      retryAfter: new DateTimeOffset(DateTime.SpecifyKind(until.Value, DateTimeKind.Utc))
+    );
+  }
+
+  // true when the setup used up allowance: it ended in a card, or its intent saw a payment attempt. A setup we cannot
+  // judge (no intent on record, the gateway is down) counts: the limit never loosens on a guess
+  private async Task<bool> CardWasAttempted(SavedCard setup, string customerId)
+  {
+    if (setup.Status is SavedCardStatus.Active or SavedCardStatus.Invalid || !string.IsNullOrWhiteSpace(setup.ConsentId))
+      return true;
+    if (string.IsNullOrWhiteSpace(setup.IntentId))
+      return true;
+    var view = await gateway.GetSetupIntent(setup.IntentId, customerId);
+    if (view.IsFailure())
+      return true;
+    // the gateway has no such intent: nothing was ever attempted on it
+    return view.SuccessOrDefault()?.HasAttempt ?? false;
+  }
+
   public async Task<Result<CardSetup>> Setup(string userId)
   {
     var now = clock.GetUtcNow().UtcDateTime;
-    var count = await repo.CountSetupsSince(userId, now.AddDays(-1));
-    if (count.IsFailure())
-      return count.FailureOrDefault()!;
-    if (count.SuccessOrDefault() >= settings.MaxSetupsPerDay)
-      return Fail<CardSetup>(
-        CardFailureKind.TooManyRequests,
-        CardCodes.SetupLimit,
-        $"At most {settings.MaxSetupsPerDay} card setups per day"
-      );
+    var refusal = await this.SetupRefusal(userId, now);
+    if (refusal.IsFailure())
+      return refusal.FailureOrDefault()!;
+    if (refusal.SuccessOrDefault() is { } refused)
+      return refused;
 
     // a signed-in user with no row here (never registered): refused BEFORE any gateway call, so no customer is created
     var exists = await repo.UserExists(userId);
@@ -60,18 +112,25 @@ public class CardService(
     var made = intent.SuccessOrDefault()!;
 
     // the row is created after the gateway calls, so a gateway outage does not
-    // burn the daily allowance or leave stray Pending rows. Quota check + insert
-    // are ONE atomic repository call: parallel requests cannot bypass the limit
+    // burn the daily allowance or leave stray Pending rows. Start-cap check + insert
+    // are ONE atomic repository call: parallel requests cannot bypass the cap
     // or leave two live Pending rows.
-    var pending = await repo.TryCreatePending(userId, now.AddDays(-1), settings.MaxSetupsPerDay, setupRef, made.Id);
+    var pending = await repo.TryCreatePending(
+      userId,
+      now.AddDays(-1),
+      settings.MaxSetupsPerDay * StartCapFactor,
+      setupRef,
+      made.Id
+    );
     if (pending.IsFailure())
       return pending.FailureOrDefault()!;
     if (pending.SuccessOrDefault() is not { } created)
-      return Fail<CardSetup>(
-        CardFailureKind.TooManyRequests,
-        CardCodes.SetupLimit,
-        $"At most {settings.MaxSetupsPerDay} card setups per day"
-      );
+    {
+      // lost a race at the cap: say when it frees up (the same rule as above), else the plain refusal
+      var late = await this.SetupRefusal(userId, now);
+      return late.SuccessOrDefault()
+        ?? new CardOperationException(CardFailureKind.TooManyRequests, CardCodes.SetupLimit, $"At most {settings.MaxSetupsPerDay} card setups per day");
+    }
 
     return template with { SetupId = created.Id, IntentId = made.Id, ClientSecret = made.ClientSecret };
   }

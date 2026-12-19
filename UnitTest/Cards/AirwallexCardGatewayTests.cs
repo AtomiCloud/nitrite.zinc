@@ -243,6 +243,17 @@ public class AirwallexCardGatewayTests
     (await g.CreateSetupIntent("cus_9", "abc", "SGD")).FailureOrDefault().Should().BeOfType<CardOperationException>().Which.Kind.Should().Be(CardFailureKind.Unavailable);
   }
 
+  [Theory]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_PAYMENT_METHOD","customer_id":"cus_1"}""", false)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_PAYMENT_METHOD","customer_id":"cus_1","latest_payment_attempt":{"id":"att_1","status":"FAILED"}}""", true)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"REQUIRES_CUSTOMER_ACTION","customer_id":"cus_1"}""", true)]
+  [InlineData("""{"id":"int_1","amount":0,"status":"SUCCEEDED","customer_id":"cus_1","payment_consent_id":"cst_a"}""", true)]
+  public async Task ASetupIntentReportsWhetherACardWasEverTriedOnIt(string body, bool attempted)
+  {
+    var (g, _) = Make(_ => Json(body));
+    (await g.GetSetupIntent("int_1", "cus_1")).SuccessOrDefault()!.HasAttempt.Should().Be(attempted);
+  }
+
   [Fact]
   public async Task TheConsentOfASucceededSetupIntentIsReadFromTheIntentOrTheAttemptOrTheConsentList()
   {

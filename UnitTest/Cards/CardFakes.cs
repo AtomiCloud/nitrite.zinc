@@ -85,8 +85,10 @@ public sealed class FakeCardRepo(TimeProvider clock) : ICardRepository
         .ToResult()
     );
 
-  public Task<Result<int>> CountSetupsSince(string userId, DateTime since) =>
-    Task.FromResult(this.Cards.Count(x => x.UserId == userId && x.CreatedAt >= since).ToResult());
+  public Task<Result<IReadOnlyList<SavedCard>>> ListSetupsSince(string userId, DateTime since) =>
+    Task.FromResult(
+      ((IReadOnlyList<SavedCard>)this.Cards.Where(x => x.UserId == userId && x.CreatedAt >= since).OrderBy(x => x.CreatedAt).ToList()).ToResult()
+    );
 
   public readonly HashSet<string> UnregisteredUsers = [];
 
@@ -357,12 +359,21 @@ public sealed class FakeCardGateway : ICardGateway
       return Task.FromResult(this.Unavailable<SetupIntent>());
     var id = $"int_{setupRef}";
     this.SetupIntentsCreated.Add((customerId, setupRef, id));
-    this.SetupIntents[id] = new SetupIntentView { Id = id, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = customerId, SetupRef = setupRef };
+    // a fresh intent: the hosted page has not been used yet, so no card was attempted
+    this.SetupIntents[id] = new SetupIntentView { Id = id, Status = "REQUIRES_PAYMENT_METHOD", Amount = 0m, CustomerId = customerId, SetupRef = setupRef, HasAttempt = false };
     return Task.FromResult(new SetupIntent { Id = id, ClientSecret = $"secret_{id}" }.ToResult());
   }
 
-  public Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId) =>
-    Task.FromResult(this.Down ? this.Unavailable<SetupIntentView?>() : this.SetupIntents.GetValueOrDefault(intentId).ToResult());
+  // the customer typed a card on the hosted page (it was tried, whatever came of it)
+  public void Attempt(string intentId) => this.SetupIntents[intentId] = this.SetupIntents[intentId] with { HasAttempt = true };
+
+  public int SetupIntentReads { get; private set; }
+
+  public Task<Result<SetupIntentView?>> GetSetupIntent(string intentId, string customerId)
+  {
+    this.SetupIntentReads++;
+    return Task.FromResult(this.Down ? this.Unavailable<SetupIntentView?>() : this.SetupIntents.GetValueOrDefault(intentId).ToResult());
+  }
 
   // the customer finished the hosted page: the intent succeeded and created this consent
   public void Succeed(string intentId, string? consentId) =>

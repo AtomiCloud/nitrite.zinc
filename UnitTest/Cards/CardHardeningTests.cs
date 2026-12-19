@@ -400,15 +400,15 @@ public class CardSetupHardeningTests
   }
 
   [Fact]
-  public async Task TheDailySetupLimitIsDecidedByTheAtomicRepositoryCall()
+  public async Task TheSetupStartCapIsDecidedByTheAtomicRepositoryCall()
   {
-    // Arrange
+    // Arrange: allowance 2 => at most 6 setups started per day, attempted or not
     var h = new CardHarness(s => s with { MaxSetupsPerDay = 2 });
     h.Repo.Customers["u1"] = "cus_u1";
 
     // Act
-    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
-    (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
+    for (var i = 0; i < 6; i++)
+      (await h.Service.Setup("u1")).IsSuccess().Should().BeTrue();
     var third = CardHarness.Err(await h.Service.Setup("u1"));
 
     // Assert
