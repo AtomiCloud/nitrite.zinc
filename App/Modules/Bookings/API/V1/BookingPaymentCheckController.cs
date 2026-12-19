@@ -53,7 +53,8 @@ public partial class BookingController
     if (proof.IsFailure())
       return this.ReturnResult((Result<BookingPrincipalRes>)proof.FailureOrDefault()!);
     var result = await service.KtmbNotPaid(id, attemptId, payToken, proof.Get(),
-      TimeSpan.FromMinutes(options.Value.KtmbNotPaidDepartureBufferMinutes)).Then(b => b?.ToRes(), Errors.MapAll);
+      TimeSpan.FromMinutes(options.Value.KtmbNotPaidDepartureBufferMinutes),
+      TimeSpan.FromHours(options.Value.KtmbNotPaidMaxHours)).Then(b => b?.ToRes(), Errors.MapAll);
     return this.ReturnNullableResult(result,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString()));
   }

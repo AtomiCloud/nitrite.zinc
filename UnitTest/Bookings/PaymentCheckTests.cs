@@ -200,6 +200,23 @@ public class PaymentCheckTests
   private static readonly TimeOnly TrainTime = new(9, 0);
   private static readonly DateTimeOffset Departs = new(2026, 12, 20, 1, 0, 0, TimeSpan.Zero);
   private static readonly TimeSpan Buffer = TimeSpan.FromMinutes(15);
+  private static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
+
+  [Theory]
+  [InlineData(-25 * 60, true)]
+  [InlineData(-24 * 60 - 1, true)]
+  [InlineData(-24 * 60, false)]
+  [InlineData(-23 * 60, false)]
+  [InlineData(0, false)]
+  public void AFenceOlderThanTheLimitIsTooOld(int minutesFromNow, bool tooOld) =>
+    KtmbNotPaidRules.TooOld(Now.AddMinutes(minutesFromNow), Now, MaxAge).Should().Be(tooOld);
+
+  [Fact]
+  public void TheAgeLimitFollowsTheConfiguredHours()
+  {
+    KtmbNotPaidRules.TooOld(Now.AddHours(-2), Now, TimeSpan.FromHours(1)).Should().BeTrue();
+    KtmbNotPaidRules.TooOld(Now.AddHours(-2), Now, TimeSpan.FromHours(3)).Should().BeFalse();
+  }
 
   [Theory]
   [InlineData(-120, false)]
@@ -339,7 +356,7 @@ public class PaymentCheckTests
   public async Task AReopenedRowGoesBackToPendingThroughTheRowUpdate()
   {
     var (service, repo) = Rig();
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer, MaxAge);
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
     repo.ResolveCalls.Should().Be(1);
     repo.UpdateCalls.Should().Be(1, "the one status write is what commits the CDC outbox row for a feature row");
@@ -351,7 +368,7 @@ public class PaymentCheckTests
   public async Task AStaleRowIsRefusedBeforeAnythingIsWritten()
   {
     var (service, repo) = Rig(b => b with { PayToken = Guid.NewGuid() });
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer, MaxAge);
     result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be("stale");
     repo.ResolveCalls.Should().Be(0);
     repo.UpdateCalls.Should().Be(0);
@@ -365,7 +382,7 @@ public class PaymentCheckTests
   {
     var (service, repo) = Rig();
     repo.ResolveResult = new BookingSubmitException(status, code, "refused");
-    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer);
+    var result = await service.KtmbNotPaid(repo.Booking!.Principal.Id, Attempt, Token, Proof(), Buffer, MaxAge);
     result.FailureOrDefault().Should().BeOfType<BookingSubmitException>().Which.Code.Should().Be(code);
     repo.UpdateCalls.Should().Be(0);
   }
@@ -376,7 +393,7 @@ public class PaymentCheckTests
     var proxy = BookingRepoProxy.Make(null, out var repo);
     var service = new BookingService(repo, null!, null!, null!, new PassThroughTx(), null!, null!, null!, null!,
       null!, null!, null!, null!, NullLogger<BookingService>.Instance);
-    var result = await service.KtmbNotPaid(Guid.NewGuid(), Attempt, Token, Proof(), Buffer);
+    var result = await service.KtmbNotPaid(Guid.NewGuid(), Attempt, Token, Proof(), Buffer, MaxAge);
     result.IsFailure().Should().BeTrue();
     proxy.ResolveCalls.Should().Be(0);
   }
@@ -395,6 +412,7 @@ public class PaymentCheckTests
     {
       o.KtmbNotPaidEnabled = on;
       o.KtmbNotPaidDepartureBufferMinutes = 40;
+      o.KtmbNotPaidMaxHours = 36;
     });
 
   private static string NotPaidRoute(Guid id, Guid attempt, Guid token) =>
@@ -405,16 +423,19 @@ public class PaymentCheckTests
   {
     new App.StartUp.Options.BookingOption().KtmbNotPaidEnabled.Should().BeFalse();
     new App.StartUp.Options.BookingOption().KtmbNotPaidDepartureBufferMinutes.Should().Be(15);
+    new App.StartUp.Options.BookingOption().KtmbNotPaidMaxHours.Should().Be(24);
     var yaml = new ConfigurationBuilder()
       .AddYamlFile(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "App", "Config", "settings.yaml")).Build();
     yaml["Booking:KtmbNotPaidEnabled"].Should().Be("false");
     yaml["Booking:KtmbNotPaidDepartureBufferMinutes"].Should().Be("15");
+    yaml["Booking:KtmbNotPaidMaxHours"].Should().Be("24");
     var charts = new[] { "api_chart", "migration_chart" }.Select(c => new ConfigurationBuilder()
       .AddYamlFile(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "infra", c, "app", "settings.yaml")).Build());
     foreach (var chart in charts)
     {
       chart["Booking:KtmbNotPaidEnabled"].Should().Be("false");
       chart["Booking:KtmbNotPaidDepartureBufferMinutes"].Should().Be("15");
+      chart["Booking:KtmbNotPaidMaxHours"].Should().Be("24");
     }
   }
 
@@ -444,6 +465,7 @@ public class PaymentCheckTests
       args[2].Should().Be(Token);
       seen = (KtmbNotPaidProof)args[3]!;
       args[4].Should().Be(TimeSpan.FromMinutes(40), "the configured buffer is passed to the service");
+      args[5].Should().Be(TimeSpan.FromHours(36), "the configured maximum age is passed to the service");
       var pending = BuyingHarness.MakeBooking(BookStatus.Pending, 10, null).Principal with { Id = id };
       return Task.FromResult(((BookingPrincipal?)pending).ToResult());
     };

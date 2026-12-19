@@ -47,7 +47,7 @@ public interface IBookingRepository
 
   // Under the row lock: no attempt evidence of any kind, the train not within the departure buffer, a valid proof; then the audit row and the cleared fence.
   Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
-    TimeSpan departureBuffer) =>
+    TimeSpan departureBuffer, TimeSpan maxAge) =>
     Task.FromResult<Result<Unit>>(new NotSupportedException());
 
   // drop whatever the unit of work has cached, so the next read sees the database again (a retried transaction

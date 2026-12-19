@@ -42,6 +42,9 @@ public class BookingOption
   // the not-paid resolution is refused (409 past_cutoff) when the attempt's train departs within this many minutes
   [Range(0, 1440)] public int KtmbNotPaidDepartureBufferMinutes { get; set; } = 15;
 
+  // ... and (409 past_cutoff) when more than this many hours passed since the attempt's pay fence started
+  [Range(1, 720)] public int KtmbNotPaidMaxHours { get; set; } = 24;
+
   public const int MinPassportKeySecretLength = 32;
 
   public bool PassportKeyConfigured() =>

@@ -49,14 +49,14 @@ public partial class BookingService
   // shape as PayNotSent: the audit row and the cleared fence, then this attempt's card authorisation claimed for
   // voiding and the status back to Pending (the update commits the CDC outbox row tin reads Pending from).
   public Task<Result<BookingPrincipal?>> KtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
-    TimeSpan departureBuffer)
+    TimeSpan departureBuffer, TimeSpan maxAge)
   {
     Domain.Card.CardCharge? toVoid = null;
     return transaction.StartReadCommitted(
       () => repo.GetForTransition(null, id)
         .NullToError(id.ToString())
         .DoAwait(DoType.MapErrors, b => Task.FromResult(KtmbNotPaidRules.CheckState(b.Principal, attemptId, payToken)))
-        .DoAwait(DoType.MapErrors, _ => repo.ResolveKtmbNotPaid(id, attemptId, payToken, proof, departureBuffer))
+        .DoAwait(DoType.MapErrors, _ => repo.ResolveKtmbNotPaid(id, attemptId, payToken, proof, departureBuffer, maxAge))
         .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
         .ThenAwait(_ => repo.Update(null, id,
           new BookingStatus { Status = BookStatus.Pending, CompletedAt = null }, null, null))

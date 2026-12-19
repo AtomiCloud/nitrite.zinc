@@ -208,8 +208,13 @@ public static class KtmbNotPaidRules
   public static bool PastCutoff(DateOnly date, TimeOnly time, DateTimeOffset now, TimeSpan buffer) =>
     BookingPurchaseTiming.LeadTime(date, time, now) <= buffer;
 
+  public const int DefaultMaxHours = 24;
+
+  // The fence is older than the longest an unclear attempt may be resolved automatically: after that, humans decide.
+  public static bool TooOld(DateTimeOffset payStartedAt, DateTimeOffset now, TimeSpan maxAge) => now > payStartedAt + maxAge;
+
   public static BookingSubmitException PastCutoffRefusal() => MultiSlotBooking.Refuse("past_cutoff",
-    "The attempt's train departs too soon (or has departed): a reopened row could not be bought in time");
+    "The attempt's train departs too soon (or has departed), or the unclear payment is too old: a human must decide");
 
   // the state a "KTMB did not take the money" resolution may reopen; anything else is 409 stale
   public static Result<int> CheckState(BookingPrincipal b, Guid attemptId, Guid payToken) =>

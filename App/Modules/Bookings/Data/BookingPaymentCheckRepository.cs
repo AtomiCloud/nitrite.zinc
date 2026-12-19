@@ -54,11 +54,11 @@ public partial class BookingRepository
   // The decision that reopens a fenced row KTMB may have charged, so it is the strictest transition of the file.
   // Everything is re-read under the row lock (the same lock every other writer of the attempt takes), in this order:
   // the row still owns the unclear attempt (stale), no ticket evidence of ANY kind exists for the attempt
-  // (evidence_exists: a ticket was seen and humans decide), the attempt's train is not about to leave (past_cutoff),
+  // (evidence_exists: a ticket was seen and humans decide), the attempt's train is not about to leave and the fence is not too old (past_cutoff),
   // the proof holds (invalid_proof). Only then, in the one
   // surrounding transaction: the audit line and the cleared fence.
   public Task<Result<Unit>> ResolveKtmbNotPaid(Guid id, Guid attemptId, Guid payToken, KtmbNotPaidProof proof,
-    TimeSpan departureBuffer) =>
+    TimeSpan departureBuffer, TimeSpan maxAge) =>
     SafetyRun<Unit>(async () =>
     {
       var row = await BookingMultiSlotSafety.Lock(db, id);
@@ -84,6 +84,9 @@ public partial class BookingRepository
       if (KtmbNotPaidRules.PastCutoff(row.Date, row.Time, now, departureBuffer))
         return KtmbNotPaidRules.PastCutoffRefusal();
       var payStartedAt = new DateTimeOffset(DateTime.SpecifyKind(row.PayStartedAt.Value, DateTimeKind.Utc));
+      // an unclear payment older than the limit is for humans, whatever tin's own deadline says
+      if (KtmbNotPaidRules.TooOld(payStartedAt, now, maxAge))
+        return KtmbNotPaidRules.PastCutoffRefusal();
       if (proof.Problem(payStartedAt, now) is { } problem)
         return KtmbNotPaidProof.Invalid(problem);
       db.BookingPaymentChecks.Add(new BookingPaymentCheckData
