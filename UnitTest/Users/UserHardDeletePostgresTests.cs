@@ -91,6 +91,7 @@ public class UserHardDeletePostgresTests
       await using var winner = NewDb();
       var first = await new UserRepository(winner, NullLogger<UserRepository>.Instance).Delete(account);
       first.IsSuccess().Should().BeTrue(first.FailureOrDefault()?.ToString());
+      first.Get().Should().NotBeNull("the winner deleted the account");
       return result;
     }
   }
@@ -98,6 +99,7 @@ public class UserHardDeletePostgresTests
   [Theory]
   [InlineData("booking")]
   [InlineData("booking without an audit row")]
+  [InlineData("audit row without a booking")]
   [InlineData("party")]
   [InlineData("completed withdrawal")]
   public async Task An_account_with_a_booking_or_another_kept_row_is_refused_and_nothing_is_deleted(string kept)
@@ -109,6 +111,7 @@ public class UserHardDeletePostgresTests
     {
       case "booking": await AddBooking(setup, account); break;
       case "booking without an audit row": await AddBooking(setup, account, auditRow: false); break;
+      case "audit row without a booking": await AddAuditRow(setup, account); break;
       case "party": await AddParty(setup, account); break;
       case "completed withdrawal": await AddCompletedWithdrawal(setup, account); break;
     }
@@ -126,7 +129,7 @@ public class UserHardDeletePostgresTests
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeTrue();
     (await check.Wallets.AsNoTracking().AnyAsync(x => x.UserId == account)).Should().BeTrue();
     (await check.Bookings.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept.StartsWith("booking") ? 1 : 0);
-    (await check.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept == "booking" ? 1 : 0);
+    (await check.BookingSubmissions.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept is "booking" or "audit row without a booking" ? 1 : 0);
     (await check.BookingParties.AsNoTracking().CountAsync(x => x.UserId == account)).Should().Be(kept == "party" ? 1 : 0);
     (await check.Withdrawals.AsNoTracking().CountAsync(x => x.CompleterId == account)).Should().Be(kept == "completed withdrawal" ? 1 : 0);
   }
@@ -143,6 +146,7 @@ public class UserHardDeletePostgresTests
     var result = await repo.Delete(account);
 
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    result.Get().Should().NotBeNull("a deleted account is a success (204), never a not-found");
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeFalse();
     (await check.Wallets.AsNoTracking().AnyAsync(x => x.UserId == account)).Should().BeFalse("the wallet still cascades");
@@ -164,7 +168,9 @@ public class UserHardDeletePostgresTests
     var repo = new UserRepository(worker, NullLogger<UserRepository>.Instance);
     (await repo.Delete(referenced)).FailureOrDefault().Should().BeOfType<BookingSubmitException>();
 
-    (await repo.Delete(clean)).IsSuccess().Should().BeTrue("a refusal leaves the context usable");
+    var later = await repo.Delete(clean);
+    later.IsSuccess().Should().BeTrue("a refusal leaves the context usable");
+    later.Get().Should().NotBeNull();
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == referenced)).Should().BeTrue();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == clean)).Should().BeFalse();
@@ -255,6 +261,7 @@ public class UserHardDeletePostgresTests
     var result = await new UserRepository(reused, NullLogger<UserRepository>.Instance).Delete(account);
 
     result.IsSuccess().Should().BeTrue(result.FailureOrDefault()?.ToString());
+    result.Get().Should().NotBeNull();
     await using var check = NewDb();
     (await check.Users.AsNoTracking().AnyAsync(x => x.Id == account)).Should().BeFalse();
     (await check.Wallets.AsNoTracking().AnyAsync(x => x.Id == otherWallet.Id)).Should().BeTrue("not saved by the hard delete");
@@ -327,6 +334,22 @@ public class UserHardDeletePostgresTests
         PassportExpiry = new DateOnly(2200, 1, 1),
         PassportNumber = "HD" + Random.Shared.Next(10_000_000, 99_999_999),
       },
+    });
+    await db.SaveChangesAsync();
+  }
+
+  // the idempotency audit row on its own: kept (RESTRICT) with no booking to
+  // trip the booking check, so only its foreign key stands in the way
+  private static async Task AddAuditRow(MainDbContext db, string user)
+  {
+    db.BookingSubmissions.Add(new BookingSubmissionData
+    {
+      Id = Guid.NewGuid(),
+      UserId = user,
+      IdempotencyKey = Guid.NewGuid().ToString("N"),
+      LineCount = 1,
+      QuotedTotal = 10m,
+      CreatedAt = DateTime.UtcNow,
     });
     await db.SaveChangesAsync();
   }

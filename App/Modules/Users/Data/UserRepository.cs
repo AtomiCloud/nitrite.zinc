@@ -407,6 +407,9 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       // the context holds and the database alone decides which rows are kept.
       // No row affected means another request deleted the account meanwhile:
       // the same not-found as any unknown id, not an error.
+      // So it is not for an explicit transaction (a refused statement aborts
+      // it: there is no savepoint, as SaveChanges would have), and it detaches
+      // nothing: a copy of the account the context tracked stays tracked.
       var gone = await db.Users.Where(x => x.Id == id).ExecuteDeleteAsync();
       return gone == 1 ? new Unit() : (Unit?)null;
     }
