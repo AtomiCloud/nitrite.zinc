@@ -1324,6 +1324,42 @@
           "minimum": 1,
           "maximum": 10,
           "default": 10
+        },
+        "MultiSlotEnabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "MaxSlotsPerLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 3
+        },
+        "PartyTogetherEnabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "SlotAwareBuyerConfirmed": {
+          "type": "boolean",
+          "default": false
+        },
+        "PassportKeySecret": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "SlotClosingBufferMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "default": 120
+        },
+        "SafetySweepMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "default": 5
         }
       }
     },

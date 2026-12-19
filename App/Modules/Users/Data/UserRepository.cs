@@ -4,9 +4,11 @@ using App.Modules.Wallets.Data;
 using App.StartUp.Database;
 using App.Utility;
 using CSharp_Result;
+using Domain.Booking;
 using Domain.User;
 using EntityFramework.Exceptions.Common;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace App.Modules.Users.Data;
 
@@ -390,14 +392,35 @@ public class UserRepository(MainDbContext db, ILogger<UserRepository> logger) : 
       if (a == null)
         return (Unit?)null;
 
+      if (await db.BookingAttemptEvidence.AnyAsync(e => db.Bookings.Any(b => b.Id == e.BookingId && b.UserId == id)))
+        return RetainedEvidence();
       db.Users.Remove(a);
       await db.SaveChangesAsync();
       return new Unit();
+    }
+    catch (Exception e) when (IsEvidenceConstraint(e))
+    {
+      // Evidence may commit after the preflight. The FK rolls the deletion
+      // back atomically; preserve its append-only history and name the refusal.
+      db.ChangeTracker.Clear();
+      return RetainedEvidence();
     }
     catch (Exception e)
     {
       logger.LogError(e, "Failed to delete User record with ID '{Id}", id);
       throw;
     }
+  }
+
+  private static BookingSubmitException RetainedEvidence() => MultiSlotBooking.Refuse("feature_protected",
+    "This account has retained booking attempt evidence; erase its personal data instead of deleting it");
+
+  private static bool IsEvidenceConstraint(Exception error)
+  {
+    for (Exception? e = error; e != null; e = e.InnerException)
+      if (e is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation,
+        ConstraintName: "FK_BookingAttemptEvidence_Bookings_BookingId" })
+        return true;
+    return false;
   }
 }

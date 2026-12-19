@@ -30,6 +30,10 @@ public class PayNowBookingTransitionTests
     var repo = Stub<IBookingRepository>.Make(out var rs);
     var current = b;
     rs.Handlers["Get"] = _ => Task.FromResult((Result<Booking?>)current);
+    rs.Handlers["GetForTransition"] = rs.Handlers["Get"];
+    rs.Handlers["CheckBuying"] = _ => Task.FromResult(new Unit().ToResult());
+    rs.Handlers["StartBuying"] = a => repo.Update(null, (Guid)a[0]!,
+      new BookingStatus { Status = BookStatus.Buying, CompletedAt = null }, null, null);
     rs.Handlers["LockUser"] = _ => Task.FromResult(new Unit().ToResult());
     rs.Handlers["Update"] = a =>
     {

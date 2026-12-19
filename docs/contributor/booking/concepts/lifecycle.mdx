@@ -31,6 +31,9 @@ The diagram shows the main paths. Rules the diagram leaves out:
 - `complete-no-collect` ends an uncompleted `Pending`, `Buying`, `Recovering` or `RequireManualIntervention` booking as `Completed` without collecting money.
 - `manual-intervention` is refused from an end state.
 
+- A **feature row** (multi-slot or party) never goes back to `Pending` once the pay fence is set (`PayStartedAt`): `revert`, `recover-revert`, `duplicate`, `refund` and `cancel` answer 409 `pay_started`. An admin ends a fenced row stuck in `RequireManualIntervention` with `refund` or `cancel` and `acceptLoss=true`, or completes it with a verified ticket. See [multi-slot booking](../features/multi-slot.mdx) and [robot endpoints](../surfaces/robot-endpoints.mdx).
+- `Pending` rows of a feature row end `Refunded` when their **deadline time** (`LastSlotTime`, else `Time`) has passed, not when the first choice has.
+
 | Status group | Statuses                                              |
 | ------------ | ----------------------------------------------------- |
 | Active       | Pending, Buying, Recovering                           |

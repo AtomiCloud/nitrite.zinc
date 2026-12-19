@@ -1,0 +1,170 @@
+---
+title: 'Multi-slot safety and runbook'
+description: 'The database guards behind multi-slot and party bookings, and how to switch them on and roll them back'
+---
+
+Multi-slot bookings (one passenger, up to three acceptable times) and parties (passengers who travel on one train) are guarded by the database, never by one pod's configuration. This page covers those guards and the exact activation and rollback steps. The feature itself is in [Multi-slot bookings](./multi-slot.mdx).
+
+A **feature row** is a booking with `SlotOptions` or `PartyId` set. Every other booking is **ordinary** and keeps today's behaviour.
+
+## Data
+
+| Where                                                     | What                                                                                                                                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Bookings.SlotOptions`, `LastSlotTime`, `PartyId`         | The requested times (immutable after submit; `UpdateData` only sets them once), their latest time, the party.                                                                              |
+| `Bookings.BuyAttemptId`                                   | A fresh id for each Pending → Buying of a feature row.                                                                                                                                     |
+| `Bookings.PassportKey`                                    | HMAC-SHA256 (secret `Booking:PassportKeySecret`) of the normalized passport (trimmed, upper case, no spaces or `-`). Kept through erasure while the booking is protected.                  |
+| `Bookings.PassportKeyId`, `MultiSlotSafety.PassportKeyId` | A one-way 16-byte identity of the secret that made the key, and of the secret the guard was turned on with. A booking key counts only when the two match.                                  |
+| `Bookings.PayStartedAt`, `PayToken`                       | The pay fence of the current attempt.                                                                                                                                                      |
+| `Bookings.FenceResolvedAt`                                | Set **only** by the safety sweep, once the latest requested departure (`LastSlotTime`, else `Time`) has passed. Never the party pin.                                                       |
+| `BookingParties`                                          | `PinnedTime` / `PinnedByBookingId`: the train the party is pinned to.                                                                                                                      |
+| `MultiSlotSafety`                                         | One row (`Id = 1`): `PassportGuard` plus the two backfill stamps. Seeded **off**.                                                                                                          |
+| `KtmbTickets`                                             | Which booking owns a KTMB booking + ticket number. A second ordinary owner is recorded `Ambiguous`.                                                                                        |
+| `BookingAttemptEvidence`                                  | What KTMB returned for an attempt (`verified` / `observed`). Append-only: a trigger refuses DELETE, TRUNCATE and every UPDATE except the sweep flipping `Unreconciled` from true to false. |
+
+The `AddMultiSlotBookings` migration is forward-only (`Down` throws). It also backfills `KtmbTickets` from every booking that carries both KTMB numbers; duplicates are marked ambiguous.
+
+Hard deletion of an account with retained attempt evidence returns `409 feature_protected`. Use personal-data erasure for that account; the append-only evidence and its booking remain retained.
+
+KTMB ownership keys stay case-sensitive and trim the same explicit Unicode whitespace set in C# and PostgreSQL, including tabs and non-breaking spaces. The rerunnable ticket backfill first reconciles older ownership keys, merging aliases for the same booking while retaining every distinct owner. Activation refuses non-canonical ownership rows until that repair completes.
+
+`NormalizeKtmbTicketIdentifiers` installs or updates the normalization function under the migration role. The API backfill only repairs data; the runtime role needs table access and function execution, never ownership of the migration function or permission to replace it.
+
+`AddBookingCdcOutbox` adds the durable invalidation queue. Every feature booking write and pin change stores its event in the same database transaction. The runtime role needs SELECT, INSERT, UPDATE and DELETE on `BookingCdcOutbox`. A background publisher claims only outbox rows with `FOR UPDATE SKIP LOCKED`, publishes to Redis, and deletes them after success. Failure retains the event with a bounded retry backoff. Delivery is at least once; duplicate invalidations are safe. A slow Redis call never holds a booking, user or party lock and never delays the feature buying response. The publisher stays on when the feature flags are off.
+
+## The one lock order
+
+Every final Pending → Buying claim (ordinary and feature, wallet and card) and every transition of a feature row runs `BookingMultiSlotSafety.Lock` inside a **read committed** transaction. It refuses any other isolation level.
+
+1. The user row (`UPDATE "Users" SET "Id" = "Id"`).
+2. The party row (`FOR UPDATE`).
+3. The guard lock (shared advisory lock `multi-slot:passport-guard`), then the guard read.
+4. With the guard on: the train-day lock (a booking counts as keyed only when its `PassportKeyId` matches the guard's) (`booking-passport-day:{date}:{direction}`), **shared** for a keyed booking and **exclusive** for an un-keyed one, then the passport lock (`booking-passport:{key}:{date}:{direction}`) for a keyed booking.
+5. The booking row (`FOR UPDATE`), then a fresh read of the booking and its party.
+
+An un-keyed booking cannot take a passport lock, so it takes the train day exclusively and compares passports directly. That keeps a misconfigured writer from opening a hole without refusing ordinary claims.
+
+## One secret for every replica
+
+`Booking:PassportKeySecret` must be the **same value on every zinc replica and writer**. Two different secrets would make two sets of keys that never meet. The database guards against that mistake:
+
+- every booking stores the identity of the secret that keyed it (`PassportKeyId`), and the guard stores the identity it was turned on with;
+- a key with another identity (or none) does not count: the booking is treated as un-keyed (train-day lock, passport compare; a feature row is refused with `passenger_busy`);
+- a pod whose secret differs from the guard's keeps multi-slot off (`Payment/features` shows nothing) and logs an error;
+- the backfill and the sweep re-key rows only from a pod whose secret matches the guard (or while the guard is off); each batch holds the shared guard lock and re-checks after it;
+- `guard/on` refuses `passport_key_mismatch` while the guard runs with another identity.
+
+**Rotating the secret:** flags off. Keep the guard **on** while quiescing every feature writer (tin buyer/recoverer/terminator and staff mutations), and wait for in-flight requests to finish. Keep the zinc sweep, outbox publisher and Redis running. With writers stopped, require an empty `GET multi-slot-drain` and zero rows in `BookingCdcOutbox`. Only then `guard/off`, and repeat both checks with writers still stopped. If either check finds work, retain the release and resolve it before continuing; repeat quiescence if writers must resume. Deploy the new secret to every replica, run the passport-key backfill (it re-keys every protected row), then `guard/on`, resume writers and enable the flags. Erased bookings keyed with the old secret cannot be re-keyed: they block feature claims on their date + direction until they depart.
+
+## The claim check (`CheckClaim`)
+
+| Case                                                            | Ordinary row                                    | Feature row               |
+| --------------------------------------------------------------- | ----------------------------------------------- | ------------------------- |
+| Not `Pending`, or has a booking number                          | today's generic 400                             | 409 `booking_not_pending` |
+| No `time`                                                       | allowed                                         | 409 `slot_required`       |
+| Party pinned to another time                                    | —                                               | 409 `party_pinned`        |
+| Time not in the effective options, or past cutoff               | generic 400 if `time ≠ Time`                    | 409 `slot_not_acceptable` |
+| Guard off                                                       | allowed                                         | 409 `passenger_busy`      |
+| Row has no passport key                                         | compared by passport                            | 409 `passenger_busy`      |
+| Its own unreconciled stale proof                                | —                                               | 409 `passenger_busy`      |
+| Party proof on another train than the pin, or on several trains | —                                               | 409 `passenger_busy`      |
+| Same passenger busy (below)                                     | 409 `passenger_busy` only against a feature row | 409 `passenger_busy`      |
+
+Everything from "Guard off" down is `CheckPassengerProtection`, which has no status rule: the pay grant (`machine/paying`) runs it again right before granting, so stale proof or another claim committed between the claim and the grant is caught.
+
+Unpaid PayNow orders create ordinary `AwaitingPayment` bookings. They hold the passenger in the same-account duplicate admission check, including requested-time overlap with a feature row in either arrival order. Expiry or cancellation releases that reservation. They are outside buy-time passport protection, demand counts and reserve reads until payment puts them in `Pending`; PayNow quotes and orders carrying alternatives or together lines are refused with `422 payment_method_unavailable`.
+
+The cutoff is `BookingSlotRules.IsOpen` with `Booking:SlotClosingBufferMinutes` (default 120, keep equal to tin `buffers.closing`).
+
+**Same passenger busy** looks at every other booking of that passenger (any account) on the same date and direction whose **requested** times overlap the claim's requested times. It refuses only when either side is a feature row; ordinary against ordinary is never refused. The other booking is busy when it:
+
+- is `Buying`, `Recovering` or `RequireManualIntervention`, or `Completed`;
+- is `Terminated` without a positive KTMB cancellation confirmation, until its latest requested departure passes (ordinary rows keep their attempted departure cutoff);
+- has an unresolved fence, or unreconciled stale proof;
+- is ordinary, has no booking number and ever entered `Buying`, until its departure passes (a Pay may still be in flight).
+
+An erased booking from before the passport-key backfill (blank passport, no key, departure ahead) cannot be compared. While one exists on a date + direction, feature claims there are refused with `passenger_busy` until it departs.
+
+## The party pin
+
+`StartBuying` pins an unpinned party to the claim's time. `RecomputePin` runs after every member transition, under the party lock, using the members' committed state (the transition row uses its unsaved state). The pin stays while any member is `Buying`, `Recovering`, `RequireManualIntervention`, `Completed`, `Terminated` without a confirmed cancellation, has unreconciled stale proof, or has an unresolved fence. Otherwise it is lifted. When the pin is re-established and only stale proof holds it, the pin is the proof's train (not the member's later attempt time). Both return `true` when the pin changed and stage the CDC event in that same transaction; the background publisher emits it after commit.
+
+## KTMB ticket ownership (`OwnTicket`)
+
+Every write of KTMB numbers (completion, `verified` evidence, `AttachTicket`) calls `OwnTicket` before any capture. It takes an advisory lock on the ticket key, then:
+
+- a feature row on either side refuses any other owner, including an ambiguous one (409 `ticket_owned`);
+- the same booking may record the ticket again (evidence and completion);
+- a second ordinary owner is recorded with `Ambiguous = true` and never refused.
+
+## Gate
+
+`MultiSlotGate` is the one gate for submit, quote and `GET Payment/features`:
+
+- `multiSlot` = `MultiSlotEnabled` and `SlotAwareBuyerConfirmed` and the guard **ready** (on, with both backfill stamps) and the multi-trip submit gate (card on, card bookings on, multi-trip submit on).
+- `partyTogether` = `PartyTogetherEnabled` and `multiSlot`.
+- Admission also re-reads the guard inside its own transaction (`LockGuard`).
+
+`Payment/features` adds `multiSlot`, `partyTogether` and `maxSlotsPerLine` only when they are on. With every flag off the answer is byte-identical to before.
+
+Startup fails when `MultiSlotEnabled` or `PartyTogetherEnabled` is on without `SlotAwareBuyerConfirmed`, or when `SlotAwareBuyerConfirmed` is on without a `PassportKeySecret` of at least 32 characters.
+
+## Safety sweep
+
+`MultiSlotSafetyWorker` runs on every replica every `Booking:SafetySweepMinutes` (default 5). It is independent of the refund job. Per booking, under `Lock`, it:
+
+1. sets `FenceResolvedAt` once the latest requested departure has passed (the only writer of that column);
+2. flips `Unreconciled` to false on that booking's evidence at the same moment;
+3. recomputes the party pin and emits CDC if it changed.
+
+It also clears `PassportKey` on erased bookings whose protection ended (departure passed, no unresolved fence, no unreconciled proof). It keys any new un-keyed bookings whose departure is ahead. If some cannot be keyed, it clears the passport backfill stamp, which turns the gate off until the backfill completes.
+
+Feature creation rechecks both readiness stamps under a shared row lock held until commit. A sweep that withdraws readiness waits for already admitted creates; a create that follows the withdrawal is refused even if its quote saw a ready gate. Backfill stamps and sweep readiness measurements take the row's exclusive lock, so a stale sweep cannot overwrite a newer repair stamp.
+
+## Admin endpoints
+
+All are admin only, under `/api/v1/Booking/admin`:
+
+| Endpoint                                 | Does                                                                                                                                                 |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET multi-slot-guard`                   | The guard and both backfill stamps.                                                                                                                  |
+| `GET multi-slot-drain`                   | The feature rows old code must never see (below).                                                                                                    |
+| `POST multi-slot-backfill/passport-keys` | Keys every un-keyed booking whose departure is ahead. Reports `keyed`, `unkeyed`, `erasedBlockers`, `complete`. Rerunnable.                          |
+| `POST multi-slot-backfill/tickets`       | Rebuilds `KtmbTickets` from every booking with both KTMB numbers. Only while the guard is off. Reports `uncovered`, `complete`. Rerunnable.          |
+| `POST multi-slot-guard/on`               | Exclusive guard lock. Refuses `passport_key_unconfigured`, or `backfill_incomplete` while any un-keyed protected booking or uncovered ticket exists. |
+| `POST multi-slot-guard/off`              | Exclusive guard lock. Refuses `drain_not_empty`.                                                                                                     |
+| `POST multi-slot-sweep`                  | Runs one sweep now.                                                                                                                                  |
+
+**Drain list** (a feature row is listed with the first reason that applies):
+
+- `fence`: pay started, no booking number, fence not resolved;
+- `unreconciled`: stale proof not yet reconciled;
+- `open`: `Pending`, `Buying`, `Recovering` or `RequireManualIntervention`, any date;
+- `completed`: `Completed` while its latest requested departure is ahead;
+- `termination_unconfirmed`: `Terminated` without a positive KTMB cancellation confirmation, any date.
+
+## Activation
+
+Do every step on staging first. Prod needs the owner's OK.
+
+Before activation, verify `Payment:Card:Enabled`, `Payment:Card:BookingsEnabled` and `Booking:MultiTripSubmitEnabled` are enabled. The multi-slot gate requires all three before `GET Payment/features` can advertise it.
+
+1. Deploy zinc with all flags off. Wait until every zinc replica runs the new release (`kubectl rollout status`). Old and new pods may overlap only while no feature row can exist.
+2. Set `Booking:PassportKeySecret` from the secret store (`Atomi_Booking__PassportKeySecret`, at least 32 characters). Never put it in a config file. Roll the pods so every writer keys new bookings.
+3. Deploy tin with `buyer.slotAware: true`. Confirm tin logs "slot-aware mode on".
+4. After every old zinc writer is gone, run `POST multi-slot-backfill/tickets`. Require `complete: true` (`uncovered: 0`).
+5. Run `POST multi-slot-backfill/passport-keys`. Require `complete: true`. `erasedBlockers` may be above zero: those rows block feature claims on their date + direction until they depart.
+6. `POST multi-slot-guard/on`. Check `GET multi-slot-guard` shows the guard on and both stamps set.
+7. Set `Booking:SlotAwareBuyerConfirmed: true`, then `Booking:MultiSlotEnabled: true`, and optionally `Booking:PartyTogetherEnabled: true`. Deploy.
+8. Check `GET Payment/features` shows `multiSlot: true` and `maxSlotsPerLine`.
+
+## Rollback
+
+1. Set `Booking:MultiSlotEnabled` and `Booking:PartyTogetherEnabled` to false and deploy. New feature submits stop; existing feature rows keep their rules.
+2. Wait until `GET multi-slot-drain` is empty. Staff end any `open` row that is stuck (refund or complete). `fence` and `unreconciled` rows clear by themselves at the sweep after their latest requested time. A `termination_unconfirmed` row never clears through the sweep: keep zinc's cancellation publisher and tin's terminator running until KTMB positively confirms cancellation through [the cancellation-confirmation endpoint](../surfaces/robot-endpoints.mdx). Departure alone cannot clear that drain row.
+3. Keep the guard **on** while quiescing every feature writer, including tin's buyer/recoverer/terminator and staff mutations. Keep the new zinc sweep, outbox publisher and Redis running, and wait for in-flight requests to finish. The guard still protects ordinary claims from any late feature evidence during this step.
+4. With those writers stopped, require `GET multi-slot-drain` to be empty and `SELECT count(*) FROM "BookingCdcOutbox";` to return zero. If late evidence added work, retain the guard and new release until staff or the deadline sweep resolves it. If writers must resume to resolve it, repeat quiescence and both checks.
+5. Only then `POST multi-slot-guard/off` (also refused while the drain list is not empty). With writers still stopped, repeat both drain and outbox checks after guard-off.
+6. Only now roll back tin or zinc. Never roll zinc back below this release while the drain list or CDC outbox is not empty. The migration cannot be reverted.
+
+Config flags never turn the guard off; only the admin endpoint does.

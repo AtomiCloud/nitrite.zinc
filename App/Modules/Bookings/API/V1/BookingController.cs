@@ -19,7 +19,9 @@ using Domain.Schedule;
 using Domain.Timings;
 using Domain.User;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
 using Utils = App.Utility.Utils;
 
@@ -29,7 +31,7 @@ namespace App.Modules.Bookings.API.V1;
 [ApiController]
 [Consumes(MediaTypeNames.Application.Json)]
 [Route("api/v{version:apiVersion}/[controller]")]
-public class BookingController(
+public partial class BookingController(
   IBookingService service,
   ICostCalculator costCalculator,
   CreateBookingReqValidator createBookingReqValidator,
@@ -398,10 +400,41 @@ public class BookingController(
   // this on every drain tick; idempotent, returns the bookings it ended.
   [Authorize(Policy = AuthPolicies.OnlyTin)]
   [HttpPost("recovery-expire")]
-  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery()
+  public async Task<ActionResult<IEnumerable<BookingPrincipalRes>>> ExpireRecovery([FromQuery] string? exclude = null,
+    [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RecoveryExpireReq? request = null)
   {
+    var hasBody = this.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody
+      ?? (this.Request.ContentLength > 0 || this.Request.Headers.ContainsKey("Transfer-Encoding"));
+    if (hasBody && (request == null || this.Request.Query.ContainsKey("exclude")))
+      return this.BadRequest(new { reason = "invalid_exclude", message = "Send a JSON object or a legacy query, never null or both forms" });
+    HashSet<Guid>? excluded = null;
+    if (request?.Exclude != null)
+    {
+      if (this.Request.Query.ContainsKey("exclude") || request.Exclude.Count > 500)
+        return this.BadRequest(new { reason = "invalid_exclude", message = "Send one JSON exclude array of at most 500 booking GUIDs" });
+      excluded = [.. request.Exclude];
+    }
+    else if (this.Request.Query.ContainsKey("exclude"))
+    {
+      // Legacy query form stays below Kestrel's default 8 KB request-line cap.
+      const int maxExcluded = 150;
+      const string invalid = "The legacy exclude query accepts at most 150 comma-separated booking GUIDs; use a JSON body for more";
+      if (this.Request.Query["exclude"].Count != 1 || string.IsNullOrEmpty(exclude)
+        || exclude.Length > maxExcluded * 37)
+        return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+      var ids = exclude.Split(',');
+      if (ids.Length > maxExcluded)
+        return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+      excluded = [];
+      foreach (var value in ids)
+      {
+        if (!Guid.TryParseExact(value, "D", out var id))
+          return this.BadRequest(new { reason = "invalid_exclude", message = invalid });
+        excluded.Add(id);
+      }
+    }
     var x = await service
-      .ExpireRecovery(recoveryOptions.Value.ToPolicy())
+      .ExpireRecovery(recoveryOptions.Value.ToPolicy(), excluded)
       .Then(x => x.Select(b => b.ToRes()), Errors.MapAll);
     return this.ReturnResult(x);
   }
@@ -481,13 +514,16 @@ public class BookingController(
   public async Task<ActionResult<BookingPrincipalRes>> Reserve(
     [FromRoute] ReserveBookingQuery query,
     // bookings already offered for this seat (declined / not sent): repeat ?exclude=<id> up to 20 times
-    [FromQuery] Guid[]? exclude = null
+    [FromQuery] Guid[]? exclude = null,
+    // slot-aware tin: also offer multi-slot / party bookings that accept this time. Without it they are invisible, so an
+    // old tin can never claim one
+    [FromQuery] bool slotAware = false
   )
   {
     var book = await reserveBookingQueryValidator
       .ValidateAsyncResult(query, "Invalid ReserveBookingQuery")
       .ThenAwait(q =>
-        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime(), (exclude ?? []).Take(20).ToArray())
+        service.Reserve(q.Direction.DirectionToDomain(), q.Date.ToDate(), q.Time.ToTime(), (exclude ?? []).Take(20).ToArray(), slotAware)
       )
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
@@ -508,7 +544,8 @@ public class BookingController(
       .ThenAwait(_ => service.Get(userId, id))
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)))
-      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => paymentEnrich.Enrich(r)));
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => paymentEnrich.Enrich(r)))
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, this.WithPartyMembers));
     return this.ReturnNullableResult(
       x,
       new EntityNotFound("Booking not found", typeof(Booking), id.ToString())
@@ -533,9 +570,10 @@ public class BookingController(
     [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator,
     [FromForm] decimal? ktmbAmount,
     [FromForm] string? ktmbCurrency,
-    [FromForm] Guid? attemptId = null
+    [FromForm] Guid? attemptId = null,
+    [FromForm] TimeOnly? time = null
   ) =>
-    this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, false);
+    this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, false, time, null);
 
   private async Task<ActionResult<BookingPrincipalRes>> CompleteCore(
     Guid id,
@@ -546,7 +584,9 @@ public class BookingController(
     decimal? ktmbAmount,
     string? ktmbCurrency,
     Guid? attemptId,
-    bool attemptRequired
+    bool attemptRequired,
+    TimeOnly? time = null,
+    Guid? payToken = null
   )
   {
     using var stream = new MemoryStream();
@@ -557,7 +597,8 @@ public class BookingController(
         new CompleteKtmbCostReq(ktmbAmount, ktmbCurrency),
         "Invalid CompleteKtmbCostReq"
       )
-      .ThenAwait(k => service.Complete(id, bookingNo, ticketNo, stream, k.ToDomain(), attemptId, attemptRequired))
+      .ThenAwait(k => service.CompleteForAttempt(id, bookingNo, ticketNo, stream, k.ToDomain(), attemptId,
+        attemptRequired, time, payToken))
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -568,10 +609,10 @@ public class BookingController(
 
   // caller class: the tin worker (machine). The same behaviour as Complete; admins use the original route.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/complete/{id:guid}"), Consumes(MediaTypeNames.Multipart.FormData)]
-  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency, [FromForm] Guid? attemptId = null)
+  public Task<ActionResult<BookingPrincipalRes>> MachineComplete(Guid id, string bookingNo, string ticketNo, IFormFile file, [FromServices] CompleteKtmbCostReqValidator ktmbCostValidator, [FromForm] decimal? ktmbAmount, [FromForm] string? ktmbCurrency, [FromForm] Guid? attemptId = null, [FromForm] TimeOnly? time = null, [FromForm] Guid? payToken = null)
   {
     // the robot route must say which buy attempt the ticket belongs to (card bookings): CARD-V1 section 2.5
-    return this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, true);
+    return this.CompleteCore(id, bookingNo, ticketNo, file, ktmbCostValidator, ktmbAmount, ktmbCurrency, attemptId, true, time, payToken);
   }
 
   // The tin backfill worklist: bookings of the queried status (default
@@ -755,6 +796,10 @@ public class BookingController(
     return this.CountStatus();
   }
 
+  // what this zinc build supports, for tin's slot-aware mode switch: tin turns it on only while BOTH are true
+  [Authorize(Policy = AuthPolicies.OnlyTin), HttpGet("machine/capabilities")]
+  public ActionResult<BookingCapabilitiesRes> MachineCapabilities() => new BookingCapabilitiesRes(true, true);
+
   [Authorize, HttpGet("counts/{Direction}/{Date}")]
   public async Task<ActionResult<IEnumerable<BookingCountRes>>> CountStatus(
     [FromRoute] BookingCountQuery query
@@ -769,10 +814,10 @@ public class BookingController(
 
   // robot-only: it can authorise a customer's saved card, so a human admin token must not reach it
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("buying/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Buying(Guid id, [FromQuery] TimeOnly? time = null)
   {
     var x = await service
-      .Buying(id)
+      .Buying(id, time)
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -824,10 +869,10 @@ public class BookingController(
   }
 
   [Authorize(Policy = AuthPolicies.OnlyAdmin), HttpPost("refund/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Refund(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> Refund(Guid id, [FromQuery] bool acceptLoss = false)
   {
     var x = await service
-      .Refund(id)
+      .Refund(id, acceptLoss)
       .Then(x => x?.ToRes(), Errors.MapAll)
       .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
     return this.ReturnNullableResult(
@@ -838,9 +883,13 @@ public class BookingController(
 
   // caller class: the helium refunder (machine). Same behaviour as Refund.
   [Authorize(Policy = AuthPolicies.OnlyTin), HttpPost("machine/refund/{id:guid}")]
-  public Task<ActionResult<BookingPrincipalRes>> MachineRefund(Guid id)
+  public async Task<ActionResult<BookingPrincipalRes>> MachineRefund(Guid id, [FromQuery] Guid? attemptId = null)
   {
-    return this.Refund(id);
+    var x = await service.Refund(id, false, attemptId, true)
+      .Then(x => x?.ToRes(), Errors.MapAll)
+      .ThenAwait(x => Utils.ToNullableTaskResultOr(x, r => enrich.Enrich(r)));
+    return this.ReturnNullableResult(x,
+      new EntityNotFound("Booking not found", typeof(Booking), id.ToString()));
   }
 
   // names of the discounts that may be shown to anyone: existing and not aimed at users
@@ -861,7 +910,8 @@ public class BookingController(
     string userId, [FromBody] BookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
-    [FromServices] IDiscountService? discounts = null)
+    [FromServices] IDiscountService? discounts = null,
+    [FromServices] IMultiSlotGate? slotGate = null)
   {
     var payNow = req.IsPayNow;
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
@@ -870,9 +920,10 @@ public class BookingController(
         : this.MultiTripGate(bookingOptions.Value)))
       .ThenAwait(_ => Task.FromResult(SubmitService.ValidateCount(req.Lines?.Count ?? 0, bookingOptions.Value.MaxLinesPerSubmit)))
       .ThenAwait(_ => new BookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings"))
-      .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
+      // the gate reads the database passport guard, so it runs only for a request that got this far
+      .ThenAwait(async valid => await submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
-        bookingOptions.Value.MaxLinesPerSubmit, payNow));
+        bookingOptions.Value.MaxLinesPerSubmit, payNow, payNow ? SlotAdmission.Off : await SlotAdmissionFor(slotGate)));
     // a quote made on behalf of someone else never shows that user's targeted discount names
     if (this.Sub() != userId)
     {
@@ -892,7 +943,8 @@ public class BookingController(
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
     [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
-    [FromServices] IDiscountService? discounts = null)
+    [FromServices] IDiscountService? discounts = null,
+    [FromServices] IMultiSlotGate? slotGate = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -907,15 +959,20 @@ public class BookingController(
           ? new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
           : valid;
       })
-      .ThenAwait(valid => submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
+      .ThenAwait(async valid => await submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
         new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
-        bookingOptions.Value.MaxLinesPerSubmit));
+        bookingOptions.Value.MaxLinesPerSubmit, await SlotAdmissionFor(slotGate)));
     // the failure's price lines (price_changed ...) follow the same rule when quoting for someone else
     if (this.Sub() != userId && result.FailureOrDefault() is BookingSubmitException bse)
       result = (Result<BookingSubmitResponse>)bse.HideDiscountNames(await PublicDiscountNames(discounts));
     return this.ReturnResult(result);
   }
+
+  // The shared multi-slot gate (the same function as Payment/features). No gate registered (a controller built without
+  // it) = every flag off = today's behaviour. submit-lines is the saved-card checkout, so CardPayment stays true.
+  private static async Task<SlotAdmission> SlotAdmissionFor(IMultiSlotGate? gate) =>
+    gate == null ? SlotAdmission.Off : await gate.Current();
 
   private Result<Unit> MultiTripGate(BookingOption options)
   {
@@ -1082,10 +1139,13 @@ public class BookingController(
 
   // cancel
   [HttpPost("cancel/{id:guid}")]
-  public async Task<ActionResult<BookingPrincipalRes>> Cancel(Guid id, string? userId)
+  public async Task<ActionResult<BookingPrincipalRes>> Cancel(Guid id, string? userId,
+    [FromQuery] bool acceptLoss = false)
   {
     var p = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
-      .ThenAwait(cr => service.Cancel(userId, id))
+      .ThenAwait(cr => acceptLoss
+        ? this.GuardAsync(AuthRoles.Admin).ThenAwait(_ => service.Cancel(userId, id, true))
+        : service.Cancel(userId, id))
       .Then(b => b?.ToRes(), Errors.MapNone);
 
     return this.ReturnNullableResult(

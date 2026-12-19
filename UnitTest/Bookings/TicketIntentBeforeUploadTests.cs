@@ -61,6 +61,7 @@ public class TicketIntentBeforeUploadTests
   {
     var repo = Stub<IBookingRepository>.Make(out var stub);
     stub.Handlers["Get"] = _ => Task.FromResult((Result<Booking?>)(Booking?)null);
+    stub.Handlers["GetForTransition"] = stub.Handlers["Get"];
     return new BookingService(
       repo, storage, null!, null!, new PassThrough(), null!, null!, null!, null!, null!, null!, null!, null!,
       NullLogger<BookingService>.Instance, null, null, jobs);

@@ -292,9 +292,9 @@ public class PaymentFeatureFlagTests
     );
 
   [Fact]
-  public void Features_endpoint_returns_the_flags()
+  public async Task Features_endpoint_returns_the_flags()
   {
-    var res = PaymentCtl(Opt(card: true, topUp: true)).Features();
+    var res = await PaymentCtl(Opt(card: true, topUp: true)).Features();
     res.Result.Should()
       .BeOfType<OkObjectResult>()
       .Which.Value.Should()
@@ -466,12 +466,36 @@ public class PaymentFeatureFlagTests
   }
 
   [Fact]
-  public void Features_endpoint_reports_multi_trip_from_the_booking_options()
+  public async Task Features_endpoint_reports_multi_trip_from_the_booking_options()
   {
-    var res = PaymentCtl(Opt(card: true))
+    var res = await PaymentCtl(Opt(card: true))
       .Features(Options.Create(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 6 }));
     res.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<PaymentFeaturesRes>()
       .Which.Should().Match<PaymentFeaturesRes>(r => r.MultiTripSubmit && r.MaxLinesPerSubmit == 6);
+  }
+
+  private sealed class SlotGate(bool enabled) : App.Modules.Bookings.IMultiSlotGate
+  {
+    public Task<Domain.Booking.SlotAdmission> Current() => Task.FromResult(enabled
+      ? new Domain.Booking.SlotAdmission(true, true, 3)
+      : Domain.Booking.SlotAdmission.Off);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task Features_endpoint_preserves_the_cart_gate_while_adding_the_slot_gate(bool slots)
+  {
+    var response = await PaymentCtl(Opt(card: true)).Features(
+      Options.Create(new BookingOption { MultiTripSubmitEnabled = true, MaxLinesPerSubmit = 6 }),
+      new SlotGate(slots));
+    var result = response.Result.Should().BeOfType<OkObjectResult>().Which.Value
+      .Should().BeOfType<PaymentFeaturesRes>().Subject;
+    result.MultiTripSubmit.Should().BeTrue();
+    result.MaxLinesPerSubmit.Should().Be(6);
+    result.MultiSlot.Should().Be(slots ? true : null);
+    result.PartyTogether.Should().Be(slots ? true : null);
+    result.MaxSlotsPerLine.Should().Be(slots ? 3 : null);
   }
 
   [Fact]

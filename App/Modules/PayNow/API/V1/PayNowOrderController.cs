@@ -47,6 +47,8 @@ public class PayNowOrderController(
       .ThenAwait(async _ =>
       {
         var valid = await new SubmitBookingLinesReqValidator().ValidateAsyncResult(req, "Invalid PayNow order");
+        if (valid.IsSuccess() && req.Lines.Any(l => l.ToDomain().IsFeature))
+          valid = new BookingSubmitException(422, "payment_method_unavailable", "Multi-slot and together bookings require the saved card");
         if (valid.IsSuccess() || req == null)
           return valid;
         // a reused key with a changed body is the documented 409, even when the new body is also malformed

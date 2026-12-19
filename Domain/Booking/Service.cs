@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Domain.Booking;
 
-public class BookingService(
+public partial class BookingService(
   IBookingRepository repo,
   IBookingStorage fileRepo,
   IWalletRepository walletRepo,
@@ -86,7 +86,7 @@ public class BookingService(
       return Task.FromResult((Result<BookingPrincipal>)timing.FailureOrDefault()!);
     // the per-user lock can be refused by a concurrent writer of the same account (40001): run again on a fresh snapshot
     return this.RetrySerialization(() => transaction.Start(() => this.CreateCore(userId, cost, record, breakdown, paymentMethod)))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("create"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("create", b));
   }
 
   // The shared guard of every queue writer: the user's row, THEN the slot (one lock order everywhere, so a legacy purchase
@@ -169,7 +169,7 @@ public class BookingService(
   public Task<Result<BookingPrincipal?>> Update(string? userId, Guid id, BookingRecord record)
   {
     return repo.Update(userId, id, null, record, null)
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b));
   }
 
   // This is an attempt to get what should be reserved next. This is a "Get".
@@ -192,6 +192,19 @@ public class BookingService(
     return repo.Reserve(direction, date, time, exclude);
   }
 
+  // slotAware: also the multi-slot / party bookings that accept this time, but only while the time is before its
+  // closing cutoff (applied in the repository predicate to feature bookings only; ordinary bookings never hidden)
+  public Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude,
+    bool slotAware
+  )
+  {
+    return repo.Reserve(direction, date, time, exclude, slotAware, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
+  }
+
   // This marks the ticket in the buying status. Guarded and wrapped in a
   // transaction like the recovery transitions: the buyer only ever drives a
   // 'Pending' booking into 'Buying', so a blind write here (from a stale
@@ -202,7 +215,9 @@ public class BookingService(
   // transaction so the guard cannot go stale against a concurrent transition,
   // and the 'BookingNumber == null' guard refuses a booking that already
   // captured a ticket (reserve collected)
-  public async Task<Result<BookingPrincipal?>> Buying(Guid id)
+  public Task<Result<BookingPrincipal?>> Buying(Guid id) => this.Buying(id, null);
+
+  public async Task<Result<BookingPrincipal?>> Buying(Guid id, TimeOnly? time)
   {
     // CARD-V1 section 2.5: explicit dispatch on the booking's payment method. A failed
     // lookup is an error (never a silent fall-through to the wallet path), and a card
@@ -221,7 +236,7 @@ public class BookingService(
             peeked.Principal.Status.Status,
             BookingOperations.Buy
           );
-        return await cardBuyer.Buy(id);
+        return await cardBuyer.Buy(id, time);
       // a PayNow booking was paid up front: buying it is the same guarded status move as a wallet booking (the
       // money moves happen at end states, which PayNow skips)
       case PaymentMethod.Wallet:
@@ -235,10 +250,11 @@ public class BookingService(
         );
     }
 
-    return await transaction.Start(
+    return await transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .NullToError(id.ToString())
+          .DoAwait(DoType.MapErrors, _ => repo.CheckBuying(id, time, this.Clock.GetUtcNow()))
           .DoAwait(
             DoType.MapErrors,
             b =>
@@ -256,15 +272,7 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
-          .ThenAwait(_ =>
-            repo.Update(
-              null,
-              id,
-              new BookingStatus() { Status = BookStatus.Buying, CompletedAt = null },
-              null,
-              null
-            )
-          )
+          .ThenAwait(_ => repo.StartBuying(id, time, Guid.NewGuid()))
     );
   }
 
@@ -291,10 +299,11 @@ public class BookingService(
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
     // then cancelled at the gateway after the commit
     Domain.Card.CardCharge? toVoid = null;
-    return transaction.Start(
+    return transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .NullToError(id.ToString())
+          .DoAwait(DoType.MapErrors, b => this.GuardFence(b))
           .DoAwait(
             DoType.MapErrors,
             b =>
@@ -320,7 +329,10 @@ public class BookingService(
               return Task.FromResult((Result<int>)r);
             }
           )
-          .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
+          .DoAwait(DoType.MapErrors, b =>
+              MultiSlotBooking.IsFeature(b.Principal) && !force && !attemptRequired && attemptId == null
+              ? Task.FromResult<Result<int>>(0) // the guarded, unfenced helium cron exception
+              : this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(DoType.MapErrors, b => this.BeginCardVoid(b, c => toVoid = c))
           .ThenAwait(_ =>
             repo.Update(
@@ -356,10 +368,11 @@ public class BookingService(
     // then cancelled at the gateway after the commit
     Domain.Card.CardCharge? toVoid = null;
     return transaction
-      .Start(
+      .StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .NullToError(id.ToString())
+          .DoAwait(DoType.MapErrors, b => this.GuardFence(b))
           .DoAwait(DoType.MapErrors, b => this.CheckAttempt(b, attemptId, attemptRequired))
           .DoAwait(
             DoType.MapErrors,
@@ -406,7 +419,7 @@ public class BookingService(
             )
           )
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid));
   }
 
@@ -422,7 +435,7 @@ public class BookingService(
   // Every candidate is visited (paged), never just the first page: the search
   // orders by travel date descending, so a capped single page would starve
   // the most urgent (soonest-departing) bookings. Returns the bookings it ended.
-  public async Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy)
+  public async Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy, IReadOnlySet<Guid>? excluded = null)
   {
     var expired = new List<BookingPrincipal>();
     // rows that stay in the Pending+Recycled set (not yet exhausted, or
@@ -445,7 +458,7 @@ public class BookingService(
 
       foreach (var c in page)
       {
-        if (await this.TryExpire(c, policy) is { } p)
+        if (excluded?.Contains(c.Id) != true && await this.TryExpire(c, policy) is { } p)
           expired.Add(p);
         else
           kept++;
@@ -475,7 +488,9 @@ public class BookingService(
         && b.Principal.Complete.BookingNumber == null
         && b.Principal.Status.FirstRecoveringAt != null
         && policy.Exhausted(b.Principal, this.Clock.GetUtcNow(), countRetries: false) != null,
-      "Expiring recovery requires an uncaptured recycled booking in 'Pending' Status past its recovery window"
+      "Expiring recovery requires an uncaptured recycled booking in 'Pending' Status past its recovery window",
+      MultiSlotBooking.IsFeature(c) ? c.BuyAttemptId : null,
+      MultiSlotBooking.IsFeature(c)
     );
     if (r.IsSuccess() && r.SuccessOrDefault() is { } p)
     {
@@ -499,9 +514,9 @@ public class BookingService(
   // transition (a blind write here could overwrite a terminal status)
   public Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false)
   {
-    return transaction.Start(
+    return transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .NullToError(id.ToString())
           .DoAwait(
             DoType.MapErrors,
@@ -589,9 +604,9 @@ public class BookingService(
     BookStatus? expectedStatus
   )
   {
-    return transaction.Start(
+    return transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .NullToError(id.ToString())
           .DoAwait(
             DoType.MapErrors,
@@ -626,15 +641,16 @@ public class BookingService(
           // the status tin decided this for: re-read AFTER the per-user lock CheckAttempt took (card bookings), in
           // this same transaction, so a booking that moved on meanwhile is a 409 and nothing is parked
           .DoAwait(DoType.MapErrors, _ => this.CheckExpectedStatus(id, expectedStatus))
-          .ThenAwait(_ =>
-            repo.Update(
+          .ThenAwait(b =>
+          {
+            return repo.Update(
               null,
               id,
               new BookingStatus() { Status = BookStatus.RequireManualIntervention, CompletedAt = null },
               null,
               null
-            )
-          )
+            );
+          })
           // Error if Null
           .NullToError(id.ToString())
           // Re-retrieve full booking (with user) for the notification
@@ -682,9 +698,12 @@ public class BookingService(
     return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
-            repo.Get(null, id)
+            repo.GetForTransition(null, id)
               .NullToError(id.ToString())
               // a card booking is completed through Complete (it captures the money); this bypass is wallet-only
+              .DoAwait(DoType.MapErrors, b => Task.FromResult<Result<int>>(MultiSlotBooking.IsFeature(b.Principal)
+                ? MultiSlotBooking.Refuse("payment_method_unavailable",
+                  "Multi-slot and party bookings require verified completion with card settlement") : 0))
               .DoAwait(DoType.MapErrors, b => WalletOnly(b, BookingOperations.CompleteNoCollect))
               .DoAwait(
                 DoType.MapErrors,
@@ -725,7 +744,7 @@ public class BookingService(
         )
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCompleted(x)
           .Match(s => s,
             exception =>
@@ -743,6 +762,30 @@ public class BookingService(
     BookingKtmbCost? ktmbCost = null,
     Guid? attemptId = null,
     bool attemptRequired = false)
+    => this.CompleteTicket(id, bookingNo, ticketNo, file, ktmbCost, attemptId, attemptRequired, null, null);
+
+  public async Task<Result<BookingPrincipal?>> CompleteForAttempt(Guid id, string bookingNo, string ticketNo,
+    Stream file, BookingKtmbCost? ktmbCost, Guid? attemptId, bool attemptRequired, TimeOnly? train, Guid? payToken)
+  {
+    // Evidence is its own committed transaction. A stale or terminal completion
+    // must leave the ticket observation intact while changing no booking/charge.
+    var peek = await repo.Get(null, id);
+    if (peek.IsFailure())
+      return peek.FailureOrDefault()!;
+    if (peek.SuccessOrDefault() is { } b && MultiSlotBooking.IsFeature(b.Principal)
+      && attemptId is { } attempt && train is { } ticketTime)
+    {
+      var evidence = await this.RecordAttemptEvidence(id, attempt, payToken,
+        new BookingAttemptEvidenceRequest(ticketTime, bookingNo, ticketNo,
+          attemptRequired && payToken != null ? "verified" : "observed"));
+      if (evidence.IsFailure())
+        return evidence.FailureOrDefault()!;
+    }
+    return await this.CompleteTicket(id, bookingNo, ticketNo, file, ktmbCost, attemptId, attemptRequired, train, payToken);
+  }
+
+  private Task<Result<BookingPrincipal?>> CompleteTicket(Guid id, string bookingNo, string ticketNo,
+    Stream file, BookingKtmbCost? ktmbCost, Guid? attemptId, bool attemptRequired, TimeOnly? train, Guid? payToken)
   {
     // card booking: the charge of THIS buy attempt flips to Capturing in this transaction; the gateway call is after
     // commit. A replacement attempt's hold found instead is claimed for voiding (never captured for this ticket).
@@ -753,9 +796,11 @@ public class BookingService(
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
             // get booking
-            repo.Get(null, id)
+            repo.GetForTransition(null, id)
               // error if null
               .NullToError(id.ToString())
+              .DoAwait(DoType.MapErrors, b => MultiSlotBooking.IsFeature(b.Principal) && attemptRequired
+                ? this.CheckAttempt(b, attemptId, true) : Task.FromResult<Result<int>>(0))
               // block completing from terminal/parked states or a booking that
               // already captured a ticket: the reserve is pooled per-wallet, so a
               // second collect would silently take other bookings' holds
@@ -780,6 +825,8 @@ public class BookingService(
                   return Task.FromResult((Result<int>)r);
                 }
               )
+              .DoAwait(DoType.MapErrors, _ => repo.CheckFeatureCompletion(id, train,
+                bookingNo, ticketNo, attemptId, payToken, attemptRequired))
               // move the money: a card booking moves NO wallet money; its authorisation becomes Capturing
               // in this same transaction (under the per-user lock), so "ticket delivered" and "capture owed" commit together
               .DoAwait(
@@ -788,7 +835,8 @@ public class BookingService(
                   (walletBooking = IsWallet(b)) == false
                     // a PayNow booking was paid up front: delivering the ticket moves no money
                     ? IsCard(b)
-                      ? this.BeginCardCapture(b, attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
+                      ? this.BeginCardCapture(b, MultiSlotBooking.IsFeature(b.Principal)
+                        ? b.Principal.BuyAttemptId : attemptId, attemptRequired, c => toCapture = c, v => toVoidLate = v)
                       : Task.FromResult((Result<int>)0)
                     // the user row BEFORE the wallet row, like the purchase and prioritize: the ticket attach below
                     // takes the user row too, and Wallets-then-Users here would deadlock with them (40P01)
@@ -850,7 +898,7 @@ public class BookingService(
           await settlement.Void(toVoidLate);
         return new Unit().ToResult();
       })
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCompleted(x)
           .Match(s => s,
             exception =>
@@ -870,9 +918,9 @@ public class BookingService(
   // between check and write.
   public Task<Result<BookingKtmbCost?>> RecordKtmbActualCost(Guid id, BookingKtmbCost cost)
   {
-    return transaction.Start(
+    return transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .ThenAwait(b =>
           {
             if (b == null)
@@ -939,9 +987,9 @@ public class BookingService(
   {
     // NEVER moves a card refund: a refund-policy QUOTE (or a backfill of an old termination) is not proof that KTMB
     // cancelled the ticket. Only ConfirmKtmbCancellation does that.
-    return transaction.Start(
+    return transaction.StartReadCommitted(
       () =>
-        repo.Get(null, id)
+        repo.GetForTransition(null, id)
           .ThenAwait(b =>
           {
             if (b == null)
@@ -975,9 +1023,9 @@ public class BookingService(
     var result = await this.RetrySerialization(() =>
     {
       request = null;
-      return transaction.Start(
+      return transaction.StartReadCommitted(
         () =>
-          repo.Get(null, id)
+          repo.GetForTransition(null, id)
             .ThenAwait<Booking?, KtmbCancellationConfirmation?>(async b =>
             {
               // distinguishable from a missing route: a domain problem body with a stable code (404), and a wrong state
@@ -1009,6 +1057,9 @@ public class BookingService(
                   return payable.FailureOrDefault()!;
                 return new KtmbCancellationConfirmation { RefundStatus = payable.Get()?.Status.ToString() };
               }
+              var pin = await repo.RecomputePartyChanged(id);
+              if (pin.IsFailure())
+                return pin.FailureOrDefault()!;
               if (!IsCard(b) || cardRefunds == null)
                 return new KtmbCancellationConfirmation { RefundStatus = null };
               var started = await cardRefunds.StartRequest(id, attemptId);
@@ -1049,12 +1100,12 @@ public class BookingService(
   // unless a booking references it by then; without one it is deleted right away
   private async Task<Result<T>> TxDropBlob<T>(string fileId, Func<Task<Result<T>>> work, Func<bool>? retryable = null)
   {
-    var r = await transaction.Start(work);
+    var r = await transaction.StartReadCommitted(work);
     // a 40001 from the per-user lock is retried on a fresh snapshot, but only where re-running is a pure repeat (a wallet
     // completion): a card completion races a revert for the authorisation, and a rerun after the revert would "deliver"
     // without a capturable payment
     if (r.IsFailure() && IsSerializationFailure(r.FailureOrDefault()) && (retryable?.Invoke() ?? false))
-      r = await this.RetrySerialization(() => transaction.Start(work));
+      r = await this.RetrySerialization(() => transaction.StartReadCommitted(work));
     if (r.IsFailure() && ticketJobs is null)
       await fileRepo.Remove(fileId);
     return r;
@@ -1085,7 +1136,7 @@ public class BookingService(
     return this.StoreTicket(file)
       .ThenAwait(fileId => this.TxDropBlob(fileId, 
           () =>
-            repo.Get(null, id)
+            repo.GetForTransition(null, id)
               .NullToError(id.ToString())
               .DoAwait(
                 DoType.MapErrors,
@@ -1150,7 +1201,7 @@ public class BookingService(
               })
         )
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"));
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b));
   }
 
   // Cheap single-booking probe for the admin UI: does this booking carry a
@@ -1182,18 +1233,22 @@ public class BookingService(
 
   // When user cancels the tickets before booking succeeded
   public Task<Result<BookingPrincipal?>> Cancel(string? userId, Guid id)
+    => this.Cancel(userId, id, false);
+
+  public Task<Result<BookingPrincipal?>> Cancel(string? userId, Guid id, bool acceptLoss)
   {
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
     // then cancelled at the gateway after the commit
     Domain.Card.CardCharge? toVoid = null;
     return transaction
-      .Start(
+      .StartReadCommitted(
         () =>
           repo
           // get booking
-          .Get(userId, id)
+          .GetForTransition(userId, id)
             // error if null
             .NullToError(id.ToString())
+            .DoAwait(DoType.MapErrors, b => this.GuardFence(b, acceptLoss))
             // block cancelling if status is NOT pending
             .DoAwait(
               DoType.MapErrors,
@@ -1260,7 +1315,7 @@ public class BookingService(
       )
       .NullToError(id.ToString())
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingCancelled(x)
         .Match(s =>
           {
@@ -1304,13 +1359,14 @@ public class BookingService(
     // then cancelled at the gateway after the commit
     Domain.Card.CardCharge? toVoid = null;
     return transaction
-      .Start(
+      .StartReadCommitted(
         () =>
           repo
           // get booking
-          .Get(null, id)
+          .GetForTransition(null, id)
             // error if null
             .NullToError(id.ToString())
+            .DoAwait(DoType.MapErrors, b => this.GuardFence(b))
             // block marking duplicate unless recovering (automated) or parked for
             // manual intervention (human-approved refund); a booking that already
             // captured a ticket has collected its reserve and must never be refunded
@@ -1374,7 +1430,7 @@ public class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, x => notificationService.NotifyBookingDuplicate(x)
         .Match(s =>
@@ -1398,11 +1454,11 @@ public class BookingService(
     return this.RetrySerialization(() =>
       {
         due = null;
-        return transaction.Start(
+        return transaction.StartReadCommitted(
         () =>
           repo
           // get booking
-          .Get(userId, id)
+          .GetForTransition(userId, id)
             // error if null
             .NullToError(id.ToString())
             // block terminating if status is NOT complete
@@ -1504,7 +1560,7 @@ public class BookingService(
       .NullToError(id.ToString())
       // terminate the booking in KTMB through tin (a card booking's request is also durable: see the outbox)
       .DoAwait(DoType.Ignore, b => this.PublishCancellation(b))
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("reserve"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("reserve", b))
       .DoAwait(
         DoType.Ignore,
         async b =>
@@ -1585,25 +1641,38 @@ public class BookingService(
   }
 
   // When the system cancels the tickets after failed
-  public Task<Result<BookingPrincipal>> Refund(Guid id)
+  public Task<Result<BookingPrincipal>> Refund(Guid id) => this.Refund(id, false);
+
+  public Task<Result<BookingPrincipal>> Refund(Guid id, bool acceptLoss, Guid? attemptId = null,
+    bool attemptRequired = false)
   {
     // card booking: the open authorisation is CLAIMED for voiding (this exact charge) in the same transaction,
     // then cancelled at the gateway after the commit
     Domain.Card.CardCharge? toVoid = null;
     return transaction
-      .Start(
+      .StartReadCommitted(
         () =>
           repo
           // get booking
-          .Get(null, id)
+          .GetForTransition(null, id)
             // error if null
             .NullToError(id.ToString())
+            .DoAwait(DoType.MapErrors, b => this.GuardFence(b, acceptLoss))
+            .DoAwait(DoType.MapErrors, b => this.GuardRefundDeadline(b, acceptLoss))
+            // A deadline sweep names no attempt. The locked Pending status,
+            // passed immutable deadline and fence guard already prevent a
+            // sweep from touching any active purchase; explicit ids stay strict.
+            .DoAwait(DoType.MapErrors, b => MultiSlotBooking.IsFeature(b.Principal) && attemptId != null
+              ? this.CheckAttempt(b, attemptId, true) : Task.FromResult<Result<int>>(0))
             // block terminating if status is NOT complete
             .DoAwait(
               DoType.MapErrors,
               b =>
               {
-                if (b.Principal.Status.Status == BookStatus.Pending)
+                if (b.Principal.Status.Status == BookStatus.Pending
+                  || (MultiSlotBooking.IsFeature(b.Principal) && acceptLoss
+                    && b.Principal.Status.Status == BookStatus.RequireManualIntervention
+                    && b.Principal.Complete.BookingNumber == null))
                   return Task.FromResult((Result<int>)0);
                 var r = new InvalidBookingOperationException(
                   "Refund require booking to be in 'Pending' Status",
@@ -1656,7 +1725,7 @@ public class BookingService(
             .ThenAwait(x => repo.Get(null, x.Id))
       )
       .NullToError(id.ToString())
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("refund"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("refund", b))
       .DoAwait(DoType.Ignore, _ => this.VoidAfterCommit(toVoid))
       .DoAwait(DoType.Ignore, notificationService.NotifyBookingRefunded)
       .Then(x => x.Principal, Errors.MapNone);
@@ -1676,7 +1745,7 @@ public class BookingService(
 
     logger.LogInformation("Get booking count after {Date} {Time}", dateNow, timeNow);
 
-    return repo.Count(dateNow, timeNow, null, null);
+    return repo.Count(dateNow, timeNow, null, null, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
   }
 
   public Task<Result<IEnumerable<BookingCount>>> Count(BookingCountSearch query)
@@ -1688,7 +1757,7 @@ public class BookingService(
 
     logger.LogInformation("Get booking count after {Date} {Time}", dateNow, timeNow);
 
-    return repo.Count(dateNow, timeNow, query.Date, query.Direction);
+    return repo.Count(dateNow, timeNow, query.Date, query.Direction, BookingSlotRules.OpenAfterSingapore(this.Clock.GetUtcNow()));
   }
 
   private static bool IsCard(Booking b) => b.Principal.PaymentMethod == PaymentMethod.Card;
@@ -1722,6 +1791,8 @@ public class BookingService(
   // recycle a newer attempt's live hold.
   private async Task<Result<int>> CheckAttempt(Booking b, Guid? attemptId, bool required)
   {
+    if (MultiSlotBooking.IsFeature(b.Principal) && (required || attemptId != null))
+      return MultiSlotBooking.CheckAttempt(b.Principal, attemptId);
     if (!IsCard(b) || settlement == null)
       return 0;
     if (attemptId == null)
@@ -1772,7 +1843,7 @@ public class BookingService(
     var b = got.SuccessOrDefault();
     if (b == null)
       return (BookingPrincipal?)null;
-    if (!IsCard(b) || settlement == null)
+    if (MultiSlotBooking.IsFeature(b.Principal) || !IsCard(b) || settlement == null)
       return b.Principal;
     var cur = await settlement.CurrentAttempt(id);
     if (cur.IsFailure())
@@ -1875,6 +1946,18 @@ public class BookingService(
   {
     if (!IsCard(b) || settlement == null)
       return 0;
+    if (MultiSlotBooking.IsFeature(b.Principal))
+    {
+      var current = await settlement.CurrentAttempt(b.Principal.Id);
+      if (current.IsFailure())
+        return current.FailureOrDefault()!;
+      // Pending cancellation can race the card buyer's Open transaction,
+      // before the new charge has been adopted as a buy attempt. End it now;
+      // authorization adoption then loses its status guard and voids its hold.
+      if (b.Principal.Status.Status != BookStatus.Pending
+        && current.Get() is { } charge && charge.Id != b.Principal.BuyAttemptId)
+        return MultiSlotBooking.Refuse("stale", "A different attempt owns the card authorisation");
+    }
     var claimed = await settlement.BeginVoid(b.Principal.Id);
     if (claimed.IsFailure())
       return claimed.FailureOrDefault()!;
@@ -2164,6 +2247,9 @@ public class BookingService(
         () =>
           repo.Get(userId, id)
             .NullToError(id.ToString())
+            .DoAwait(DoType.MapErrors, b => Task.FromResult<Result<int>>(MultiSlotBooking.IsFeature(b.Principal)
+              ? MultiSlotBooking.Refuse("priority_unavailable", "Priority is unavailable for multi-slot or party bookings")
+              : 0))
             // guard: only a Pending, not-yet-priority booking may jump
             .DoAwait(
               DoType.MapErrors,
@@ -2277,7 +2363,7 @@ public class BookingService(
             )
             .NullToError(id.ToString())
       )
-      .DoAwait(DoType.Ignore, _ => cdcRepository.Add("update"))
+      .DoAwait(DoType.Ignore, b => this.PublishCdc("update", b))
       .Then(BookingPrincipal? (x) => x, Errors.MapNone);
   }
 }

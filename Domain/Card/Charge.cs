@@ -103,6 +103,9 @@ public interface ICardChargeRepository
   // and NOTHING was written: the caller must void the gateway hold.
   Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId);
 
+  Task<Result<bool>> AuthorizeAndStartBuying(Guid chargeId, Guid bookingId, string intentId, TimeOnly? time) =>
+    this.AuthorizeAndStartBuying(chargeId, bookingId, intentId);
+
   // Charges that need a final answer: Unknown ones, and Authorized holds whose booking is NOT
   // buying / recovering / parked (those belong to the capture path or an operator and are filtered out BEFORE the limit).
   // An Authorized hold on a COMPLETED booking is a stray (a replacement attempt that authorised after the ticket was

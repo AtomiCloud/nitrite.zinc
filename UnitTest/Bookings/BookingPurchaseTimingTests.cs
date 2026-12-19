@@ -201,8 +201,10 @@ public class BookingPurchaseTimingTests
     accessCalls.Should().BeEmpty();
   }
 
-  [Fact]
-  public async Task Domain_create_rechecks_cutoff_again_after_the_slot_locks_were_acquired()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task Domain_create_rechecks_every_cutoff_again_after_the_slot_locks_were_acquired(bool alternative)
   {
     var departureUtc = BookingPurchaseTiming.DepartureUtc(DepartureDate, DepartureTime);
     // the wait for the locks crosses the cutoff: the third read is one tick too late
@@ -233,7 +235,11 @@ public class BookingPurchaseTimingTests
       clock
     );
 
-    var result = await service.Create("user", 10m, Record(DepartureDate, DepartureTime));
+    var record = alternative
+      ? Record(DepartureDate, DepartureTime.AddHours(1)) with { SlotOptions = [DepartureTime, DepartureTime.AddHours(1)] }
+      : Record(DepartureDate, DepartureTime);
+    var result = await service.Create("user", 10m, record,
+      paymentMethod: alternative ? PaymentMethod.Card : PaymentMethod.Wallet);
 
     result.FailureOrDefault().Should().BeOfType<InvalidBookingOperationException>();
     clock.Reads.Should().Be(3);

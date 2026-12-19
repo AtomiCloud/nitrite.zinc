@@ -83,7 +83,12 @@ public static class OptionsExtensions
 
     // Register Brand Options (name, domain, contact details, sender, logo, legal entity)
     services.RegisterOption<BrandOptions>(BrandOptions.Key);
-    services.RegisterOption<BookingOption>(BookingOption.Key);
+    services
+      .RegisterOption<BookingOption>(BookingOption.Key)
+      // multi-slot plan §4.6: a flag without SlotAwareBuyerConfirmed (or Confirmed without the passport-key secret)
+      // stops the deploy instead of running half on
+      .Validate(b => b.MultiSlotConfigProblem() is null,
+        "Booking:MultiSlotEnabled / PartyTogetherEnabled need SlotAwareBuyerConfirmed, which needs PassportKeySecret (>= 32 chars)");
 
     // Register Swagger Options
     services.RegisterOption<OpenApiOption>(OpenApiOption.Key);

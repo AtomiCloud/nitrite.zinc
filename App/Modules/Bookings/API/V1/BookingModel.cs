@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using App.Modules.Discounts.API.V1;
 using App.Modules.Users.API.V1;
 
@@ -17,7 +18,11 @@ public record SearchBookingQuery(
   bool? MissingTicket,
   string? SortBy,
   int? Limit,
-  int? Skip
+  int? Skip,
+  // admin filters (multi-slot bookings): true = only bookings with several accepted times, false = only single-time ones
+  bool? MultiSlot = null,
+  // only the members of this party
+  Guid? PartyId = null
 );
 
 public record BookingStatsQueryReq(string? After, string? Before);
@@ -77,6 +82,15 @@ public record BookingKtmbRefundRes(Guid Id, decimal RefundAmount, string RefundC
 // tin's terminator: KTMB confirmed the cancellation. AttemptId = the terminator's own run id (1-64 of [A-Za-z0-9_-]),
 // kept as the audit proof of which confirmation made a card refund payable
 public record KtmbCancellationConfirmedReq(string AttemptId);
+
+public record RecoveryExpireReq(IReadOnlyList<Guid>? Exclude);
+
+// Returned only to the caller that just acquired the single-use pay grant.
+public record BookingPayGrantRes(
+  [property: JsonPropertyName("payStartedAt")] DateTimeOffset PayStartedAt,
+  [property: JsonPropertyName("attemptId")] Guid AttemptId,
+  [property: JsonPropertyName("payToken")] Guid PayToken
+);
 
 public record KtmbCancellationConfirmedRes(Guid Id, string? RefundStatus);
 
@@ -185,10 +199,26 @@ public record BookingPrincipalRes(
   string? CardLast4 = null,
   // None | Pending | Settled | Failed; null for a wallet booking (PayNow: the refund by PayNow transfer)
   string? RefundState = null,
-  decimal? RefundAmount = null
+  decimal? RefundAmount = null,
+  // Multi-slot / party bookings ONLY (every property below is OMITTED from the JSON of an ordinary booking):
+  // the customer's requested times in their order
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? SlotOptions = null,
+  // the passengers of one submit that must travel on the same train
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PartyId = null,
+  // the times the booking accepts right now (the party pin, else SlotOptions, else Time)
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? AcceptedTimes = null,
+  // when tin's pay-fence write was granted for the current attempt; set = never re-opened for another train
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? PayStartedAt = null,
+  // the party's pinned train, while pinned (the other members can only take this time; list the members with ?partyId=)
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PartyPinnedTime = null,
+  // the latest REQUESTED departure: when an unfilled booking ends (never the pin)
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeadlineTime = null,
+  // set by the fence sweep once the latest requested departure passed: the pay fence no longer holds the passenger
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? FenceResolvedAt = null
 );
 
-public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User);
+public record BookingRes(BookingPrincipalRes Principal, UserPrincipalRes User,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? PartyMembers = null);
 
 // TicketsNeeded = Priority + Normal (kept as the total for old argon
 // clients; new argon reads the split for the /schedules queue badges)
@@ -211,8 +241,15 @@ public record BookingQueuePositionRes(
   int? Position,
   int? Total,
   int? PriorityTotal,
-  int? NormalTotal
+  int? NormalTotal,
+  // multi-slot / party bookings only (omitted otherwise): the place in each accepted time's queue
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<BookingQueueSlotRes>? Slots = null
 );
+
+public record BookingQueueSlotRes(string Time, int Position, int Total);
+
+// GET machine/capabilities: tin turns slot-aware mode on only while both are true
+public record BookingCapabilitiesRes(bool MultiSlot, bool PayFence);
 
 // ticket reference health: HasRef = the booking carries a ticket key,
 // RefValid = that key resolves to a real object in block storage

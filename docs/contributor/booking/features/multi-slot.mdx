@@ -1,0 +1,95 @@
+---
+title: 'Multi-slot booking'
+description: 'One booking that accepts up to three departure times of the same day, and passengers who must share a train'
+---
+
+One booking can list up to **3 departure times** on the same date and direction. The robot buys whichever time frees up first, the booking becomes `Completed` on that time and the other times stop being watched. One passenger, one booking row, one ticket, never two. Several passengers of one submit can be linked as a **party** that travels on one train.
+
+This page is the overview and the **submit and quote** side. The other halves:
+
+- [Multi-slot reads](./multi-slot-reads.mdx): reserve, counts, queue, refunds and the booking JSON.
+- [Runbook](./multi-slot-runbook.mdx): the database passport guard, backfills, activation and rollback.
+- [Lifecycle](../concepts/lifecycle.mdx) and [robot endpoints](../surfaces/robot-endpoints.mdx): the buy attempt, the pay fence and who may move a feature row.
+
+A **feature row** is a booking with `SlotOptions` (several accepted times) or a `PartyId`. Every other booking is **ordinary** and behaves exactly as before.
+
+## Words
+
+| Term                  | Definition                                                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Requested times**   | `SlotOptions`, else `{Time}`, as submitted. Immutable. The only set used for duplicate admission.                                       |
+| **Attempt time**      | `Time`: the first choice at submit, then the train of the latest buy attempt, then the train actually bought.                           |
+| **Effective options** | The party's pinned time when pinned, else `SlotOptions`, else `{Time}`. What reserve, counts, queue position and `buying` accept.       |
+| **Deadline time**     | `LastSlotTime` (the latest requested time), else `Time`. When an unfilled booking ends; never the party pin.                            |
+| **Party**             | The `together` lines of one submit (one `BookingParties` row). Everyone who gets a seat is on the same train; it is not all-or-nothing. |
+
+## Request
+
+Each line of `POST /api/v1/Booking/{userId}/quote-lines` and `submit-lines` gains two optional fields:
+
+| Field              | Type                   | Meaning                                                                                               |
+| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `alternativeTimes` | `["HH:mm:ss"]`, 0 to 2 | More departures of the same `date` and `direction`. `time` stays the first choice; the order is kept. |
+| `together`         | bool, default `false`  | Keep this passenger on the same train as the other `together` lines of the submit.                    |
+
+Both are left **out of the Idempotency-Key request hash when absent** (`[JsonIgnore]` on `null` / `false`), so the hash of an ordinary request is byte for byte what it was before this release and a retry of a pre-deploy submit still replays. An empty `alternativeTimes` list is an ordinary line. A malformed time or more than 10 entries is a 400; every other rule below is a line problem so the quote can show it.
+
+## Gate
+
+`SlotAdmission(MultiSlot, PartyTogether, MaxSlotsPerLine, CardPayment)` is what the shared gate (`App/Modules/Bookings/MultiSlotGate.cs`, also behind `Payment/features`) allows right now. The controller reads it once the request got past authorisation and the multi-trip gate, and passes it to `Quote` / `Submit`. No gate registered = every flag off.
+
+`Submit` additionally reads the **database passport guard inside its transaction**, under the shared guard advisory lock (`BookingMultiSlotSafety.LockGuard`, through `IBookingSubmissionRepository.LockPassportGuard`), and only when the request has a feature line. Guard off means every feature line is `multi_slot_unavailable`; ordinary lines are untouched. A replay of a stored submit answers before any of this, whatever the flags say now.
+
+## Line problems
+
+All 422 `line_problems`, stable reasons, zero-based `index`. The ordinary reasons are unchanged (see [separate bookings](./separate-bookings.mdx)).
+
+| Reason                       | When                                                                                                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `multi_slot_unavailable`     | The line has alternatives and `multiSlot` is off (flags, or the database guard read inside the submit). Nothing more is evaluated for its extra times.   |
+| `party_unavailable`          | `together` is true and `partyTogether` is off.                                                                                                           |
+| `payment_method_unavailable` | A feature line on a channel that is not the saved card (`SlotAdmission.CardPayment = false`, for PayNow orders). v1 feature rows are card-only.          |
+| `too_many_slots`             | More than 2 alternatives, or more total times than `Booking:MaxSlotsPerLine` (3 by default; the setting can only lower it).                              |
+| `past_cutoff`, `not_running` | **Any** of the times is past the 3 h purchase cutoff, or missing from the direction's timetable, or excluded by that day's schedule.                     |
+| `duplicate_line`             | A time repeated inside the line, or two cart lines of one passport, date and direction sharing **any** requested time (pairwise).                        |
+| `already_booked`             | This account's stored booking of the passport shares a requested time (below).                                                                           |
+| `slots_price_differs`        | The times do not all quote the same final price for this user. The quote lists every price in `slotPrices`.                                              |
+| `priority_unavailable`       | Priority on a feature line. Ordinary priority rules are untouched.                                                                                       |
+| `party_mismatch`             | `together` lines of one submit do not all share date, direction and the same **set** of times (order does not matter). Every `together` line is flagged. |
+
+The quote of a multi-slot line carries `slotPrices: [{time, cost}]` (first choice first, the same canonical string as `cost`). The field is omitted on an ordinary line. One final price is quoted, authorised and charged once.
+
+## One ticket per passport: the duplicate scope
+
+For one passport, date and direction, two active requests may not share any time. The check is the **requested sets** (never the party pin and never the attempt time), so it cannot shrink or grow while a pin comes and goes. Disjoint requests (08:30 to 09:30 and 18:00) stay allowed, as today.
+
+- Inside the cart: pairwise, `duplicate_line`.
+- Against stored bookings: only **this account's** (`already_booked`). A quote never reveals another account's booking; the cross-account guard lives at `buying` (`passenger_busy`).
+- The **legacy purchase** and `CreateCore` use the same rule: `BookingSlots.ActiveBookings` reads the requested set and the feature-ness from the `BookingRecord` itself (`SlotOptions`, `PartyId`), so no caller signature changed.
+- Passports compare **normalized** (trim, upper-case, no whitespace or hyphen; the same function as `PassportKeyer.Normalize`) as soon as either side is a feature row. Two ordinary rows keep today's case-insensitive exact match.
+
+Stored statuses that count:
+
+| Pair                                    | Counts                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ordinary vs ordinary                    | Same `Time`, status Pending, Buying, Completed, Recovering or RequireManualIntervention. Exactly today's rule.                                                                                                                                                                                                                                    |
+| either side a feature row               | Intersecting requested sets, and: the five active statuses, **or** a `Terminated` feature row whose KTMB cancellation is not confirmed (an open `BookingCancellations` row), **or** a feature row with `PayStartedAt` set, no booking number and `FenceResolvedAt` null (ended rows included: its ticket may still be live).                      |
+| new feature line vs an **ordinary** row | Also: the ordinary row is `Terminated` without a **positive** cancellation confirmation (a wallet termination has no row, so it counts), or ended **without a booking number after it ever entered Buying** (`LastBuyingAt`), both only until its departure passes. An ordinary row has no fence, so zinc cannot know its Pay never reached KTMB. |
+
+## Locks and the transaction
+
+One transaction, READ COMMITTED, one lock order: the user row, then the **slot advisory locks of every requested time of every line** (one sorted list, `BookingSlots.Lock` expands `SlotOptions`), then the shared guard lock, then the duplicate reads, which run on their own connection and see what the previous holder committed. The legacy purchase and `prioritize` keep taking their one slot lock, which now also covers every multi-slot row that includes that time.
+
+After the quote passes: one `BookingParties` row is inserted (raw SQL, `CreateParty`) when any line is `together`, then each line is created with `SubmitService.FeatureRecord`: `SlotOptions` (customer's order), `LastSlotTime` (the maximum), `PartyId`. `BookingRepository.Create` persists them; the first choice is `Time`. A `together` line with no alternatives is still a feature row (`PartyId` only).
+
+## Operational decisions
+
+- Feature rows use the saved card. The wallet-only `complete-no-collect` bypass refuses them with `payment_method_unavailable`; use verified `complete` so ticket delivery and card settlement stay together. Ordinary wallet behavior is unchanged.
+- A locked, unfenced `Pending` booking can be refunded without an attempt id once its latest requested departure has passed. An explicitly supplied attempt id must match. Both the legacy refunder and the machine refund route support this deadline sweep.
+- Requested trains and the protected passenger identity cannot be edited after submission. Cancel and rebook instead. Feature rows are retained as safety records; hard deletion is refused.
+- `pay-not-sent` refuses an attempt once any ticket evidence for it has been recorded, including an observation. Staff can resolve the parked request without reopening it for another train.
+
+## Tests
+
+- `UnitTest/Bookings/MultiSlotSubmitTests.cs`: every reason above, the gate and guard, max 3, cart overlap, request-hash snapshots of an ordinary request, replay, normalized passports.
+- `UnitTest/Bookings/MultiSlotSubmitPostgresTests.cs` (opt in with `ZINC_TEST_PG`): the duplicate scope with real rows (requested sets, pin never shrinks them, widened statuses, mixed ordinary pairs, other accounts, departure passed), the slot lock of every time, and an end-to-end submit with one party row.

@@ -89,6 +89,15 @@ public static class DomainServices
     s.AddScoped<IBookingRepository, BookingRepository>().AutoTrace<IBookingRepository>();
 
     s.AddScoped<IBookingCdcRepository, BookingCdcRepository>().AutoTrace<IBookingCdcRepository>();
+    s.AddScoped<App.Modules.Bookings.BookingCdcOutboxPublisher>();
+    s.AddHostedService<App.Modules.Bookings.BookingCdcOutboxWorker>();
+
+    // multi-slot safety foundation (multi-slot plan §4.3 / §4.6): passport keys, the shared gate, the admin
+    // lifecycle and the sweep (always on: fences must resolve whatever the payment-worker switch says)
+    s.AddSingleton<App.Modules.Bookings.Data.IPassportKeyer, App.Modules.Bookings.Data.PassportKeyer>();
+    s.AddScoped<App.Modules.Bookings.IMultiSlotGate, App.Modules.Bookings.MultiSlotGate>();
+    s.AddScoped<App.Modules.Bookings.MultiSlotSafetyService>();
+    s.AddHostedService<App.Modules.Bookings.MultiSlotSafetyWorker>();
 
     s.AddScoped<IBookingStorage, BookingStorage>().AutoTrace<IBookingStorage>();
 

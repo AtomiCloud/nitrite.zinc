@@ -13,10 +13,12 @@ using Npgsql.EntityFrameworkCore.PostgreSQL;
 
 namespace App.Modules.Bookings.Data;
 
-public class BookingRepository(
+public partial class BookingRepository(
   MainDbContext db,
   ILogger<BookingRepository> logger,
-  IBookingCdcRepository cdc
+  IBookingCdcRepository cdc,
+  IPassportKeyer? keyer = null,
+  TimeProvider? safetyClock = null
 ) : IBookingRepository
 {
   // shared by Search and SearchCount so the count always agrees with the page
@@ -76,6 +78,18 @@ public class BookingRepository(
     if (search.Recycled == true)
       query = query.Where(x => x.FirstRecoveringAt != null);
 
+    // multi-slot bookings (a list of accepted times); false = only single-time rows
+    if (search.MultiSlot == true)
+      query = query.Where(x => x.SlotOptions != null);
+    else if (search.MultiSlot == false)
+      query = query.Where(x => x.SlotOptions == null);
+
+    if (search.PartyId != null)
+    {
+      var party = search.PartyId.Value;
+      query = query.Where(x => x.PartyId == party);
+    }
+
     return query;
   }
 
@@ -112,6 +126,7 @@ public class BookingRepository(
       };
 
       var result = await sorted.Skip(search.Skip).Take(search.Limit).ToArrayAsync();
+      await this.LoadParties(result);
 
       return result.Select(x => x.ToPrincipal()).ToResult();
     }
@@ -163,30 +178,51 @@ public class BookingRepository(
           NormalTotal = null,
         };
 
-      var slot = db.Bookings.Where(x =>
-        x.Date == b.Date
-        && x.Time == b.Time
-        && x.Direction == b.Direction
-        && (
-          x.Status == (byte)BookStatus.Pending
-          || x.Status == (byte)BookStatus.Buying
-          || x.Status == (byte)BookStatus.Recovering
-        )
-      );
+      await this.LoadParties([b]);
+      var feature = b.SlotOptions != null || b.PartyId != null;
+
       // the buyer works priority-first (earliest boost wins), then
       // oldest-first (Id as the deterministic tiebreak) — the predicate must
       // mirror Reserve()'s ordering exactly or the shown position lies
-      var ahead = await slot.Where(BookingQueue.AheadOf(b)).CountAsync();
-      var total = await slot.CountAsync();
-      var priority = await slot.CountAsync(x => x.Priority);
+      var aheadOf = BookingQueue.AheadOf(b);
+      async Task<(int Position, int Total, int Priority)> Place(TimeOnly t)
+      {
+        // everything that ACCEPTS this time competes for its seat (ordinary bookings reduce to Time = t)
+        var slot = db.Bookings.Where(x =>
+          x.Date == b.Date
+          && x.Direction == b.Direction
+          && (
+            x.Status == (byte)BookStatus.Pending
+            || x.Status == (byte)BookStatus.Buying
+            || x.Status == (byte)BookStatus.Recovering
+          )
+        ).Where(BookingAccepts.Accepts(t));
+        var ahead = await slot.Where(aheadOf).CountAsync();
+        var total = await slot.CountAsync();
+        var priority = await slot.CountAsync(x => x.Priority);
+        return (ahead + 1, total, priority);
+      }
+
+      var options = BookingSlotRules.EffectiveOptions(b.Time, b.SlotOptions, b.Party?.PinnedTime);
+      var slots = new List<BookingQueueSlot>();
+      (int Position, int Total, int Priority) main = default;
+      for (var i = 0; i < options.Count; i++)
+      {
+        var p = await Place(options[i]);
+        if (i == 0)
+          main = p;
+        if (feature)
+          slots.Add(new BookingQueueSlot { Time = options[i], Position = p.Position, Total = p.Total });
+      }
 
       return new BookingQueuePosition
       {
         Status = (BookStatus)b.Status,
-        Position = ahead + 1,
-        Total = total,
-        PriorityTotal = priority,
-        NormalTotal = total - priority,
+        Position = main.Position,
+        Total = main.Total,
+        PriorityTotal = main.Priority,
+        NormalTotal = main.Total - main.Priority,
+        Slots = feature ? slots : null,
       };
     }
     catch (Exception e)
@@ -352,12 +388,14 @@ public class BookingRepository(
 
       var query = db
         .Bookings.Where(x =>
-          (x.Date < date || (x.Date == date && x.Time <= time))
+          // the deadline time is the latest REQUESTED departure of a multi-slot booking (never the party pin)
+          (x.Date < date || (x.Date == date && (x.LastSlotTime ?? x.Time) <= time))
           && x.Status == (int)BookStatus.Pending
         )
         .AsQueryable();
 
       var result = await query.ToArrayAsync();
+      await this.LoadParties(result);
 
       return result.Select(x => x.ToPrincipal()).ToResult();
     }
@@ -382,6 +420,7 @@ public class BookingRepository(
       logger.LogInformation("Retrieving Booking with Id '{Id}' under User '{UserId}'", id, userId);
       var booking = await db
         .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))
+        .Include(x => x.Party)
         .Include(x => x.User)
         .Include(x => x.Transaction)
         .ThenInclude(x => x.Wallet)
@@ -430,6 +469,7 @@ public class BookingRepository(
         Status = (byte)initialStatus,
       };
       data = data.UpdateData(record);
+      keyer?.Stamp(data);
       data.PriceBreakdown = breakdown?.ToData();
 
       // the per-user guard shared with erasure, in THIS transaction: a booking (with passenger data)
@@ -444,7 +484,25 @@ public class BookingRepository(
           typeof(BookingPrincipal)
         ).ToException();
 
+      if (BookingMultiSlotSafety.IsFeature(data))
+      {
+        // The quote's gate can predate a guard toggle/key rotation. Validate
+        // admission against the current database identity inside this commit.
+        var guard = await BookingMultiSlotSafety.LockGuardState(db);
+        var readiness = await db.MultiSlotSafety.FromSqlRaw(
+          "SELECT * FROM \"MultiSlotSafety\" WHERE \"Id\" = 1 FOR SHARE").AsNoTracking().SingleAsync();
+        if (!guard.On || BookingMultiSlotSafety.EffectiveKey(data, guard) == null
+          || readiness.PassportBackfillAt == null || readiness.TicketBackfillAt == null)
+          return new BookingSubmitException(422, "multi_slot_unavailable", "The passenger protection gate changed; quote again");
+        if (paymentMethod != PaymentMethod.Card || initialStatus == BookStatus.AwaitingPayment)
+          return new BookingSubmitException(422, "payment_method_unavailable", "Feature bookings require the saved card");
+        var timing = BookingPurchaseTiming.Validate(record, (safetyClock ?? TimeProvider.System).GetUtcNow());
+        if (timing.IsFailure()) return timing.FailureOrDefault()!;
+      }
+
       var r = db.Bookings.Add(data);
+      if (BookingMultiSlotSafety.IsFeature(data))
+        BookingCdcOutbox.Enqueue(db, data.Id, "create");
       await db.SaveChangesAsync();
 
       return r.Entity.ToPrincipal();
@@ -493,9 +551,12 @@ public class BookingRepository(
       );
       // A NEW ticket reference (the PDF holds the passenger's data) is written only under the per-user
       // guard shared with erasure: nothing may point at a PDF after the wipe, nor commit alongside it.
-      await using var own = complete?.Ticket != null && global::System.Transactions.Transaction.Current == null
+      await using var own = global::System.Transactions.Transaction.Current == null && db.Database.CurrentTransaction == null
         ? await db.Database.BeginTransactionAsync()
         : null;
+      var locked = await BookingMultiSlotSafety.Lock(db, id);
+      if (locked == null || (userId != null && locked.UserId != userId))
+        return (BookingPrincipal?)null;
       if (complete?.Ticket != null)
       {
         var live = await db.Database.ExecuteSqlRawAsync(
@@ -513,22 +574,54 @@ public class BookingRepository(
         if (old != null && old != complete.Ticket)
           await TicketDeletionJobs.UpsertDue(db, old, DateTime.UtcNow);
       }
-      var v1 = await db
-        .Bookings.Where(x => x.Id == id && (userId == null || x.UserId == userId))
-        .FirstOrDefaultAsync();
+      var v1 = locked;
 
-      if (v1 == null)
-        return (BookingPrincipal?)null;
+      if (BookingMultiSlotSafety.IsFeature(v1) && complete != null)
+        complete = complete with
+        { BookingNumber = complete.BookingNumber == null ? null : KtmbTicketIdentifier.Normalize(complete.BookingNumber),
+          TicketNumber = complete.TicketNumber == null ? null : KtmbTicketIdentifier.Normalize(complete.TicketNumber) };
+
+      if (BookingMultiSlotSafety.IsFeature(v1) && record != null
+        && (record.Date != v1.Date || record.Direction.ToData() != v1.Direction || record.Time != v1.Time
+          || (record.SlotOptions != null && !record.SlotOptions.SequenceEqual(v1.SlotOptions ?? [v1.Time]))
+          || (record.PartyId != null && record.PartyId != v1.PartyId)))
+        return MultiSlotBooking.Refuse("slots_immutable", "Requested trains cannot be changed after submission");
+
+      if (BookingMultiSlotSafety.IsFeature(v1) && record != null
+        && PassportKeyer.Normalize(record.Passenger.PassportNumber)
+          != PassportKeyer.Normalize(v1.Passenger.PassportNumber))
+        return MultiSlotBooking.Refuse("passenger_immutable", "Cancel and rebook to change the protected passenger");
+
+      if (complete?.BookingNumber != null && complete.TicketNumber != null)
+      {
+        var owned = await BookingMultiSlotSafety.OwnTicket(db, v1, complete.BookingNumber,
+          complete.TicketNumber, v1.BuyAttemptId);
+        if (owned.IsFailure())
+          return owned.FailureOrDefault()!;
+      }
 
       if (record is not null)
+      {
         v1 = v1.UpdateData(record);
+        // Erasure is handled separately and retains its protection key. A
+        // real passport update stamps the key and its identity atomically.
+        if (!string.IsNullOrWhiteSpace(record.Passenger.PassportNumber) && keyer?.Configured == true)
+          keyer.Stamp(v1);
+      }
       if (status is not null)
         v1 = v1.UpdateData(status);
       if (complete is not null)
         v1 = v1.UpdateData(complete);
 
       var updated = db.Bookings.Update(v1);
+      if (BookingMultiSlotSafety.IsFeature(v1))
+        BookingCdcOutbox.Enqueue(db, v1.Id, "update");
       await db.SaveChangesAsync();
+      if (BookingMultiSlotSafety.IsFeature(v1) && status != null)
+      {
+        await BookingMultiSlotSafety.RecomputePin(db, v1);
+        await db.SaveChangesAsync();
+      }
       if (own != null)
         await own.CommitAsync();
       return updated.Entity.ToPrincipal();
@@ -577,13 +670,22 @@ public class BookingRepository(
       );
 
   public Task<Result<BookingPrincipal?>> Reserve(TrainDirection direction, DateOnly date, TimeOnly time) =>
-    this.Reserve(direction, date, time, []);
+    this.Reserve(direction, date, time, [], false, null);
+
+  public Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude
+  ) => this.Reserve(direction, date, time, exclude, false, null);
 
   public async Task<Result<BookingPrincipal?>> Reserve(
     TrainDirection direction,
     DateOnly date,
     TimeOnly time,
-    IReadOnlyCollection<Guid> exclude
+    IReadOnlyCollection<Guid> exclude,
+    bool slotAware,
+    DateTime? featureAfterSgt = null
   )
   {
     var skip = exclude.Take(50).ToArray();
@@ -600,20 +702,26 @@ public class BookingRepository(
       // boost, falls back to CreatedAt), then oldest-first (Id tiebreak) —
       // must mirror BookingQueue.AheadOf, which QueuePosition uses to count
       // "ahead"
-      var v1 = await db
-        .Bookings.Where(x =>
-          x.Direction == direction.ToData()
-          && x.Date == date
-          && x.Time == time
-          && x.Status == (int)BookStatus.Pending
-          && !skip.Contains(x.Id)
-        )
+      var d = direction.ToData();
+      var candidates = db.Bookings.Where(x => x.Direction == d && x.Date == date);
+      candidates = slotAware
+        // slot-aware buyer: whoever ACCEPTS this time (party pin, else options, else own time). A multi-slot / party
+        // booking is offered only while this time is before its own closing cutoff; ordinary rows never are hidden
+        ? FeatureOpen(date, time, featureAfterSgt)
+          ? candidates.Where(BookingAccepts.Accepts(time))
+          : candidates.Where(BookingAccepts.IsOrdinary).Where(x => x.Time == time)
+        // old buyer (or slot-aware off): today's query, and a multi-slot / party booking is invisible
+        : candidates.Where(BookingAccepts.IsOrdinary).Where(x => x.Time == time);
+      var v1 = await candidates
+        .Where(x => x.Status == (int)BookStatus.Pending && !skip.Contains(x.Id))
         .Where(this.Pickable)
         .OrderByDescending(x => x.Priority)
         .ThenBy(x => x.PrioritizedAt ?? x.CreatedAt)
         .ThenBy(x => x.CreatedAt)
         .ThenBy(x => x.Id)
         .FirstOrDefaultAsync();
+      if (v1 != null)
+        await this.LoadParties([v1]);
       return v1?.ToPrincipal();
     }
     catch (Exception e)
@@ -627,6 +735,20 @@ public class BookingRepository(
       );
       return e;
     }
+  }
+
+  // a feature option is open while its departure is STRICTLY after the cutoff (null = no cutoff)
+  private static bool FeatureOpen(DateOnly date, TimeOnly time, DateTime? featureAfterSgt) =>
+    featureAfterSgt == null || date.ToDateTime(time, DateTimeKind.Unspecified) > featureAfterSgt;
+
+  // the pinned time of each booking's party, filled into the tracked rows (EF relationship fix-up) so ToPrincipal can
+  // report acceptedTimes; a no-op (no query) when no row belongs to a party
+  private async Task LoadParties(IReadOnlyCollection<BookingData> rows)
+  {
+    var ids = rows.Where(x => x.PartyId != null).Select(x => x.PartyId!.Value).Distinct().ToArray();
+    if (ids.Length == 0)
+      return;
+    await db.BookingParties.Where(p => ids.Contains(p.Id)).ToArrayAsync();
   }
 
   public async Task<Result<int>> CountSlotPriority(
@@ -850,6 +972,12 @@ public class BookingRepository(
       if (a == null)
         return (Unit?)null;
 
+      // Feature rows are the durable safety record of their possible ticket.
+      // They end through cancellation/refund and stay available to the fence
+      // sweep and late-evidence path.
+      if (BookingMultiSlotSafety.IsFeature(a))
+        return MultiSlotBooking.Refuse("feature_protected", "End this booking through cancellation or refund");
+
       db.Bookings.Remove(a);
       await db.SaveChangesAsync();
       await cdc.Add("delete");
@@ -921,22 +1049,32 @@ public class BookingRepository(
     }
   }
 
-  public async Task<Result<IEnumerable<BookingCount>>> Count(
+  public Task<Result<IEnumerable<BookingCount>>> Count(
     DateOnly date,
     TimeOnly time,
     DateOnly? filterDate,
     TrainDirection? filterDirection
+  ) => this.Count(date, time, filterDate, filterDirection, null);
+
+  public async Task<Result<IEnumerable<BookingCount>>> Count(
+    DateOnly date,
+    TimeOnly time,
+    DateOnly? filterDate,
+    TrainDirection? filterDirection,
+    DateTime? featureAfterSgt
   )
   {
     try
     {
       logger.LogInformation("Get booking count from {Date} and {Time}...", date, time);
 
+      // ordinary rows: today's query exactly (a multi-slot / party booking is counted below, never here)
       var query = db
         .Bookings.Where(x =>
           (x.Date > date || (x.Date == date && x.Time >= time))
           && x.Status == (int)BookStatus.Pending
         )
+        .Where(BookingAccepts.IsOrdinary)
         .Where(this.Pickable)
         .AsQueryable();
 
@@ -966,7 +1104,66 @@ public class BookingRepository(
           Normal = group.Count(x => !x.Priority),
         })
         .ToArrayAsync();
-      return polls;
+
+      // pending multi-slot / party rows (same Pickable): +1 on each effective option that is still before its own
+      // cutoff. Read as rows and expanded here (there are few), then merged into ONE row per (direction, date, time):
+      // tin's CDC overwrites a repeated key
+      var feature = db
+        .Bookings.Where(x => x.Date >= date && x.Status == (int)BookStatus.Pending)
+        .Where(BookingAccepts.IsFeature)
+        .Where(this.Pickable);
+      if (filterDate != null)
+        feature = feature.Where(x => x.Date == filterDate);
+      if (filterDirection != null)
+      {
+        var fd = filterDirection?.ToData();
+        feature = feature.Where(x => x.Direction == fd);
+      }
+
+      var rows = await feature
+        .Select(x => new
+        {
+          x.Date,
+          x.Direction,
+          x.Time,
+          x.SlotOptions,
+          Pin = x.PartyId != null ? x.Party!.PinnedTime : (TimeOnly?)null,
+          x.Priority,
+        })
+        .ToArrayAsync();
+      if (rows.Length == 0)
+        return polls;
+
+      var merged = polls.ToDictionary(c => (c.Direction, c.Date, c.Time));
+      foreach (var r in rows)
+      foreach (var option in BookingSlotRules.EffectiveOptions(r.Time, r.SlotOptions, r.Pin))
+      {
+        var open =
+          featureAfterSgt != null
+            ? r.Date.ToDateTime(option, DateTimeKind.Unspecified) > featureAfterSgt
+            : r.Date > date || (r.Date == date && option >= time);
+        if (!open)
+          continue;
+        (TrainDirection Direction, DateOnly Date, TimeOnly Time) key = (r.Direction.ToTrainDirection(), r.Date, option);
+        merged.TryGetValue(key, out var have);
+        var priority = (have?.Priority ?? 0) + (r.Priority ? 1 : 0);
+        var normal = (have?.Normal ?? 0) + (r.Priority ? 0 : 1);
+        merged[key] = new BookingCount
+        {
+          Date = key.Date,
+          Time = key.Time,
+          Direction = key.Direction,
+          TicketsNeeded = priority + normal,
+          Priority = priority,
+          Normal = normal,
+        };
+      }
+
+      return merged
+        .Values.OrderBy(c => c.Date)
+        .ThenBy(c => c.Time)
+        .ThenBy(c => c.Direction)
+        .ToArray();
     }
     catch (Exception e)
     {

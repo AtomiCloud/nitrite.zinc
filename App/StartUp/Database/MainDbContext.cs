@@ -53,6 +53,7 @@ public class MainDbContext(
   public DbSet<App.Modules.PayNow.Data.PayNowRefundData> PayNowRefunds { get; set; }
 
   public DbSet<BookingCancellationData> BookingCancellations { get; set; }
+  public DbSet<BookingCdcOutboxData> BookingCdcOutbox { get; set; }
 
   // Airwallex's own per-movement fees (financial transactions), captured
   // after the fact by the gateway-fee sync
@@ -93,6 +94,15 @@ public class MainDbContext(
 
   public DbSet<BookingData> Bookings { get; set; }
   public DbSet<BookingSubmissionData> BookingSubmissions { get; set; }
+
+  // multi-slot plan §3 / §4.3: parties, the singleton passport guard, KTMB ticket ownership, append-only evidence
+  public DbSet<BookingPartyData> BookingParties { get; set; }
+
+  public DbSet<MultiSlotSafetyData> MultiSlotSafety { get; set; }
+
+  public DbSet<KtmbTicketData> KtmbTickets { get; set; }
+
+  public DbSet<BookingAttemptEvidenceData> BookingAttemptEvidence { get; set; }
 
   // admin "check our KTMB account" requests + tin's answers
   public DbSet<BookingKtmbCheckData> BookingKtmbChecks { get; set; }
@@ -191,6 +201,47 @@ public class MainDbContext(
     booking.HasIndex(x => x.SubmissionId);
     booking.HasOne<BookingSubmissionData>().WithMany().HasForeignKey(x => x.SubmissionId)
       .OnDelete(DeleteBehavior.Restrict);
+    // multi-slot / party (multi-slot plan §3): every new column is nullable, ordinary rows keep NULL
+    booking.HasOne(x => x.Party).WithMany().HasForeignKey(x => x.PartyId).OnDelete(DeleteBehavior.Restrict);
+    booking.HasIndex(x => x.PartyId);
+    booking.HasIndex(x => x.SlotOptions).HasMethod("gin");
+    // the passport guard's lookup: same passenger (key), date and direction, any account
+    booking.HasIndex(x => new { x.Date, x.Direction, x.PassportKey });
+    // the fence sweep's worklist: fenced rows not yet resolved
+    booking
+      .HasIndex(x => x.PayStartedAt)
+      .HasFilter("\"PayStartedAt\" IS NOT NULL AND \"FenceResolvedAt\" IS NULL")
+      .HasDatabaseName("IX_Bookings_UnresolvedFence");
+    var party = modelBuilder.Entity<BookingPartyData>();
+    modelBuilder.Entity<BookingCdcOutboxData>().HasIndex(x => new { x.AvailableAt, x.CreatedAt });
+    party.HasOne<UserData>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+    var safety = modelBuilder.Entity<MultiSlotSafetyData>();
+    safety.ToTable("MultiSlotSafety", t => t.HasCheckConstraint("CK_MultiSlotSafety_Singleton", "\"Id\" = 1"));
+    // the guard starts OFF; only the admin endpoint turns it on (after both backfills)
+    safety.HasData(
+      new MultiSlotSafetyData
+      {
+        Id = MultiSlotSafetyData.SingletonId,
+        PassportGuard = false,
+        UpdatedAt = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc),
+      }
+    );
+    var ktmbTicket = modelBuilder.Entity<KtmbTicketData>();
+    ktmbTicket.HasIndex(x => new { x.BookingNumber, x.TicketNumber, x.BookingId }).IsUnique();
+    ktmbTicket.HasIndex(x => x.BookingId);
+    // Ownership follows permitted booking/user deletion. Retained attempt
+    // evidence below separately protects its booking from hard deletion.
+    ktmbTicket.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Cascade);
+    var evidence = modelBuilder.Entity<BookingAttemptEvidenceData>();
+    evidence.HasIndex(x => new { x.BookingId, x.AttemptId });
+    evidence
+      .HasIndex(x => x.BookingId)
+      .HasFilter("\"Unreconciled\"")
+      .HasDatabaseName("IX_BookingAttemptEvidence_Unreconciled");
+    // User hard deletion returns feature_protected; personal-data erasure
+    // remains available without removing append-only attempt evidence.
+    evidence.HasOne<BookingData>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+
     var submission = modelBuilder.Entity<BookingSubmissionData>();
     submission.HasIndex(x => new { x.UserId, x.IdempotencyKey }).IsUnique();
     submission.HasOne<UserData>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);

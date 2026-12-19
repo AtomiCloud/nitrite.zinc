@@ -38,7 +38,32 @@ public interface IBookingService
     IReadOnlyCollection<Guid> exclude
   ) => this.Reserve(direction, date, time);
 
+  // slotAware=true: also the multi-slot / party bookings that accept this time (see IBookingRepository.Reserve); the
+  // feature cutoff is applied here, so a time past its closing buffer never offers a feature booking
+  Task<Result<BookingPrincipal?>> Reserve(
+    TrainDirection direction,
+    DateOnly date,
+    TimeOnly time,
+    IReadOnlyCollection<Guid> exclude,
+    bool slotAware
+  ) => this.Reserve(direction, date, time, exclude);
+
   Task<Result<BookingPrincipal?>> Buying(Guid id);
+
+  Task<Result<BookingPrincipal?>> Buying(Guid id, TimeOnly? time) => this.Buying(id);
+
+  Task<Result<BookingPrincipal?>> Paying(Guid id, Guid attemptId, Guid payToken) =>
+    Task.FromResult<Result<BookingPrincipal?>>(new NotSupportedException());
+
+  Task<Result<BookingPrincipal?>> PayNotSent(Guid id, Guid attemptId, Guid payToken) =>
+    Task.FromResult<Result<BookingPrincipal?>>(new NotSupportedException());
+
+  Task<Result<BookingAttemptEvidence>> RecordAttemptEvidence(Guid id, Guid attemptId, Guid? payToken,
+    BookingAttemptEvidenceRequest request) =>
+    Task.FromResult<Result<BookingAttemptEvidence>>(new NotSupportedException());
+
+  Task<Result<IReadOnlyList<BookingAttemptEvidence>>> AttemptEvidence(Guid id, Guid attemptId) =>
+    Task.FromResult<Result<IReadOnlyList<BookingAttemptEvidence>>>(Array.Empty<BookingAttemptEvidence>());
 
   Task<Result<BookingPrincipal?>> Recovering(Guid id, Guid? attemptId = null, bool attemptRequired = false);
 
@@ -64,7 +89,7 @@ public interface IBookingService
 
   // end recycled Pending bookings whose recovery window / departure lead ran
   // out as Duplicate (refund); returns the bookings it ended
-  Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy);
+  Task<Result<IEnumerable<BookingPrincipal>>> ExpireRecovery(RecoveryPolicy policy, IReadOnlySet<Guid>? excluded = null);
 
   // repair the ticket artefacts of an already-Completed booking: replace the
   // ticket file reference and backfill missing identifiers — no money moves,
@@ -94,6 +119,11 @@ public interface IBookingService
     // card bookings: the buy attempt (charge id) the ticket was bought for; attemptRequired = the robot route
     Guid? attemptId = null,
     bool attemptRequired = false);
+
+  Task<Result<BookingPrincipal?>> CompleteForAttempt(Guid id, string bookingNo, string ticketNo,
+    Stream ticketFile, BookingKtmbCost? ktmbCost, Guid? attemptId, bool attemptRequired,
+    TimeOnly? train, Guid? payToken) =>
+    this.Complete(id, bookingNo, ticketNo, ticketFile, ktmbCost, attemptId, attemptRequired);
 
   // record the actual KTMB-paid cost of an already-Completed booking (the
   // tin backfill). Idempotent: once recorded the existing values are
@@ -132,9 +162,14 @@ public interface IBookingService
 
   Task<Result<BookingPrincipal?>> Cancel(string? userId, Guid id);
 
+  Task<Result<BookingPrincipal?>> Cancel(string? userId, Guid id, bool acceptLoss) => this.Cancel(userId, id);
+
   Task<Result<BookingPrincipal>> Terminate(string? userId, Guid id, DateTime referenceTime);
 
   Task<Result<BookingPrincipal>> Refund(Guid id);
+
+  Task<Result<BookingPrincipal>> Refund(Guid id, bool acceptLoss, Guid? attemptId = null,
+    bool attemptRequired = false) => this.Refund(id);
 
   Task<Result<Unit?>> Delete(string? userId, Guid id);
 

@@ -211,6 +211,17 @@ HttpClient:
 Booking:
   MultiTripSubmitEnabled: false # separate bookings form; also requires Payment:Card:BookingsEnabled
   MaxLinesPerSubmit: 10
+  # multi-slot booking (docs/contributor/booking/features/multi-slot-runbook.mdx). All off by default; startup fails
+  # if MultiSlotEnabled / PartyTogetherEnabled is on without SlotAwareBuyerConfirmed, or Confirmed without the secret.
+  MultiSlotEnabled: false
+  MaxSlotsPerLine: 3
+  PartyTogetherEnabled: false
+  SlotAwareBuyerConfirmed: false
+  # HMAC secret for Bookings.PassportKey (>= 32 chars). Supply as Atomi_Booking__PassportKeySecret from the secret
+  # store; never commit a value. Empty = new bookings are not keyed and the passport guard cannot be turned on.
+  PassportKeySecret: ''
+  SlotClosingBufferMinutes: 120 # keep equal to tin buffers.closing
+  SafetySweepMinutes: 5
 
 Payment:
   Airwallex:

@@ -35,22 +35,29 @@ public class BookingSubmissionRepository(MainDbContext db) : IBookingSubmissionR
 
   public Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines) => Run<Unit>(async () =>
   {
-    // All writers use one lock order, including opposite-direction/multi-date forms.
-    await BookingSlots.Lock(db, lines.Select(l => l.Booking));
+    // All writers use one lock order, including opposite-direction/multi-date forms. A multi-slot line takes the lock of
+    // EVERY requested time, all in the one sorted list (the user row is already held).
+    await BookingSlots.Lock(db, lines.Select(l => SubmitService.FeatureRecord(l, null)));
     return new Unit();
   });
 
-  public Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line) => Run<bool>(async () =>
+  // The guard row is read under the SHARED guard advisory lock inside the submit transaction, so turning the guard off
+  // (exclusive lock) can never straddle a feature admission.
+  public Task<Result<bool>> LockPassportGuard() => Run<bool>(async () => await BookingMultiSlotSafety.LockGuard(db));
+
+  // The party row that links the together lines of one submit; the lines point at it through BookingRecord.PartyId.
+  public Task<Result<Guid>> CreateParty(string userId) => Run<Guid>(async () =>
   {
-    var passport = line.Passenger.PassportNumber.ToUpperInvariant();
-    var direction = line.Direction.ToData();
-    return await db.Bookings.AsNoTracking().AnyAsync(b =>
-      b.UserId == userId && b.Date == line.Date && b.Time == line.Time && b.Direction == direction
-      && b.Passenger.PassportNumber.ToUpper() == passport
-      && (b.Status == (byte)BookStatus.Pending || b.Status == (byte)BookStatus.Buying
-        || b.Status == (byte)BookStatus.Completed || b.Status == (byte)BookStatus.Recovering
-        || b.Status == (byte)BookStatus.RequireManualIntervention || b.Status == (byte)BookStatus.AwaitingPayment));
+    var id = Guid.NewGuid();
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO \"BookingParties\" (\"Id\", \"UserId\", \"CreatedAt\") VALUES ({0}, {1}, now())", id, userId);
+    return id;
   });
+
+  // committed rows only, read on their own connection after the slot locks (see BookingSlots.ActiveBookings for the rule,
+  // widened to the requested sets once either side is a multi-slot or party row)
+  public Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line) => Run<bool>(async () =>
+    await BookingSlots.ActiveBookings(db, userId, line) > 0);
 
   public Task<Result<Unit>> Create(Guid id, string userId, string key, Guid? cardId,
     StoredBookingSubmission response) => Run<Unit>(async () =>
