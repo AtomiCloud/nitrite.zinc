@@ -1,12 +1,38 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CSharp_Result;
 
 namespace Domain.Booking;
 
-public record BookingSubmitLine(BookingRecord Booking, bool Priority, string? ExpectedCost = null);
+// One cart line. AlternativeTimes (0-2 more departures of the same date and direction) and Together (a party that must
+// travel on one train) are the multi-slot plan section 4.1 fields; both absent = an ordinary line, byte for byte.
+public record BookingSubmitLine(BookingRecord Booking, bool Priority, string? ExpectedCost = null,
+  IReadOnlyList<TimeOnly>? AlternativeTimes = null, bool Together = false)
+{
+  public bool HasAlternatives => this.AlternativeTimes is { Count: > 0 };
+
+  // a "feature line": its booking will be a feature row (SlotOptions or PartyId set)
+  public bool IsFeature => this.HasAlternatives || this.Together;
+
+  // the REQUESTED times, in the customer's order (first = first choice); immutable once submitted
+  public IReadOnlyList<TimeOnly> RequestedTimes =>
+    this.HasAlternatives ? [this.Booking.Time, .. this.AlternativeTimes!] : [this.Booking.Time];
+}
+
+// What the shared multi-slot gate allows right now (the same function as Payment/features). Off = today's behaviour.
+// CardPayment is false for a payment channel that is not the saved card (PayNow orders in v1): feature lines are
+// card-only.
+public record SlotAdmission(bool MultiSlot, bool PartyTogether, int MaxSlotsPerLine = 3, bool CardPayment = true)
+{
+  public static SlotAdmission Off { get; } = new(false, false);
+}
+
+// the quoted price of one accepted time (a multi-slot line quotes every time so the site can show them)
+public record BookingSlotPrice(string Time, string Cost);
 public record BookingSubmitRequest(IReadOnlyList<BookingSubmitLine> Lines, string ExpectedTotal);
 public record BookingLineQuote(int Index, BookingPriceBreakdown Price, decimal PriorityFee,
-  string Cost, IReadOnlyList<string> Problems);
+  string Cost, IReadOnlyList<string> Problems,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<BookingSlotPrice>? SlotPrices = null);
 public record BookingLinesQuote(IReadOnlyList<BookingLineQuote> Lines, string Total, string Message);
 public record BookingSubmitResponse(Guid SubmissionId, IReadOnlyList<Guid> BookingIds,
   int LineCount, string Total, string Message);
@@ -47,8 +73,15 @@ public interface IBookingSubmissionRepository
   Task<Result<Unit>> LockSlots(IReadOnlyList<BookingSubmitLine> lines);
   // THIS account already holds an active booking of the passport on the train. Never another account's: whether somebody
   // else booked a passenger is KTMB's rule to enforce at buy time, not something a customer may probe.
+  // The record carries the REQUESTED set (SlotOptions, else Time) and whether the line is a feature line (SlotOptions or
+  // PartyId set): the widened rule applies only when either side is a feature row, ordinary vs ordinary keeps today's
+  // exact-time check (plan 4.1.6).
   Task<Result<bool>> AlreadyBooked(string userId, BookingRecord line);
-  // cardId null = a PayNow order (no card behind it)
+  // Shared read of the database passport guard under the shared guard advisory lock (feature admission only).
+  // Off by default so a repository without a database never admits a feature line.
+  Task<Result<bool>> LockPassportGuard() => Task.FromResult(new Result<bool>(false));
+  // the BookingParties row that links the together lines of one submit (inside the submit transaction)
+  Task<Result<Guid>> CreateParty(string userId) => Task.FromResult(new Result<Guid>(Guid.NewGuid()));
   Task<Result<Unit>> Create(Guid id, string userId, string key, Guid? cardId,
     StoredBookingSubmission response);
   Task<Result<Unit>> Attach(Guid bookingId, Guid submissionId, bool priority, decimal fee);
@@ -64,7 +97,10 @@ public interface IBookingSubmitService
 {
   // payNow = quote for a PayNow order: the saved card is neither needed nor checked
   Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
-    string[]? callerTokenRoles, int maxLines, bool payNow = false);
+    string[]? callerTokenRoles, int maxLines, bool payNow = false, SlotAdmission? slots = null);
+  Task<Result<BookingLinesQuote>> Quote(string userId, IReadOnlyList<BookingSubmitLine> lines,
+    string[]? callerTokenRoles, int maxLines, SlotAdmission? slots) =>
+    this.Quote(userId, lines, callerTokenRoles, maxLines, false, slots);
 
   // The database half of a PayNow order under the SAME rules as Submit (user lock, slot locks, quote check, one
   // commit, replay or 409 per Idempotency-Key). The bookings are created AwaitingPayment, outside the queue.
@@ -72,7 +108,8 @@ public interface IBookingSubmitService
     BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines, Func<Task<Result<Domain.PayNow.PayNowPayee?>>> payee,
     TimeSpan ttl, string currency);
   Task<Result<BookingSubmitResponse>> Submit(string userId, string key, string requestHash,
-    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines);
+    BookingSubmitRequest request, string[]? callerTokenRoles, int maxLines,
+    SlotAdmission? slots = null);
   // true when this key already carries a stored submission of a DIFFERENT request (the documented 409, which must win
   // over a field-validation 400 of the new body)
   Task<Result<bool>> KeyReusedWithDifferentRequest(string userId, string key, string requestHash);

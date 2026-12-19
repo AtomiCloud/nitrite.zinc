@@ -1,15 +1,26 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using App.Utility;
 using Domain.Booking;
 using FluentValidation;
 
 namespace App.Modules.Bookings.API.V1;
 
+// AlternativeTimes (0-2 more "HH:mm:ss" departures of the same date and direction) and Together (keep the passengers of
+// this submit on one train) are the multi-slot fields. They are left OUT of the serialized request when absent: the
+// Idempotency-Key request hash is the SHA-256 of this record's JSON, so an ordinary request must keep its exact old shape
+// or a retry of a pre-deploy submit would stop replaying (plan 4.1.6). An explicit `false` / empty list is the same
+// request as an absent field for admission, but hashes as itself.
 public record BookingLineReq(string Date, string Time, string Direction,
-  BookingPassengerReq Passenger, bool Priority = false, string? ExpectedCost = null)
+  BookingPassengerReq Passenger, bool Priority = false, string? ExpectedCost = null,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? AlternativeTimes = null,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Together = false)
 {
   public CreateBookingReq AsPurchase() => new(Date, Time, Direction, Passenger, ExpectedCost, "card");
-  public BookingSubmitLine ToDomain() => new(this.AsPurchase().Normalize().ToRecord(), Priority, ExpectedCost);
+
+  public BookingSubmitLine ToDomain() => new(this.AsPurchase().Normalize().ToRecord(), Priority, ExpectedCost,
+    this.AlternativeTimes is { Count: > 0 } ? this.AlternativeTimes.Select(t => t.ToTime()).ToArray() : null, Together);
 }
 
 // PaymentMethod: "card" (default) or "paynow" (a PayNow order quote: no saved card needed or checked)
@@ -28,6 +39,10 @@ internal class BookingLineReqValidator : AbstractValidator<BookingLineReq>
   public BookingLineReqValidator(bool submit)
   {
     this.RuleFor(x => x.AsPurchase().Normalize()).SetValidator(new CreateBookingReqValidator());
+    // a sanity ceiling only (the 0-2 / MaxSlotsPerLine rule is a line problem, so the quote can show it)
+    this.RuleFor(x => x.AlternativeTimes).Must(x => x == null || x.Count <= 10)
+      .WithMessage("AlternativeTimes has too many entries");
+    this.RuleForEach(x => x.AlternativeTimes).NotNull().TimeValid().When(x => x.AlternativeTimes != null);
     if (submit)
       this.RuleFor(x => x.ExpectedCost).NotNull().Must(x => x != null && BookingPriceQuote.IsCanonical(x));
   }

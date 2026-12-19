@@ -70,6 +70,14 @@ public class BookingSubmitTests
     public bool Live = true, Existing, Runs = true;
     public int PriorityCount, Creates, Events, Attached, Stored;
     public string[]? PricedRoles;
+    // multi-slot: the quoted final price per departure time (default 10 for every time), the records handed to
+    // CreateCore and AlreadyBooked, the party rows created and the database passport guard
+    public Func<TimeOnly, decimal>? PriceAt;
+    // multi-slot: a timetable (only these times run) and a schedule exclusion (these times are cancelled that day)
+    public TimeOnly[]? Timetable, Excluded;
+    public readonly List<BookingRecord> Created = [], Checked = [];
+    public int Parties, GuardReads;
+    public bool GuardOn = true;
     public UserRecord User = new() { Username = "Test", Roles = ["target"], ExtraRoles = ["extra"] };
     public StoredBookingSubmission? Previous;
     public StoredPurchase? PreviousPurchase;
@@ -121,7 +129,9 @@ public class BookingSubmitTests
           ? new Booking { Principal = this.PurchasedBooking, User = new UserPrincipal { Id = "user", Record = this.User }, Transaction = null!, Wallet = null! }
           : null));
       this.SubmissionStub.Handlers["LockSlots"] = _ => Task.FromResult(new Unit().ToResult());
-      this.SubmissionStub.Handlers["AlreadyBooked"] = _ => Task.FromResult(new Result<bool>(this.Existing));
+      this.SubmissionStub.Handlers["AlreadyBooked"] = a => { this.Checked.Add((BookingRecord)a[1]!); return Task.FromResult(new Result<bool>(this.Existing)); };
+      this.SubmissionStub.Handlers["LockPassportGuard"] = _ => { this.GuardReads++; return Task.FromResult(new Result<bool>(this.GuardOn)); };
+      this.SubmissionStub.Handlers["CreateParty"] = _ => { this.Parties++; return Task.FromResult(new Result<Guid>(Guid.NewGuid())); };
       this.SubmissionStub.Handlers["Create"] = _ => { this.Stored++; return Task.FromResult(new Unit().ToResult()); };
       this.SubmissionStub.Handlers["Attach"] = _ => { this.Attached++; return Task.FromResult(new Unit().ToResult()); };
       this.SubmissionStub.Handlers["StoreResponse"] = a => { this.Previous = (StoredBookingSubmission)a[1]!; return Task.FromResult(new Unit().ToResult()); };
@@ -130,6 +140,7 @@ public class BookingSubmitTests
         transaction.Inside.Should().BeTrue();
         ((PaymentMethod)a[4]!).Should().Be(this.ExpectedMethod);
         this.Creates++;
+        this.Created.Add((BookingRecord)a[2]!);
         var created = Principal((BookingRecord)a[2]!) with { PaymentMethod = this.ExpectedMethod };
         this.PurchasedBooking = created;
         return Task.FromResult(new Result<BookingPrincipal>(created));
@@ -151,17 +162,24 @@ public class BookingSubmitTests
       {
         this.PricedRoles = (string[])a[1]!;
         return Task.FromResult(new Result<MaterializedCost>(new MaterializedCost
-        { Cost = 10, Final = 10, Subtotal = 10, PolicyLines = [], Discounts = [] }));
+        { Cost = 10, Final = this.PriceAt?.Invoke(((BookingRecord)a[2]!).Time) ?? 10, Subtotal = 10, PolicyLines = [], Discounts = [] }));
       };
-      ts.Handlers["Get"] = _ => Task.FromResult(new Result<Timing?>(this.Runs ? null : new Timing
+      ts.Handlers["Get"] = _ => Task.FromResult(new Result<Timing?>(this.Runs && this.Timetable == null ? null : new Timing
       {
         Principal = new TimingPrincipal
         {
           Direction = TrainDirection.WToJ,
-          Record = new TimingRecord { Timings = [] }
+          Record = new TimingRecord { Timings = this.Timetable ?? [] }
         },
       }));
-      ss.Handlers["Get"] = _ => Task.FromResult(new Result<Schedule?>((Schedule?)null));
+      ss.Handlers["Get"] = _ => Task.FromResult(new Result<Schedule?>(this.Excluded == null ? null : new Schedule
+      {
+        Principal = new SchedulePrincipal
+        {
+          Date = Travel,
+          Record = new ScheduleRecord { Confirmed = true, JToWExcluded = [], WToJExcluded = this.Excluded },
+        },
+      }));
       ps.Handlers["GetCurrent"] = _ => Task.FromResult(new Result<PrioritySettingsRecord>(this.Policies));
       cdc.Handlers["Add"] = _ => { transaction.Inside.Should().BeFalse(); this.Events++; return Task.FromResult(new Unit().ToResult()); };
       this.Service = new SubmitService(submissions, creator, bookings, cards, users, this.Costs,
@@ -169,8 +187,9 @@ public class BookingSubmitTests
     }
 
     public Task<Result<BookingSubmitResponse>> Submit(IReadOnlyList<BookingSubmitLine>? lines = null,
-      string total = "10", string hash = "hash", string key = "key", int max = 10, string[]? roles = null) =>
-      this.Service.Submit("user", key, hash, new BookingSubmitRequest(lines ?? [Line()], total), roles, max);
+      string total = "10", string hash = "hash", string key = "key", int max = 10, string[]? roles = null,
+      SlotAdmission? slots = null) =>
+      this.Service.Submit("user", key, hash, new BookingSubmitRequest(lines ?? [Line()], total), roles, max, slots);
   }
 
   internal static BookingPrincipal Principal(BookingRecord rec) => new()

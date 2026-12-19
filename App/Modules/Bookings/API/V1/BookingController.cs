@@ -861,7 +861,8 @@ public class BookingController(
     string userId, [FromBody] BookingLinesReq req,
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
-    [FromServices] IDiscountService? discounts = null)
+    [FromServices] IDiscountService? discounts = null,
+    [FromServices] IMultiSlotGate? slotGate = null)
   {
     var payNow = req.IsPayNow;
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
@@ -870,9 +871,10 @@ public class BookingController(
         : this.MultiTripGate(bookingOptions.Value)))
       .ThenAwait(_ => Task.FromResult(SubmitService.ValidateCount(req.Lines?.Count ?? 0, bookingOptions.Value.MaxLinesPerSubmit)))
       .ThenAwait(_ => new BookingLinesReqValidator().ValidateAsyncResult(req, "Invalid separate bookings"))
-      .ThenAwait(valid => submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
+      // the gate reads the database passport guard, so it runs only for a request that got this far
+      .ThenAwait(async valid => await submit.Quote(userId, valid.Lines.Select(l => l.ToDomain()).ToArray(),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
-        bookingOptions.Value.MaxLinesPerSubmit, payNow));
+        bookingOptions.Value.MaxLinesPerSubmit, payNow, payNow ? SlotAdmission.Off : await SlotAdmissionFor(slotGate)));
     // a quote made on behalf of someone else never shows that user's targeted discount names
     if (this.Sub() != userId)
     {
@@ -892,7 +894,8 @@ public class BookingController(
     [FromServices] IBookingSubmitService submit,
     [FromServices] IOptions<BookingOption> bookingOptions,
     [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
-    [FromServices] IDiscountService? discounts = null)
+    [FromServices] IDiscountService? discounts = null,
+    [FromServices] IMultiSlotGate? slotGate = null)
   {
     var result = await this.GuardOrAllAsync(userId, AuthRoles.Field, AuthRoles.Admin)
       .ThenAwait(_ => Task.FromResult(this.MultiTripGate(bookingOptions.Value)))
@@ -907,15 +910,20 @@ public class BookingController(
           ? new BookingSubmitException(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
           : valid;
       })
-      .ThenAwait(valid => submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
+      .ThenAwait(async valid => await submit.Submit(userId, idempotencyKey ?? "", valid.RequestHash(),
         new BookingSubmitRequest(valid.Lines.Select(l => l.ToDomain()).ToArray(), valid.ExpectedTotal),
         this.Sub() == userId ? helper.FieldToScope(this.HttpContext.User, AuthRoles.Field).ToArray() : null,
-        bookingOptions.Value.MaxLinesPerSubmit));
+        bookingOptions.Value.MaxLinesPerSubmit, await SlotAdmissionFor(slotGate)));
     // the failure's price lines (price_changed ...) follow the same rule when quoting for someone else
     if (this.Sub() != userId && result.FailureOrDefault() is BookingSubmitException bse)
       result = (Result<BookingSubmitResponse>)bse.HideDiscountNames(await PublicDiscountNames(discounts));
     return this.ReturnResult(result);
   }
+
+  // The shared multi-slot gate (the same function as Payment/features). No gate registered (a controller built without
+  // it) = every flag off = today's behaviour. submit-lines is the saved-card checkout, so CardPayment stays true.
+  private static async Task<SlotAdmission> SlotAdmissionFor(IMultiSlotGate? gate) =>
+    gate == null ? SlotAdmission.Off : await gate.Current();
 
   private Result<Unit> MultiTripGate(BookingOption options)
   {
