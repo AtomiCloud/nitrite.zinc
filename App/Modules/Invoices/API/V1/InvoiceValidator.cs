@@ -1,6 +1,6 @@
 using System.Globalization;
-using FluentValidation;
 using App.Utility;
+using FluentValidation;
 
 namespace App.Modules.Invoices.API.V1;
 
