@@ -95,3 +95,42 @@ describe('conditional copy', () => {
     }
   });
 });
+
+describe('Outlook conditional comments', () => {
+  const rendered = async (T: ComponentType) => (await render(<T />)).replaceAll('<!-- -->', '');
+
+  test.each(Object.entries(templates))(
+    '%s: every <!--[if ...]> is closed, and the ghost table nests',
+    async (_n, T) => {
+      const html = await rendered(T);
+      const opens = html.match(/<!--\[if [^\]]+\]>/g) ?? [];
+      const closes = html.match(/<!\[endif\]-->/g) ?? [];
+      expect(opens.length).toBeGreaterThan(0);
+      // `[if !mso]><!-->` ... `<!--<![endif]-->` pairs and `[if mso]>` ... `<![endif]-->` pairs
+      expect(closes.length).toBe(opens.length);
+      // the ghost table's open/close are siblings of the card: nothing between them is cut
+      const ghostOpen = html.indexOf('<!--[if mso]><table role="presentation" width="600"');
+      const ghostClose = html.indexOf('<!--[if mso]></td></tr></table><![endif]-->');
+      expect(ghostOpen).toBeGreaterThan(-1);
+      expect(ghostClose).toBeGreaterThan(ghostOpen);
+      expect(html.slice(ghostOpen, ghostClose)).not.toMatch(/<\/?div[^>]*>\s*<!\[endif\]/);
+    },
+  );
+
+  test('the build never pretty-prints (it splits the conditional comments)', async () => {
+    const { readFileSync } = await import('node:fs');
+    for (const f of ['../../../../infra/Dockerfile', '../../../../Taskfile.yml']) {
+      const text = readFileSync(new URL(f, import.meta.url), 'utf8');
+      const line = text.split('\n').find(l => l.includes('email export'))!;
+      expect(line).not.toMatch(/\s(-p|--pretty)\b/);
+    }
+  });
+
+  test('every VML button carries its link, label and a closed fallback', async () => {
+    const html = await rendered(emails.CardDeclinedEmail);
+    expect(html).toContain('<v:roundrect');
+    expect(html).toContain('</v:roundrect><![endif]-->');
+    expect(html).toContain('<!--[if !mso]><!-->');
+    expect(html).toContain('<!--<![endif]-->');
+  });
+});

@@ -9,10 +9,15 @@ namespace App.StartUp.Email;
 // back to a plain "Visit <brand>" button.
 public static class BrandEmailContacts
 {
+  // Defaults shipped in App/Config/settings.yaml and infra/api_chart/app/settings.yaml that look
+  // like real values but are TODO placeholders (matched exactly, ignoring case and a trailing slash).
+  private static readonly string[] ShippedPlaceholders = ["https://t.me/snatcherseal"];
+
   public static bool IsReal(string? value) =>
     !string.IsNullOrWhiteSpace(value)
     && !value.Contains(".example", StringComparison.OrdinalIgnoreCase)
-    && !value.Contains("0000000000", StringComparison.Ordinal);
+    && !value.Contains("0000000000", StringComparison.Ordinal)
+    && !ShippedPlaceholders.Contains(value.Trim().TrimEnd('/'), StringComparer.OrdinalIgnoreCase);
 
   public static bool HasAny(BrandOptions o) =>
     IsReal(o.WhatsAppUrl) || IsReal(o.TelegramUrl) || IsReal(o.SupportEmail);

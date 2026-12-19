@@ -12,7 +12,7 @@ RUN bun i
 WORKDIR /src
 COPY . .
 WORKDIR "/src/App/Templates/Email"
-RUN bun run email export -p --outDir templates
+RUN bun run email export --outDir templates
 
 
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:8.0-alpine3.18 AS build

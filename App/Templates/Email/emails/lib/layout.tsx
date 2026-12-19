@@ -1,9 +1,16 @@
 import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { Html, Head, Preview } from '@react-email/components';
 import { BrandHeader } from './header';
 import { BrandFooter } from './footer';
 import { TrustBanner } from './trust-banner';
 import { color, font, darkModeCss, mobileCss } from './theme';
+
+// Outlook desktop ignores max-width, so the card sits in a 600px ghost table that only Outlook sees.
+// Both comments are siblings of the card markup (built as one raw string) so the expanded HTML nests.
+const MSO_OPEN =
+  '<!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0"><tr><td><![endif]-->';
+const MSO_CLOSE = '<!--[if mso]></td></tr></table><![endif]-->';
 
 export interface EmailLayoutProps {
   baseUrl: string;
@@ -32,6 +39,65 @@ export const EmailLayout = ({
   userEmail,
   children,
 }: EmailLayoutProps) => {
+  const card = (
+    <table
+      role="presentation"
+      width="100%"
+      cellPadding={0}
+      cellSpacing={0}
+      align="center"
+      bgcolor={color.card}
+      className="dm-card dm-line"
+      style={{
+        width: '100%',
+        maxWidth: '600px',
+        backgroundColor: color.card,
+        border: `2px solid ${color.ink}`,
+        borderRadius: '16px',
+        borderCollapse: 'separate',
+        borderSpacing: 0,
+        boxShadow: `6px 6px 0 ${color.ink}`,
+      }}
+    >
+      <tbody>
+        <tr>
+          <td style={{ padding: 0 }}>
+            <BrandHeader baseUrl={baseUrl} brandName={brandName} tagline={tagline} />
+          </td>
+        </tr>
+        <tr>
+          <td
+            className="px dm-card dm-ink"
+            bgcolor={color.card}
+            style={{
+              padding: '40px 32px 32px 32px',
+              backgroundColor: color.card,
+              color: color.ink,
+              fontFamily: font.body,
+              fontSize: '16px',
+              lineHeight: '26px',
+            }}
+          >
+            {children}
+            <TrustBanner brandName={brandName} />
+          </td>
+        </tr>
+        <tr>
+          <td style={{ padding: 0 }}>
+            <BrandFooter
+              userEmail={userEmail}
+              baseUrl={baseUrl}
+              brandName={brandName}
+              whatsappUrl={whatsappUrl}
+              telegramUrl={telegramUrl}
+              supportEmail={supportEmail}
+            />
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  );
+
   return (
     <Html lang="en" dir="ltr">
       <Head>
@@ -76,71 +142,8 @@ ${darkModeCss}`}</style>
                 className="shell dm-page"
                 bgcolor={color.paper}
                 style={{ padding: '24px 8px', backgroundColor: color.paper }}
-              >
-                <div
-                  dangerouslySetInnerHTML={{
-                    __html:
-                      '<!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0"><tr><td><![endif]-->',
-                  }}
-                />
-                <table
-                  role="presentation"
-                  width="100%"
-                  cellPadding={0}
-                  cellSpacing={0}
-                  align="center"
-                  bgcolor={color.card}
-                  className="dm-card dm-line"
-                  style={{
-                    width: '100%',
-                    maxWidth: '600px',
-                    backgroundColor: color.card,
-                    border: `2px solid ${color.ink}`,
-                    borderRadius: '16px',
-                    borderCollapse: 'separate',
-                    borderSpacing: 0,
-                    boxShadow: `6px 6px 0 ${color.ink}`,
-                  }}
-                >
-                  <tbody>
-                    <tr>
-                      <td style={{ padding: 0 }}>
-                        <BrandHeader baseUrl={baseUrl} brandName={brandName} tagline={tagline} />
-                      </td>
-                    </tr>
-                    <tr>
-                      <td
-                        className="px dm-card dm-ink"
-                        bgcolor={color.card}
-                        style={{
-                          padding: '40px 32px 32px 32px',
-                          backgroundColor: color.card,
-                          color: color.ink,
-                          fontFamily: font.body,
-                          fontSize: '16px',
-                          lineHeight: '26px',
-                        }}
-                      >
-                        {children}
-                        <TrustBanner brandName={brandName} />
-                      </td>
-                    </tr>
-                    <tr>
-                      <td style={{ padding: 0 }}>
-                        <BrandFooter
-                          userEmail={userEmail}
-                          baseUrl={baseUrl}
-                          brandName={brandName}
-                          whatsappUrl={whatsappUrl}
-                          telegramUrl={telegramUrl}
-                          supportEmail={supportEmail}
-                        />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <div dangerouslySetInnerHTML={{ __html: '<!--[if mso]></td></tr></table><![endif]-->' }} />
-              </td>
+                dangerouslySetInnerHTML={{ __html: MSO_OPEN + renderToStaticMarkup(card) + MSO_CLOSE }}
+              />
             </tr>
           </tbody>
         </table>

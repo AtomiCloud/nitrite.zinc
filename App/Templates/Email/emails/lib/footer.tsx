@@ -19,12 +19,15 @@ const contactButton = (href: string, label: string, bg: string, fg: string) => (
   <table role="presentation" width="100%" cellPadding={0} cellSpacing={0} style={{ margin: '0 0 8px 0' }}>
     <tbody>
       <tr>
-        <td align="center" bgcolor={bg} style={{ backgroundColor: bg, borderRadius: '8px', textAlign: 'center' }}>
+        <td
+          align="center"
+          bgcolor={bg}
+          style={{ backgroundColor: bg, borderRadius: '8px', textAlign: 'center', padding: '11px 16px' }}
+        >
           <a
             href={href}
             style={{
               display: 'block',
-              padding: '11px 16px',
               color: fg,
               fontFamily: font.body,
               fontSize: '15px',

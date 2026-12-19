@@ -4,11 +4,11 @@ using App.StartUp.Options;
 using App.StartUp.Smtp;
 using CSharp_Result;
 using Domain.Booking;
-using UnitTest.Cards;
 using Domain.User;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using UnitTest.Cards;
 
 namespace UnitTest.Brand;
 
@@ -23,6 +23,8 @@ public class BrandEmailContactsTests
   [InlineData("https://t.me/snatcherseal.example", false)]
   [InlineData("support@snatcherseal.example", false)]
   [InlineData("SUPPORT@SnatcherSeal.EXAMPLE", false)]
+  [InlineData("https://t.me/snatcherseal", false)]
+  [InlineData("https://T.me/SnatcherSeal/", false)]
   [InlineData("", false)]
   [InlineData("   ", false)]
   [InlineData(null, false)]
@@ -53,6 +55,33 @@ public class BrandEmailContactsTests
     BrandEmailContacts.HasAny(o).Should().BeFalse();
     o.SupportEmail = "help@snatcherseal.com";
     BrandEmailContacts.HasAny(o).Should().BeTrue();
+  }
+
+  // The contacts that actually ship as defaults (and as the chart settings) are placeholders.
+  [Theory]
+  [InlineData("App/Config/settings.yaml")]
+  [InlineData("infra/api_chart/app/settings.yaml")]
+  public void TheShippedDefaultContactsAreAllHidden(string file)
+  {
+    // Arrange
+    var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+    var yaml = File.ReadAllText(Path.Combine(root, file));
+    string Get(string key) =>
+      System.Text.RegularExpressions.Regex.Match(yaml, $@"^\s+{key}:\s*['""]?([^'""\s#]+)", System.Text.RegularExpressions.RegexOptions.Multiline).Groups[1].Value;
+
+    // Act
+    var o = new BrandOptions
+    {
+      WhatsAppUrl = Get("WhatsAppUrl"),
+      TelegramUrl = Get("TelegramUrl"),
+      SupportEmail = Get("SupportEmail"),
+    };
+
+    // Assert
+    o.WhatsAppUrl.Should().NotBeEmpty();
+    o.TelegramUrl.Should().NotBeEmpty();
+    o.SupportEmail.Should().NotBeEmpty();
+    BrandEmailContacts.HasAny(o).Should().BeFalse();
   }
 
   private sealed class Renderer : IEmailRenderer
