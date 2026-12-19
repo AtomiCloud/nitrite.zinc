@@ -9,6 +9,7 @@ using CSharp_Result;
 using Domain.Booking;
 using Domain.Timings;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using UnitTest.Cards;

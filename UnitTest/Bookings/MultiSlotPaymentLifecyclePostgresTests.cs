@@ -118,7 +118,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     return b;
   }
 
-  private static BookingAttemptEvidenceRequest Proof(Bought b, string tag, TimeOnly? train = null, string kind = "verified") =>
+  private static BookingAttemptEvidenceRequest Proof(string tag, TimeOnly? train = null, string kind = "verified") =>
     new(train ?? Early, "bk_" + tag + "_" + Guid.NewGuid().ToString("N")[..10], "tk_" + tag + "_" + Guid.NewGuid().ToString("N")[..10], kind);
 
   private static async Task<BookingData> Row(Guid id)
@@ -188,7 +188,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w, Late);
-    var proof = Proof(b, "admin-ok", Late);
+    var proof = Proof("admin-ok", Late);
     (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, proof)).Get().Kind.Should().Be("verified");
 
     var done = await Complete(w, b, proof, attempt: null, machine: false, token: null);
@@ -212,7 +212,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    var proof = Proof(b, "machine-ok");
+    var proof = Proof("machine-ok");
 
     var done = await Complete(w, b, proof, b.Attempt, machine: true, token: b.Token);
 
@@ -230,7 +230,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    var proof = Proof(b, "stale-admin");
+    var proof = Proof("stale-admin");
     (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, proof)).Get().Kind.Should().Be("verified");
 
     // the admin names an older attempt: the completion cannot be attributed, so nothing may move
@@ -251,7 +251,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    var proof = Proof(b, "observed");
+    var proof = Proof("observed");
     // a worker without the grant token can only ever observe
     (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, Guid.NewGuid(), proof)).Get().Kind.Should().Be("observed");
 
@@ -272,7 +272,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    var good = Proof(b, "good");
+    var good = Proof("good");
     var first = await Complete(w, b, good, b.Attempt, machine: true, token: b.Token);
     first.IsSuccess().Should().BeTrue(first.FailureOrDefault()?.ToString());
     if (ended == BookStatus.Terminated)
@@ -281,7 +281,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     var chargeBefore = await Charge(b.Attempt);
 
     var oldAttempt = Guid.NewGuid();
-    var late = Proof(b, "late-ticket");
+    var late = Proof("late-ticket");
     var stale = await Complete(w, b, late, oldAttempt, machine: true, token: Guid.NewGuid());
 
     Code(stale).Should().Be("stale", "a proof of an older attempt is never a completion");
@@ -359,7 +359,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, Proof(b, "issued"))).Get().Kind.Should().Be("verified");
+    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, b.Token, Proof("issued"))).Get().Kind.Should().Be("verified");
 
     // KTMB already returned a ticket for this attempt: "Pay was not sent" is no longer true
     var aborted = await w.Svc.PayNotSent(b.Booking.Id, b.Attempt, b.Token);
@@ -380,7 +380,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     var w = await NewWorld();
     var b = await Fenced(w);
     // a scanner saw a ticket for this attempt (no grant token): not proof, but Pay may well have reached KTMB
-    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, Guid.NewGuid(), Proof(b, "seen"))).Get().Kind.Should().Be("observed");
+    (await w.Svc.RecordAttemptEvidence(b.Booking.Id, b.Attempt, Guid.NewGuid(), Proof("seen"))).Get().Kind.Should().Be("observed");
 
     var aborted = await w.Svc.PayNotSent(b.Booking.Id, b.Attempt, b.Token);
 
@@ -621,7 +621,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
     var w = await NewWorld();
     var b = await Fenced(w, Early, party: true);
     var partyId = b.Booking.PartyId!.Value;
-    (await Complete(w, b, Proof(b, "to-terminate"), b.Attempt, machine: true, token: b.Token)).IsSuccess().Should().BeTrue();
+    (await Complete(w, b, Proof("to-terminate"), b.Attempt, machine: true, token: b.Token)).IsSuccess().Should().BeTrue();
     // the ticket was terminated; KTMB has not confirmed the cancellation yet
     await w.Db.Bookings.Where(x => x.Id == b.Booking.Id)
       .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, (byte)BookStatus.Terminated));
@@ -678,7 +678,7 @@ public class MultiSlotPaymentLifecyclePostgresTests
       return;
     var w = await NewWorld();
     var b = await Fenced(w);
-    var ticket = Proof(b, "owned-first");
+    var ticket = Proof("owned-first");
     (await Complete(w, b, ticket, b.Attempt, machine: true, token: b.Token)).IsSuccess().Should().BeTrue();
     w.Gateway.Captures.Should().ContainSingle();
 
